@@ -11,11 +11,15 @@ import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.auth.ProteusSignIn;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.proxy.IdentityHeader;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.thread.JobRunner;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.BlastLog;
+import be.elevenways.zenit.auth.model.ExternalIdentityModel;
+import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -36,7 +40,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -295,7 +302,7 @@ class ProteusAuthGateTest {
         gatedSite("denied.test", provider("Proteus denied", "rc", "hohenheim.site.elsewhere"));
         site("open.test", null);
         // This process's own panel published through the proxy, as an install publishes it (docs/deploy-native.md).
-        site("panel.test", null, APP.port());
+        site("panel.test", provider("Proteus panel", "rc", GATED), APP.port());
 
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, 0);
         proxy = new ProxyServer();
@@ -450,6 +457,12 @@ class ProteusAuthGateTest {
         // 13. A site without a sign-in: whatever identity a visitor claims never reaches its app, nor any other member
         //     of Hohenheim's own family (one no code declares, a link key), and Hohenheim's log gets ONE line naming
         //     the site, the visitor and the header names, never a value, however often.
+        // The line is written once a minute per site id, and every class's database starts its ids at 1: a class of the
+        // fork that logged a site of the same id just before would have taken this one's turn, so the minute is over.
+        Deque<Runnable> traffic = new ArrayDeque<>();
+        TrafficFixtures.countUnder(traffic, "proteus-gate");
+        Duration offset = Now.offset();
+        Now.setOffset(offset.plus(Duration.ofMinutes(1)));
         List<String> logged = new CopyOnWriteArrayList<>();
         BlastLog.LogSink previousSink = BlastLog.getLogSink();
         BlastLog.setLogSink(args -> logged.add(String.valueOf(args[0])));
@@ -473,6 +486,8 @@ class ProteusAuthGateTest {
                 .contains("X-Hohenheim-Link").doesNotContain(SUB).doesNotContain("some-link-key");
         } finally {
             BlastLog.setLogSink(previousSink);
+            Now.setOffset(offset);
+            traffic.forEach(Runnable::run);
         }
 
         // 14. The sign-in protection's help, in the panel and the tools, English and Dutch, names every header.
@@ -488,6 +503,32 @@ class ProteusAuthGateTest {
                         .contains(header.headerName());
                 }
             }
+        }
+
+        // 15. A provider set for addresses signs nobody in on the panel, not even where it guards the panel's own
+        //     address and an administrator's account is linked to who signs in: past the gate, the panel asks for a
+        //     sign-in of its own.
+        ExternalIdentityModel identities = Models.get(ExternalIdentityModel.class);
+        Row link = identities.createEmptyRow();
+        link.set(ExternalIdentityModel.PROVIDER_SLUG, ProteusSignIn.SLUG);
+        link.set(ExternalIdentityModel.SUBJECT, SUB);
+        link.set(ExternalIdentityModel.USER_ID, TenantConduits.operatorUser().get(UserModel.ID));
+        link.set(ExternalIdentityModel.LINKED_AT, Now.instant());
+        link.set(ExternalIdentityModel.UPDATED_AT, Now.instant());
+        identities.save(link);
+        try {
+            GRANTED.set(List.of(GATED));
+            IDENTITY.set(VOUCHED);
+            Response panelCold = request("panel.test", "/admin");
+            Response panelVerified = request("panel.test", pathAndQuery(LAST_RETURN_URL.get()),
+                cookie("hh_site_login", panelCold.cookie("hh_site_login")));
+            String gateSession = panelVerified.cookie("hh_site_session_id");
+            assertThat(gateSession).as("step 15: the gate lets them past").isNotBlank();
+            Response panel = request("panel.test", "/admin", cookie("hh_site_session_id", gateSession));
+            // The gate sends whom it does not know to the realm (302): this is the panel's own answer.
+            assertThat(panel.status()).as("step 15: the panel knows nobody").isEqualTo(401);
+        } finally {
+            identities.find().where(ExternalIdentityModel.ID.eq(link.get(ExternalIdentityModel.ID))).delete();
         }
 
         proxy.stop();

@@ -138,7 +138,8 @@ sealed interface MoveSubject {
 
         @Override
         public @NonNull String movedToName(@NonNull Row row) {
-            return InstanceModel.movedToName(row);
+            String name = row.get(InstanceModel.MOVE_TO_NAME);
+            return name != null ? name : String.valueOf((Object) row.get(InstanceModel.MOVE_TO));
         }
 
         @Override
@@ -333,7 +334,9 @@ sealed interface MoveSubject {
 
         @Override
         public @NonNull String movedToName(@NonNull Row row) {
-            return SiteMoveFacts.movedToName(row);
+            String name = SiteMoveFacts.of(row, SiteMoveFacts.MOVE_TO_NAME);
+            return name != null ? name : String.valueOf(this.fact(row,
+                this.fact(row, Fact.MOVE_TO) != null ? Fact.MOVE_TO : Fact.MOVED_TO));
         }
 
         @Override
@@ -596,7 +599,10 @@ sealed interface MoveSubject {
     /** @return the verb its log lines say it is served with here or there: an app runs, an address is served */
     @NonNull String runs();
 
-    /** @return the name of the server it moves or moved to, as the move's words say it */
+    /**
+     * @return the name of the server it moves or moved to as kept, its identity when none was: for the move's own
+     *         work and the log alone; a reader is told it by {@link ServerSight#told}
+     */
     @NonNull String movedToName(@NonNull Row row);
 
     /** @return the host it is served from here */

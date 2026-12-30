@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
 import be.elevenways.hohenheim.server.outside.CheckFailure;
 import be.elevenways.hohenheim.server.outside.CheckFamily;
@@ -50,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * An address's Uptime tab: the last hour per asking server, the answer time and the shares it answered, the months,
@@ -108,7 +110,7 @@ public final class AddressUptimePage implements RecordTab.Rendered<Row> {
         CheckUnasked unasked = CheckRounds.unasked(key);
         vars.put("view", new UptimeView(uptime.warning() != null ? uptime.warning()
             : unasked != null ? unasked.shortWords() : asked(askers, uptime.first()),
-            askerRows(uptime, conduit),
+            askerRows(uptime, ServerSight.askersTold(viewer), conduit),
             HohenheimMicrocopy.OUTSIDE_CHECK.of("at_time").withArg("at", uptime.from()),
             HohenheimMicrocopy.OUTSIDE_CHECK.of("at_time").withArg("at",
                 uptime.from().plus(Duration.ofMinutes(OutsideFigures.ASKER_MARKS - 1))),
@@ -141,9 +143,11 @@ public final class AddressUptimePage implements RecordTab.Rendered<Row> {
 
     /** @return a row of marks per asking server, each with its reading */
     private static @NonNull List<UptimeView.Asker> askerRows(OutsideFigures.@NonNull Uptime uptime,
+                                                             @NonNull UnaryOperator<Microcopy> told,
                                                              @NonNull Conduit conduit) {
         List<UptimeView.Asker> rows = new ArrayList<>();
         for (Map.Entry<String, List<MarkState>> asker : uptime.askers().entrySet()) {
+            String name = told.apply(Microcopy.literal(asker.getKey())).asString(conduit);
             List<MarkState> marks = asker.getValue();
             int counted = 0;
             int failed = 0;
@@ -158,8 +162,8 @@ public final class AddressUptimePage implements RecordTab.Rendered<Row> {
                 failed += mark == MarkState.FAILED ? 1 : 0;
                 slow += mark == MarkState.SLOW ? 1 : 0;
             }
-            rows.add(new UptimeView.Asker(asker.getKey(), marks, HohenheimMicrocopy.OUTSIDE_CHECK.of("asker_reading")
-                .withArg("asker", asker.getKey()).withArg("reading", OutsideCells.askerReading(counted, failed, slow,
+            rows.add(new UptimeView.Asker(name, marks, HohenheimMicrocopy.OUTSIDE_CHECK.of("asker_reading")
+                .withArg("asker", name).withArg("reading", OutsideCells.askerReading(counted, failed, slow,
                     last)).asString(conduit)));
         }
         return rows;

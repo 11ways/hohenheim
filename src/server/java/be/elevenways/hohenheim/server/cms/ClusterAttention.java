@@ -7,7 +7,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.LinkedServerModel;
-import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.outside.CheckRounds;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -16,6 +16,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import static be.elevenways.hohenheim.HohenheimSlugs.ADMIN;
 import static be.elevenways.hohenheim.server.cms.AttentionItems.item;
@@ -41,7 +42,7 @@ public final class ClusterAttention {
      * protocol at once (naming which server to update); another build alone is none.
      */
     public static void linkedServers(@NonNull List<AttentionItem> items) {
-        for (Row row : LinkedServers.all()) {
+        for (Row row : ServerSight.shown()) {
             LinkState state = LinkState.of(row);
             if (!state.needsAttention()) {
                 continue;
@@ -73,7 +74,11 @@ public final class ClusterAttention {
      * minute after the asker sees out again, or after a restart until a round.
      */
     public static void blindAskers(@NonNull List<AttentionItem> items) {
+        Set<String> hidden = CheckRounds.blindAskers().isEmpty() ? Set.of() : ServerSight.hiddenNames();
         for (String asker : CheckRounds.blindAskers()) {
+            if (hidden.contains(asker)) {
+                continue;
+            }
             items.add(item(AttentionSeverity.WARNING, "server",
                 HohenheimMicrocopy.ATTENTION_TITLE.of("outside_asker_blind").withArg("name", asker),
                 HohenheimMicrocopy.ATTENTION_DETAIL.of("outside_asker_blind"),

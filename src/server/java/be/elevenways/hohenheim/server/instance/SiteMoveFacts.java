@@ -11,6 +11,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -183,11 +184,10 @@ public final class SiteMoveFacts {
         }
     }
 
-    /** @return the name of the server the site moves or moved to, its identity when no name was kept */
-    public static @NonNull String movedToName(@NonNull Row site) {
-        String name = of(site, MOVE_TO_NAME);
+    /** @return the server the site moves or moved to, as whom the work is done for is told its name */
+    private static @NonNull Microcopy movedTo(@NonNull Row site) {
         String to = of(site, MOVE_TO);
-        return name != null ? name : String.valueOf(to != null ? to : of(site, MOVED_TO));
+        return ServerSight.told(to != null ? to : of(site, MOVED_TO), of(site, MOVE_TO_NAME));
     }
 
     /** @return the settings without the move's facts, as a carry takes them */
@@ -324,7 +324,7 @@ public final class SiteMoveFacts {
      */
     public static @Nullable Microcopy inMove(@NonNull Row site, @NonNull String movingKey) {
         return MoveWork.inMove(String.valueOf((Object) site.get(SiteModel.NAME)),
-            of(site, MOVE_TO) != null ? movedToName(site) : null, movingKey, of(site, MOVE_FROM) != null);
+            of(site, MOVE_TO) != null ? movedTo(site) : null, movingKey, of(site, MOVE_FROM) != null);
     }
 
     /**
@@ -335,6 +335,6 @@ public final class SiteMoveFacts {
         String key = of(site, MOVED_TO) != null ? "move_address_moved_away"
             : of(site, MOVE_TO) != null ? "move_address_moving" : null;
         return key == null ? null
-            : MoveWork.inMove(String.valueOf((Object) site.get(SiteModel.NAME)), movedToName(site), key, false);
+            : MoveWork.inMove(String.valueOf((Object) site.get(SiteModel.NAME)), movedTo(site), key, false);
     }
 }

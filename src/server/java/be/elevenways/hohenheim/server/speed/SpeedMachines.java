@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -280,7 +281,7 @@ public final class SpeedMachines {
 
     /** @return the linked server a held key starts with ({@code <peer>-...}) among those this one manages, or null */
     private static @Nullable String peerOf(@NonNull String key) {
-        for (Row link : LinkedServers.all()) {
+        for (Row link : ServerSight.shown()) {
             String peer = ClusterRecords.peerKey(link);
             if (LinkedServers.roleOf(link) == LinkRole.MANAGES && (key.equals(peer) || key.startsWith(peer + "-"))) {
                 return peer;
@@ -296,7 +297,7 @@ public final class SpeedMachines {
      */
     private static @NonNull List<Machine> managed(@Nullable String only) {
         List<Row> links = new ArrayList<>();
-        for (Row link : LinkedServers.all()) {
+        for (Row link : ServerSight.shown()) {
             if (LinkedServers.roleOf(link) == LinkRole.MANAGES
                     && (only == null || only.equals(ClusterRecords.peerKey(link)))) {
                 links.add(link);

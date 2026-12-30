@@ -848,9 +848,10 @@ class ServedSiteGuardTest {
             assertThat(reported).as("step 3: nothing they asked was reported to anyone")
                 .extracting(SecurityEvent::type).containsOnly(SecurityEventTypes.AUTH_LOCKOUT);
 
-            // 4. No other way bans the linked server either: the guard every ban passes refuses it by name.
+            // 4. No other way bans the linked server either: the guard every ban passes refuses it, in the words of any
+            //    address this server works with, since who asks may not be shown that server.
             assertThat(BanService.protectionProblem(linked)).as("step 4: the guard of every ban")
-                .isEqualTo("the address of a linked server");
+                .isEqualTo("an address this server works with, such as its name server or a linked server");
         } finally {
             SecurityEvents.removeSink(sink);
             Models.get(LinkedServerModel.class).delete(server);

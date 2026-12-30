@@ -97,6 +97,16 @@ final class MovedConnections {
         return wires;
     }
 
+    /** @return the wires of {@link #carry} for a server that is not told this one's name, when {@code unnamed} */
+    static @NonNull List<Map<String, Object>> told(@NonNull List<Map<String, Object>> wires, boolean unnamed) {
+        return !unnamed ? wires : wires.stream().map(wire -> {
+            Map<String, Object> told = new LinkedHashMap<>(wire);
+            told.computeIfPresent("@home_name", (key, name) -> ControllerIdentity.token().equals(wire.get("@home"))
+                ? ServerSight.UNNAMED : name);
+            return told;
+        }).toList();
+    }
+
     /**
      * Every value a connection held here stores, its reach as its home gives it, its code and its home: what a move's
      * archive or a hand-over seals for the one server it goes to, and nothing else.

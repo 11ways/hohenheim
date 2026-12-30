@@ -644,6 +644,41 @@ only a trusted front's `X-Hohenheim-Key` is read first, as that front's credenti
 proof, which keeps that ask out of the site's traffic and access log (`AskProofs`: per round, host and nonce, keyed by
 the master's round keys handed with the round's `ask` call, accepted once).
 
+## Who sees a linked server
+
+A server the master manages is open (everyone whose rights reach it sees it, today the administrators) or kept to
+chosen people (`LinkedServerModel.KEPT_SINCE`; the people are grants on the server's record). A server that is added
+starts kept to whoever adds it. `ServerSight` is the one decision, `ServerPeople.change` the one change, behind the card
+"Who sees this server" on the server's page and the tool `linked_server_people_set`.
+
+Anyone else finds nothing of a kept server on the master, administrators included:
+
+- no row, count, filter, move target, alert, run or history line has it, and its page, codes and tools answer as for a
+  server that does not exist. A saved list that picks it lists nothing;
+- where words must mention it, they say "another server", to a person and to another linked server alike, also after it
+  is removed. A linked server is told the name of no other one, nor where a kept one answers: only bare addresses never
+  to ban (`spared` in the minute's status), without a word of whose they are;
+- a ban of its address, there as on the master, is refused in the words of any address that server works with, and
+  whatever counts or draws our own servers takes who comes from it for a visitor like any other;
+- a change of its people is one line in its own history and one message to everyone who saw it or sees it now; alerts
+  about it leave the inbox of who no longer does;
+- nobody gets past this through somebody's account: changing, merging, ending or signing in as an account that sees more
+  than the actor does, its keys and roles, and pointing a sign-in provider elsewhere are refused;
+- one of its people stays an administrator, so it can always be opened again.
+
+The master's own work (checks, syncs, the proxy) goes on as for any server.
+
+What it does not hide:
+
+- root on the master reads its database, and may change a settings file or environment variable that decides who signs in
+  as whom. A server is hidden from accounts, not from the machine's owner;
+- the one refusal about an account ("... or by somebody who may see as much as they do") hints that something is kept.
+  Accepted;
+- an app that moves from or to a kept server takes its address with it, and an address says which machine answers;
+- what a server itself reports to a spam service it shares with others: it stands there under its own name, for whoever
+  may open that spam service, until `security.reports_name_this_server` is off on that server. Keeping it changes no
+  setting of it.
+
 ## Removing
 
 **Remove** asks the other server to forget the link (leave) and then forgets it here, whatever the answer:

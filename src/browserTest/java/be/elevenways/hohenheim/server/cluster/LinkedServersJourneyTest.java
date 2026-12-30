@@ -316,7 +316,11 @@ class LinkedServersJourneyTest {
     static void setUp() throws Exception {
         receiver = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         receiver.createContext("/", exchange -> {
-            BODIES.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            synchronized (BODIES) {
+                BODIES.add(body);
+                BODIES.notifyAll();
+            }
             exchange.sendResponseHeaders(204, -1);
             exchange.close();
         });
@@ -1199,18 +1203,19 @@ class LinkedServersJourneyTest {
                 + " different servers. Name the records of one server per call.");
             assertThat(relay.accepted()).as("step 4: no call reached Kuifje").isEqualTo(sent);
 
-            // 5. A caller who is no administrator of the master is refused in words before anything is sent, and
-            //    Kuifje writes nothing: until grants follow the master, nobody else acts on a linked server from here.
+            // 5. A caller who is no administrator of the master is shown no server there, so the code answers as one
+            //    nobody gave, before anything is sent, and Kuifje writes nothing.
             UUID stranger = ApiSupport.user("cluster-stranger@cluster.test", "Cluster Stranger");
             int before = relay.accepted();
-            McpHttpSession.Answer refused = McpHttpSession.open(McpHttpSession.endpoint(APP.port(),
+            McpHttpSession strange = McpHttpSession.open(McpHttpSession.endpoint(APP.port(),
                 HohenheimMcpModule.SERVER_NAME), bearer(ApiKeyService.create(stranger, "cluster-stranger",
-                List.of(McpScopes.server(HohenheimMcpModule.SERVER_NAME), "*"), null).plaintext()))
-                .call("variable_set",
+                List.of(McpScopes.server(HohenheimMcpModule.SERVER_NAME), "*"), null).plaintext()));
+            McpHttpSession.Answer refused = strange.call("variable_set",
                     Map.of("owner", appCode, "set", List.of(Map.of("key", "GREETING", "value", "stranger"))));
             assertThat(refused.error()).as("step 5: refused").isTrue();
-            assertThat(refused.text()).as("step 5: in words").isEqualTo("Only an administrator of this server can"
-                + " act on Kuifje from here for now; nothing was changed.");
+            assertThat(refused.text()).as("step 5: as an unknown code").contains("Nothing here is named " + appCode + ".")
+                .isEqualTo(strange.call("variable_set", Map.of("owner", "AP999999", "set",
+                    List.of(Map.of("key", "GREETING", "value", "stranger")))).text().replace("AP999999", appCode));
             assertThat(relay.accepted()).as("step 5: nothing was sent for it").isEqualTo(before);
             assertThat(kuifje.ask("variables " + appKey)).as("step 5: Kuifje wrote nothing")
                 .isEqualTo("variables GREETING=carried");
@@ -1247,8 +1252,9 @@ class LinkedServersJourneyTest {
                 .subjectKeys(List.of(peer + "-" + appKey)))), strangerAccess, "step 5");
             assertThat(strangers.status()).as("step 5: refused on the panel's surface")
                 .isEqualTo(OperationRunStatus.REFUSED);
-            assertThat(english(Objects.requireNonNull(strangers.outcome()))).as("step 5: in words").isEqualTo(
-                "Only an administrator of this server can act on Kuifje from here for now; nothing was changed.");
+            assertThat(english(Objects.requireNonNull(strangers.outcome()))).as("step 5: in words, the"
+                + " server unnamed to who is not shown it").isEqualTo("Only an administrator of this server can act on"
+                + " another server from here for now; nothing was changed.");
             assertThat(relay.accepted()).as("step 5: nothing was sent for the stranger's panel").isEqualTo(beforePanel);
             assertThat(startedOn(kuifje, appKey, "step 5")).as("step 5: Kuifje's app did not start again")
                 .isEqualTo(runningSince);
@@ -3506,12 +3512,13 @@ class LinkedServersJourneyTest {
 
             // 6. Kuifje answers again: the next sweep reads it, the recovery alerts once, and the item is gone. A
             //    failure that ends inside the grace (the address answers nothing for one check) alerts neither way.
-            relay.retarget(kuifje.port());
+            //    Kuifje's own word to its master may end the silence before that sweep: then its thread alerts.
             int recoveredBefore = count("linked_server_recovered_subject");
+            relay.retarget(kuifje.port());
             assertThat(LinkedServers.sweep()).as("step 6: asked at the next sweep").isEqualTo(1);
             assertThat(stateOf(only())).as("step 6: reachable again").isEqualTo(LinkState.REACHABLE);
-            assertThat(count("linked_server_recovered_subject") - recoveredBefore).as("step 6: one recovery alert")
-                .isEqualTo(1);
+            assertThat(countOnce("linked_server_recovered_subject", recoveredBefore + 1) - recoveredBefore)
+                .as("step 6: one recovery alert").isEqualTo(1);
             items.clear();
             ClusterAttention.linkedServers(items);
             assertThat(items).as("step 6: nothing needs attention").isEmpty();
@@ -3837,7 +3844,7 @@ class LinkedServersJourneyTest {
             assertThat(held.status()).as("step 11: Kuifje took the join").isEqualTo(200);
             List<String> heldCodes = codesOf(kuifje);
             assertThat(kuifje.ask("cut")).isEqualTo("ok");
-            LinkedServers.recorded(heldId, "Kuifje", CHILD_ADDRESS, heldKey, held.body());
+            LinkedServers.recorded(heldId, "Kuifje", CHILD_ADDRESS, heldKey, held.body(), null);
             livesOn(heldCodes, heldId.toString(), "step 11: recorded");
             assertThat(stateOf(only())).as("step 11: the master's row is not confirmed").isEqualTo(LinkState.JOINING);
             assertThat(kuifje.ask("rows")).as("step 11: nor Kuifje's").startsWith(joining);
@@ -3874,7 +3881,7 @@ class LinkedServersJourneyTest {
                 OperationRequest.of(LinkedServerParts.ADD, CmsPlacementSurface.ADMIN_ACTION)
                     .caller(TestAccessContexts.allAllowed())
                     .form(Map.of("name", "Self", "address", "https://" + MASTER_HOST,
-                        "join_code", "WWWW-WWWW-WWWW"))))))
+                        "join_code", "WWWW-WWWW-WWWW", "who_sees", "everyone"))))))
                 .as("step 12: this server's own address")
                 .isEqualTo("This is this server's own address. Enter the address of the other Hohenheim.");
             //    A loopback address, which no link call of this server ever reaches, is refused on the address field in
@@ -3883,7 +3890,7 @@ class LinkedServersJourneyTest {
             Violations loopback = assertThrows(Violations.class, () -> OperationPipeline.invoke(
                 OperationRequest.of(LinkedServerParts.ADD, CmsPlacementSurface.ADMIN_ACTION)
                     .caller(TestAccessContexts.allAllowed())
-                    .form(Map.of("name", "Loop", "address", "https://127.0.0.1", "join_code", "WWWW-WWWW-WWWW"))));
+                    .form(Map.of("name", "Loop", "address", "https://127.0.0.1", "join_code", "WWWW-WWWW-WWWW", "who_sees", "everyone"))));
             assertThat(loopback.all()).as("step 12: on the address field").extracting(Violation::path)
                 .containsExactly("address");
             assertThat(words(loopback)).as("step 12: saying why it is never reached")
@@ -4142,7 +4149,7 @@ class LinkedServersJourneyTest {
     private static String add(String code, UUID invocation) {
         return OperationPipeline.invoke(OperationRequest.of(LinkedServerParts.ADD, CmsPlacementSurface.ADMIN_ACTION)
             .caller(TestAccessContexts.allAllowed()).invocation(invocation)
-            .form(Map.of("name", "Kuifje", "address", CHILD_ADDRESS, "join_code", code))).value();
+            .form(Map.of("name", "Kuifje", "address", CHILD_ADDRESS, "join_code", code, "who_sees", "everyone"))).value();
     }
 
     private static String refusedAdd(String code) {
@@ -4272,6 +4279,17 @@ class LinkedServersJourneyTest {
     }
 
     /** @return how many webhook bodies carry this alert's catalog key */
+    /** @return {@link #count} once it is at least the wanted number, or as it stands after ten seconds */
+    private static int countOnce(String key, int wanted) throws InterruptedException {
+        long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        synchronized (BODIES) {
+            for (long left = 1; count(key) < wanted && left > 0; left = (until - System.nanoTime()) / 1_000_000) {
+                BODIES.wait(left);
+            }
+        }
+        return count(key);
+    }
+
     private static int count(String key) {
         return (int) BODIES.stream().filter(body -> body.contains(key)).count();
     }

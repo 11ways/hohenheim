@@ -1,0 +1,139 @@
+{% default t(scope: "linked_server") %}
+{% tag HhServerPeople {
+    /* Who sees a linked server (board FO295 pages 3 and 7): the one choice of two; for a kept one its people, each
+       with a Remove, and the way to add more, which post at once; and for a choice that does not stand yet the people
+       picked with it and the press that asks before it posts. Every form posts the one change (LinkedServerParts.PEOPLE),
+       so the card says a refusal in its words where a page of its own would open (ServerPeopleCard#unasked). */
+    public required card: ServerPeopleCard
+
+    /* The choice picked on the screen, the one that stands at first (the partial hands card.stands). */
+    public choice: String = ""
+    /* What the picker holds, and what it held at each Add before a server is kept. */
+    private picking: List<Map<String, Object>> = []
+    private listed: List<ServerPeopleCard.Person> = []
+    private computed added: List<ServerPeopleCard.Person> = ServerPeople.picked(card{:}, listed{:}, picking{:})
+    private computed standing: Boolean = choice{:} == card{:}.stands
+
+    function list() {
+        listed = ServerPeople.picked(card, listed, picking)
+        picking = []
+    }
+
+    function unlist(id: String) {
+        listed = listed |> Array.filter(person => person.id != id)
+    }
+
+    style {
+        display: block;
+
+        .hh-server-people,
+        .hh-server-people-form,
+        .hh-server-people-choice {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-sm);
+        }
+
+        .hh-server-people {
+            gap: var(--pl-space-md);
+        }
+
+        .hh-server-people-hint,
+        .hh-server-people-foot {
+            margin: 0;
+            color: var(--pl-color-text-muted);
+            font-size: var(--pl-font-size-sm);
+        }
+
+        /* Under its choice's words, past the ring. */
+        .hh-server-people-hint {
+            margin-block-start: calc(var(--pl-space-xs) * -1);
+            padding-inline-start: 2rem;
+        }
+
+        .hh-server-people-add {
+            display: flex;
+            align-items: flex-start;
+            gap: var(--pl-space-md);
+
+            > pl-select {
+                flex: 1;
+                min-inline-size: 0;
+            }
+        }
+    }
+
+    template {
+        {% snippet fixed() %}
+        <input type="hidden" name={% card.unasked %} value="1">
+        {% /snippet %}
+        {% snippet yes() %}
+        <input type="hidden" name={% card.yes %} value="1">
+        {% /snippet %}
+        {% snippet face(person: ServerPeopleCard.Person) %}
+        <pl-avatar slot="leading" size="sm" identity={% person.name %} aria-hidden="true"><pl-avatar-fallback>{{ Avatars.initials(person.name) }}</pl-avatar-fallback></pl-avatar>
+        <pl-list-item-title>{{ person.name }}</pl-list-item-title>
+        {% if person.administrator %}<pl-list-item-meta>{{ t("linked_server_administrator") }}</pl-list-item-meta>{% /if %}
+        {% /snippet %}
+        <div class="hh-server-people" data-hh-server-people={% card.stands %}>
+            <pl-radio-group aria-label={% t("linked_server_who_sees_title") %} state:plumage.radio.value={% choice{:} %}
+                            event:change={% (e) => choice = e.detail %}>
+                <pl-radio-group-item itemValue="everyone" label={% t("linked_server_everyone") %}></pl-radio-group-item>
+                <p class="hh-server-people-hint">{{ t("linked_server_everyone_hint") }}</p>
+                <pl-radio-group-item itemValue="chosen" label={% t("linked_server_chosen_here") %}></pl-radio-group-item>
+                <p class="hh-server-people-hint">{{ t("linked_server_chosen_hint", own: card.own) }}</p>
+            </pl-radio-group>
+
+            {% if choice{:} == "chosen" %}
+            <pl-list variant="card">
+                {% each card.people as person %}
+                <pl-list-item leading="avatar" data-hh-server-person={% person.id %}>
+                    {% render face(person) %}
+                    <pl-list-item-trailing>
+                        {% if person.you %}<span class="hh-server-people-foot">{{ t("linked_server_you") }}</span>
+                        {% else %}
+                        <form method="post" action={% card.change.target %} data-hwk-retry-field={% Cms.invocationField() %}>
+                            {% render fixed() %}
+                            {% render yes() %}
+                            <input type="hidden" name="remove_people" value={% person.id %}>
+                            <pl-button type="submit" variant="ghost" size="sm" aria-label={% t("linked_server_remove_person", name: person.name) %} data-hh-server-person-remove>{{ t("linked_server_remove") }}</pl-button>
+                        </form>
+                        {% /if %}
+                    </pl-list-item-trailing>
+                </pl-list-item>
+                {% /each %}
+                {% each listed{:} as person key person.id %}
+                <pl-list-item leading="avatar" data-hh-server-person={% person{:}.id %} data-hh-server-person-waiting>
+                    {% render face(person{:}) %}
+                    <pl-list-item-trailing><pl-button type="button" variant="ghost" size="sm" aria-label={% t("linked_server_remove_person", name: person{:}.name) %} event:click={% () => unlist(person.id) %}>{{ t("linked_server_remove") }}</pl-button></pl-list-item-trailing>
+                </pl-list-item>
+                {% /each %}
+            </pl-list>
+            {% /if %}
+
+            <form class="hh-server-people-form" method="post" action={% card.change.target %}
+                  data-hwk-retry-field={% Cms.invocationField() %}
+                  use:CmsConfirm.confirm={% ServerPeople.question(card, choice{:}, added{:}) %}>
+                {% render fixed() %}
+                {% if standing{:} %}{% render yes() %}{% else %}<input type="hidden" name="who_sees" value={% choice{:} %}>{% /if %}
+                {% if choice{:} == "chosen" %}
+                {% each added{:} as person key person.id %}<input type="hidden" name="add_people" value={% person{:}.id %}>{% /each %}
+                <div class="hh-server-people-add">
+                    <pl-select multiple={% true %} provider={% card.directory %} selectedItems={% &picking %} search="on"
+                               ariaLabel={% t("linked_server_add_person") %} placeholder={% t("linked_server_add_person") %}
+                               data-hh-server-people-pick></pl-select>
+                    {% if card.kept %}
+                    <pl-button type="submit" variant="secondary" disabled={% (picking{:} |> Array.length) == 0 %} data-hh-server-people-add>{{ t("linked_server_add_person_now") }}</pl-button>
+                    {% else %}
+                    <pl-button type="button" variant="secondary" disabled={% (picking{:} |> Array.length) == 0 %} event:click={% () => list() %} data-hh-server-people-add>{{ t("linked_server_add_person_now") }}</pl-button>
+                    {% /if %}
+                </div>
+                {% /if %}
+                {% if !standing{:} %}
+                <span><pl-button type="submit" variant="primary" data-hh-server-people-save>{% if card.kept %}{{ t("linked_server_open") }}{% else %}{{ t("linked_server_keep_these", count: added{:}.size() + 1) }}{% /if %}</pl-button></span>
+                {% /if %}
+            </form>
+            {% if card.keptSince != null and standing{:} %}<p class="hh-server-people-foot" data-hh-server-people-since>{{ card.keptSince }}</p>{% /if %}
+        </div>
+    }
+} %}

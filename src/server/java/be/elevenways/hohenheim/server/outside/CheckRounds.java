@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.cluster.OutsideAsks;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
 import be.elevenways.hohenheim.server.proxy.AskProofs;
@@ -122,10 +123,13 @@ public final class CheckRounds {
     /**
      * A server this one manages, as a round reaches it.
      *
-     * @param targets its own targets, as this server keeps them
-     * @param call    its {@code ask} call
+     * @param targets     its own targets, as this server keeps them
+     * @param asksOthers  whether it takes turns asking what is not its own: never one kept to people, whose name would
+     *                    stand with every outage it saw. Its own targets are asked and judged as any server's
+     * @param call        its {@code ask} call
      */
-    public record Peer(@NonNull String name, @NonNull List<CheckTarget> targets, @NonNull Call call) {
+    public record Peer(@NonNull String name, @NonNull List<CheckTarget> targets, boolean asksOthers,
+                       @NonNull Call call) {
     }
 
     /** The {@code ask} call to one managed server. */
@@ -222,11 +226,17 @@ public final class CheckRounds {
         CheckAsker asker = leader.proving(AskProofs.leading(round));
         List<Peer> ordered = new ArrayList<>(peers);
         ordered.sort(Comparator.comparing(Peer::name, String.CASE_INSENSITIVE_ORDER));
+        // Every server of the round, and those of them that ask what is not their own.
+        List<String> servers = new ArrayList<>();
+        servers.add(asker.name());
         List<String> names = new ArrayList<>();
         names.add(asker.name());
         List<CheckTarget> all = new ArrayList<>(own);
         for (Peer peer : ordered) {
-            names.add(peer.name());
+            servers.add(peer.name());
+            if (peer.asksOthers()) {
+                names.add(peer.name());
+            }
             all.addAll(peer.targets());
         }
         Map<String, Integer> calmBefore = calm;
@@ -257,7 +267,7 @@ public final class CheckRounds {
                 for (String each : askers) {
                     first.add(each, new Ask(target));
                 }
-                first.self(target, names);
+                first.self(target, servers);
                 fully.add(target.key());
                 continue;
             }
@@ -299,7 +309,7 @@ public final class CheckRounds {
                     second.add(each, new Ask(target, null, rest));
                 }
             }
-            second.self(target, names);
+            second.self(target, servers);
         }
         witnesses(second, heard, all, names, escalated);
         if (!second.isEmpty()) {
@@ -479,7 +489,7 @@ public final class CheckRounds {
 
     /**
      * The servers that ask in this server's rounds, as a screen names them: its master first where it has one (which
-     * leads them), itself, and the servers it manages that still send. They take turns.
+     * leads them), itself, and the servers it manages that still send and are not kept to people. They take turns.
      *
      * @return their names, never empty
      */
@@ -491,8 +501,11 @@ public final class CheckRounds {
         }
         askers.add(LinkedServers.ownName());
         Map<String, String> names = new LinkedHashMap<>();
-        managed(names);
-        askers.addAll(names.values());
+        managed(names).forEach((key, server) -> {
+            if (!ServerSight.kept(server)) {
+                askers.add(names.get(key));
+            }
+        });
         return askers;
     }
 
@@ -521,6 +534,7 @@ public final class CheckRounds {
         for (Map.Entry<String, Row> server : managed.entrySet()) {
             Row row = server.getValue();
             peers.add(new Peer(names.get(server.getKey()), targets.getOrDefault(server.getKey(), List.of()),
+                !ServerSight.kept(row),
                 body -> OutsideAsks.ask(row, body)));
         }
         return peers;
@@ -641,7 +655,9 @@ public final class CheckRounds {
         List<String> names = new ArrayList<>();
         names.add(asker.name());
         for (Peer peer : peers) {
-            names.add(peer.name());
+            if (peer.asksOthers()) {
+                names.add(peer.name());
+            }
         }
         List<String> askers = target.askedByOwnerOnly() ? List.of() : askersOf(target, names);
         Map<String, Map<String, Object>> bodies = new LinkedHashMap<>();

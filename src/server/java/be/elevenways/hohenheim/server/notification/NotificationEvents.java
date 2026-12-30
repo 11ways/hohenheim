@@ -90,6 +90,8 @@ public enum NotificationEvents {
     LINKED_SERVER_RECOVERED("linked_server_recovered"),
     /** ClusterRecords raises this ONCE per link, when a managed server's database was restored to an earlier state. */
     LINKED_SERVER_RESTORED("linked_server_restored"),
+    /** ServerPeople tells everybody who saw or sees a linked server that who sees it changed; no channel hears it. */
+    LINKED_SERVER_PEOPLE("linked_server_people"),
     /** SiteFiles raises this when a site deleted for good could not have all its files removed from its storage. */
     SITE_FILES_LEFTOVER("site_files_leftover"),
     /** HostStorage raises this ONCE when a host's pool, array or filesystem becomes degraded or faulted. */

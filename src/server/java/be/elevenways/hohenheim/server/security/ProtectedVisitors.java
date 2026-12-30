@@ -54,9 +54,10 @@ public final class ProtectedVisitors {
     private static final Source NEVER_BAN_NAME = new Source(
         HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_never_ban_name"),
         HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_never_ban_name_range"));
-    private static final Source LINKED = new Source(HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_linked"),
-        HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_linked_range"));
-
+    /**
+     * AIDEV-NOTE: a linked server's address and one this server needs are refused in the same words: a server kept to
+     * chosen people is linked too, and whoever asks for a ban may be told nothing of it.
+     */
     private static final Source NEEDED = new Source(HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_needed"),
         HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_needed_range"));
 
@@ -110,6 +111,10 @@ public final class ProtectedVisitors {
      * Whether a request comes from one of our own servers: this one (its own addresses, or itself) or a linked one.
      * Narrower than {@link #protects}: the operator's own homes are spared too, and a private network holds people (an
      * office, a VPN) as well as machines, so an address of one says nothing of who asks.
+     *
+     * AIDEV-NOTE: a server kept to chosen people ({@link LinkedServerHostnames#nameless}) is none here, for whoever
+     * reads: the answer goes out in one live stream to everybody. THE question for whatever draws, counts or names our
+     * own servers' requests; {@link #protects} says true of such a server, so it may never decide a word or a colour.
      */
     public static boolean isOurServer(@Nullable String ip) {
         byte[] address = IpLiterals.parse(ip);
@@ -309,10 +314,11 @@ public final class ProtectedVisitors {
         List<String> neverBan = neverBan();
         Set<String> names = NeverBanHostnames.INSTANCE.resolved();
         Set<String> linked = LinkedServerHostnames.INSTANCE.resolved();
+        Set<String> kept = LinkedServerHostnames.INSTANCE.nameless();
         Set<String> needed = NeededServers.INSTANCE.resolved();
         Table compiled = table;
-        if (compiled == null || !compiled.isOf(own, neverBan, names, linked, needed)) {
-            compiled = Table.of(own, neverBan, names, linked, needed);
+        if (compiled == null || !compiled.isOf(own, neverBan, names, linked, kept, needed)) {
+            compiled = Table.of(own, neverBan, names, linked, kept, needed);
             table = compiled;
         }
         return compiled;
@@ -322,17 +328,19 @@ public final class ProtectedVisitors {
      * The compiled ranges of every source but the local networks, beside the sources they were compiled from.
      *
      * @param named4   the IPv4 ranges the operator named, which are among {@code v4} too; {@code named6} the IPv6 ones
-     * @param servers4 the IPv4 addresses of this server and the linked ones, whoever else names them too;
+     * @param kept     what of {@code linked} only a server kept to chosen people stands for
+     * @param servers4 the IPv4 addresses of this server and the linked ones but the kept, whoever else names them too;
      *                 {@code servers6} the IPv6 ones
      */
     private record Table(@NonNull List<String> own, @NonNull List<String> neverBan, @NonNull Set<String> names,
-                         @NonNull Set<String> linked, @NonNull Set<String> needed, @NonNull Family v4, @NonNull Family v6,
+                         @NonNull Set<String> linked, @NonNull Set<String> kept, @NonNull Set<String> needed,
+                         @NonNull Family v4, @NonNull Family v6,
                          @NonNull Family named4, @NonNull Family named6, @NonNull Family servers4,
                          @NonNull Family servers6) {
 
         static @NonNull Table of(@NonNull List<String> own, @NonNull List<String> neverBan,
                                  @NonNull Set<String> names, @NonNull Set<String> linked,
-                                 @NonNull Set<String> needed) {
+                                 @NonNull Set<String> kept, @NonNull Set<String> needed) {
             List<Held> named4 = new ArrayList<>();
             List<Held> named6 = new ArrayList<>();
             hold(NEVER_BAN, neverBan, named4, named6);
@@ -342,12 +350,12 @@ public final class ProtectedVisitors {
             hold(OWN, own, servers4, servers6);
             List<Held> v4 = new ArrayList<>(servers4);
             List<Held> v6 = new ArrayList<>(servers6);
-            hold(LINKED, linked, servers4, servers6);
+            hold(NEEDED, linked.stream().filter(entry -> !kept.contains(entry)).toList(), servers4, servers6);
             v4.addAll(named4);
             v6.addAll(named6);
-            hold(LINKED, linked, v4, v6);
+            hold(NEEDED, linked, v4, v6);
             hold(NEEDED, needed, v4, v6);
-            return new Table(own, List.copyOf(neverBan), names, linked, needed, Family.of(v4), Family.of(v6),
+            return new Table(own, List.copyOf(neverBan), names, linked, kept, needed, Family.of(v4), Family.of(v6),
                 Family.of(named4), Family.of(named6), Family.of(servers4), Family.of(servers6));
         }
 
@@ -368,9 +376,9 @@ public final class ProtectedVisitors {
         }
 
         boolean isOf(@NonNull List<String> own, @NonNull List<String> neverBan, @NonNull Set<String> names,
-                     @NonNull Set<String> linked, @NonNull Set<String> needed) {
+                     @NonNull Set<String> linked, @NonNull Set<String> kept, @NonNull Set<String> needed) {
             return this.own.equals(own) && this.neverBan.equals(neverBan) && this.names.equals(names)
-                && this.linked.equals(linked) && this.needed.equals(needed);
+                && this.linked.equals(linked) && this.kept.equals(kept) && this.needed.equals(needed);
         }
 
         @Nullable Held holding(byte @NonNull [] address) {

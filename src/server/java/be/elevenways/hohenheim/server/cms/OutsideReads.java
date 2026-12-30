@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
 import be.elevenways.hohenheim.server.outside.CheckRounds;
 import be.elevenways.hohenheim.server.outside.CheckTargets;
@@ -31,6 +32,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * What an assistant's read of a watched thing (W) or an own address (D) says of its checks from outside, as the
@@ -159,6 +161,8 @@ public final class OutsideReads {
             told.put(outage.get(SiteOutageModel.OPEN_KEY), outage);
         }
         String server = LinkedServers.ownName();
+        UnaryOperator<Microcopy> askersTold = told.isEmpty() ? UnaryOperator.identity()
+            : ServerSight.askersTold(access);
         for (Row row : rows) {
             Facts fact = facts.apply(row);
             OutsideCells.Cells cell = cells.apply(row);
@@ -168,7 +172,7 @@ public final class OutsideReads {
             Microcopy toldWords = outage == null ? null
                 : SiteOutages.toldWords(outage, fact.address(), server, fact.name(), false);
             if (toldWords != null) {
-                said.add(new RecordReadLines.Line("outside_outage", access.text(toldWords)));
+                said.add(new RecordReadLines.Line("outside_outage", access.text(askersTold.apply(toldWords))));
             }
             if (cell.recent() != null && cell.recent().reading() != null) {
                 said.add(new RecordReadLines.Line("outside_recent", cell.recent().reading()));

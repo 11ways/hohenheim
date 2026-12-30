@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.instance.StatusDoubt;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
 import be.elevenways.hohenheim.server.outside.CheckTarget;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
@@ -70,6 +71,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * The health verdict of an app, for both of its record pages: a site and the instance behind it. The overview's first
@@ -421,6 +423,7 @@ final class AppHealth {
         Row outside = facts.outside.get(siteId);
         Microcopy unreached = outside == null ? null : SiteOutages.toldWords(outside, LinkedServers.ownName(),
             AppDirectory.nameOf(site, instance), live == SiteHealth.UP);
+        unreached = unreached == null ? null : facts.askersTold.apply(unreached);
         if (unreached != null) {
             return Verdict.notServing(RecordHealth.broken(Headline.UNREACHABLE_OUTSIDE.copy()
                 .withArg("address", outside.get(SiteOutageModel.ADDRESS))).detail(unreached));
@@ -1494,7 +1497,8 @@ final class AppHealth {
                              @NonNull Map<Integer, SiteHealth> live,
                              @NonNull Map<Integer, List<RoutingProblem>> problems, @NonNull Set<String> working,
                              @NonNull Supplier<List<Row>> certificates,
-                             OwnedInstances.@NonNull Placements placements, @NonNull Map<Integer, Row> outside) {
+                             OwnedInstances.@NonNull Placements placements, @NonNull Map<Integer, Row> outside,
+                             @NonNull UnaryOperator<Microcopy> askersTold) {
 
         static @NonNull SiteFacts of(@NonNull List<Row> sites) {
             return of(sites, null);
@@ -1556,7 +1560,8 @@ final class AppHealth {
             }
             return new SiteFacts(domains, paths, instances, ApplicationReleases.runtimeRows(new ArrayList<>(
                 instances.values())), live, problems, workingNames(), certificateRows(access),
-                OwnedInstances.Placements.of(instances.values()), outside);
+                OwnedInstances.Placements.of(instances.values()), outside,
+                outside.isEmpty() ? UnaryOperator.identity() : ServerSight.askersTold(access));
         }
     }
 }

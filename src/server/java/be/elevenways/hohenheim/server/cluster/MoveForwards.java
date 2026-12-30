@@ -437,7 +437,7 @@ public final class MoveForwards {
                 .where(InstanceModel.ID.in(ids)).where(InstanceModel.FORWARD_UNTIL.gt(Now.instant())).all()) {
             lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), new RecordReadLines.Line("forward",
                 access.text(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_forward_line")
-                    .withArg("server", InstanceModel.movedToName(app))
+                    .withArg("server", MoveWork.movedTo(app))
                     .withArg("until", app.get(InstanceModel.FORWARD_UNTIL)))));
         }
         return lines;

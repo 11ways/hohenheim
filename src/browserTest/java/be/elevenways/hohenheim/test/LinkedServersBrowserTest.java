@@ -5,12 +5,18 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.MachineName;
+import be.elevenways.hohenheim.server.cluster.ClusterJourneys;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.ServerPeople;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.testsupport.browser.BoundedAssertions;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
@@ -24,6 +30,7 @@ import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.BoundingBox;
+import com.microsoft.playwright.options.ColorScheme;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -34,7 +41,11 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -264,16 +275,16 @@ class LinkedServersBrowserTest extends HohenheimTestBase {
                     + " Configure)")
                 .containsExactly("Sites", "Apps", "Hosts", "DNS zones", "Templates");
             Locator bands = page.locator(".hh-dashboard-band");
-            assertThat(bands.count()).as("step 2: the facts, the remembered card and the line under them")
-                .isEqualTo(3);
-            assertThat(bands.nth(1).boundingBox().y).as("step 2: the remembered card stands under the facts")
-                .isGreaterThanOrEqualTo(bands.nth(0).boundingBox().y + bands.nth(0).boundingBox().height);
+            assertThat(bands.count()).as("step 2: the facts, who sees it, the remembered card and the line under"
+                + " them").isEqualTo(4);
+            assertThat(bands.nth(2).boundingBox().y).as("step 2: the remembered card stands under who sees it")
+                .isGreaterThanOrEqualTo(bands.nth(1).boundingBox().y + bands.nth(1).boundingBox().height);
             Locator note = page.locator(".hh-band-note");
             BoundedAssertions.assertThat(note).isVisible();
             assertThat(note.textContent()).as("step 2: how changes arrive, under the cards")
                 .contains("Changes on Kuifje arrive here at once. Robbedoes also checks every minute.");
-            assertThat(note.boundingBox().y).isGreaterThanOrEqualTo(bands.nth(1).boundingBox().y
-                + bands.nth(1).boundingBox().height);
+            assertThat(note.boundingBox().y).isGreaterThanOrEqualTo(bands.nth(2).boundingBox().y
+                + bands.nth(2).boundingBox().height);
             assertThat(kinds.textContent()).as("step 2: never inside the card").doesNotContain("Changes on Kuifje");
             shoot("server-detail");
 
@@ -346,6 +357,142 @@ class LinkedServersBrowserTest extends HohenheimTestBase {
             Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(kuifje.get(LinkedServerModel.ID)))
                 .delete();
         }
+    }
+
+    @Test
+    void whoSeesAServerIsChangedOnItsPageJourney() throws Exception {
+        page.setViewportSize(1440, 900);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, "Robbedoes");
+        UUID keeper = TenantConduits.operatorUser().get(UserModel.ID);
+        UUID roel = administrator("Roel Van Gils");
+        UUID matthias = administrator("Matthias Andriessen");
+        UUID server = ClusterJourneys.plant("Hohenheim 7", "https://seven.cluster.test");
+        Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(server))
+            .assign(LinkedServerModel.LAST_SEEN_AT, Now.instant()).assign(LinkedServerModel.IN_STEP_SINCE, Now.instant())
+            .assign(LinkedServerModel.BUILD, LinkedServers.ownVersion()).updateAll();
+        ServerPeople.change(server, TenantConduits.operator(), true, List.of(), List.of());
+        String path = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SERVERS, server, RecordOverview.SLUG)
+            .toUrl();
+        try {
+            // 1. Kept to one person: the page says so and since when, that person has no Remove, and the second
+            //    administrator's list does not have the server.
+            navigateToApp(path);
+            waitForHydration();
+            Locator card = page.locator("hh-server-people");
+            BoundedAssertions.assertThat(card.locator("[data-hh-server-people]")).hasAttribute("data-hh-server-people",
+                "chosen");
+            assertThat(card.locator("[data-hh-server-person]").allTextContents()).as("step 1: the reader alone")
+                .singleElement().asString().contains("You").contains("Administrator").doesNotContain("Remove");
+            assertThat(card.textContent()).as("step 1: since when, and who hears of a change")
+                .contains("Kept to you since").contains("Anyone else finds nothing of it on Robbedoes");
+            assertThat(seenBy(roel)).as("step 1: the second administrator finds nothing").isFalse();
+            looks("people-kept");
+
+            // 2. Two people picked and added in one press: one change, and the second administrator finds the server.
+            pick(card, roel, matthias);
+            card.locator("[data-hh-server-people-add] button").click();
+            BoundedAssertions.assertThat(card.locator("[data-hh-server-person]")).hasCount(3);
+            assertThat(peopleOf(server)).as("step 2: the three").containsExactlyInAnyOrder(keeper, roel, matthias);
+            assertThat(seenBy(roel)).as("step 2: the server appears for the second").isTrue();
+            looks("people-three");
+            navigateToApp("/admin/" + HohenheimSlugs.SERVERS);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-seen-by]").textContent()).as("step 2: the list says who sees it")
+                .contains("You and 2 others");
+            looks("seen-by");
+
+            // 3. Taken off with the Remove of their own row, at once: the server goes for them alone.
+            navigateToApp(path);
+            waitForHydration();
+            card.locator("[data-hh-server-person='" + roel + "'] [data-hh-server-person-remove] button").click();
+            BoundedAssertions.assertThat(card.locator("[data-hh-server-person]")).hasCount(2);
+            assertThat(peopleOf(server)).as("step 3: the two left").containsExactlyInAnyOrder(keeper, matthias);
+            assertThat(seenBy(roel)).as("step 3: gone for the second").isFalse();
+
+            // 4. Opened to everyone: asked first, naming who sees it from then on, and not done on Cancel.
+            card.getByRole(AriaRole.RADIO, new Locator.GetByRoleOptions().setName("Everyone whose rights reach it"))
+                .click();
+            Locator dialog = page.locator(".pl-alertdialog-modal[data-open]");
+            card.locator("[data-hh-server-people-save] button").click();
+            BoundedAssertions.assertThat(dialog).containsText("Open Hohenheim 7 to everyone whose rights reach it?");
+            BoundedAssertions.assertThat(dialog).containsText("Roel Van Gils sees it from now on.");
+            looks("people-open-ask");
+            dialog.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Cancel")).click();
+            BoundedAssertions.assertThat(dialog).hasCount(0);
+            assertThat(peopleOf(server)).as("step 4: Cancel leaves it").containsExactlyInAnyOrder(keeper, matthias);
+            card.locator("[data-hh-server-people-save] button").click();
+            dialog.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Open to everyone")).click();
+            BoundedAssertions.assertThat(card.locator("[data-hh-server-people]")).hasAttribute("data-hh-server-people",
+                "everyone");
+            assertThat(peopleOf(server)).as("step 4: open").isNull();
+            assertThat(seenBy(roel)).as("step 4: back for the second").isTrue();
+            looks("people-open");
+
+            // 5. Kept again, to two: the people are picked on the page first, nothing is written before the question
+            //    is answered, and it counts who keeps seeing the server and names who stops.
+            card.getByRole(AriaRole.RADIO, new Locator.GetByRoleOptions().setName("Only the people chosen here")).click();
+            pick(card, roel);
+            card.locator("[data-hh-server-people-add] button").click();
+            BoundedAssertions.assertThat(card.locator("[data-hh-server-person-waiting]")).containsText("Roel Van Gils");
+            looks("people-keep");
+            assertThat(peopleOf(server)).as("step 5: nothing written yet").isNull();
+            card.locator("[data-hh-server-people-save] button").click();
+            BoundedAssertions.assertThat(dialog).containsText("Keep Hohenheim 7 to 2 people?");
+            BoundedAssertions.assertThat(dialog).containsText("Roel Van Gils and you keep seeing Hohenheim 7.");
+            BoundedAssertions.assertThat(dialog).containsText("Matthias Andriessen");
+            looks("people-keep-ask");
+            dialog.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Keep to these 2 people")).click();
+            BoundedAssertions.assertThat(card.locator("[data-hh-server-people]")).hasAttribute("data-hh-server-people",
+                "chosen");
+            assertThat(peopleOf(server)).as("step 5: kept to the two").containsExactlyInAnyOrder(keeper, roel);
+            assertThat(seenBy(matthias)).as("step 5: gone for who was not chosen").isFalse();
+        } finally {
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(server)).delete();
+        }
+    }
+
+    private static UUID administrator(String name) {
+        Row made = Models.get(UserModel.class).createEmptyRow();
+        made.set(UserModel.EMAIL, "sees-" + Uuids.v7() + "@hohenheim.local");
+        made.set(UserModel.DISPLAY_NAME, name);
+        made.set(UserModel.ENABLED, true);
+        Models.get(UserModel.class).save(made);
+        TenantConduits.grantOperator(made.get(UserModel.ID));
+        return made.get(UserModel.ID);
+    }
+
+    /** @return whom alone the server is kept to, null for an open one */
+    private static Set<UUID> peopleOf(UUID server) {
+        return ServerSight.keptTo(Objects.requireNonNull(LinkedServers.byId(server)));
+    }
+
+    /** @return whether an administrator's Servers list has the server */
+    private boolean seenBy(UUID account) throws Exception {
+        return sendRequest(requestTo("/admin/" + HohenheimSlugs.SERVERS)
+            .header("Cookie", sessionCookieHeader(sessionFor(account).token()))).body().contains("Hohenheim 7");
+    }
+
+    /** Picks people in the card's picker and closes it. */
+    private void pick(Locator card, UUID... people) {
+        card.locator("[data-hh-server-people-pick] .pl-select-field").click();
+        for (UUID person : people) {
+            page.locator("he-bottom .pl-select-popup[data-open] div[role='option'][data-value='" + person + "']").click();
+        }
+        page.keyboard().press("Escape");
+        BoundedAssertions.assertThat(page.locator("he-bottom .pl-select-popup[data-open]")).hasCount(0);
+    }
+
+    /** The page as it stands, on a phone, on a laptop and wide, light and dark. */
+    private void looks(String name) {
+        for (ColorScheme scheme : List.of(ColorScheme.LIGHT, ColorScheme.DARK)) {
+            page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(scheme));
+            for (int width : new int[]{390, 1360, 1440}) {
+                page.setViewportSize(width, 900);
+                waitForPageFunction("() => document.getAnimations().every(a => a.playState !== 'running')");
+                shoot(name + "-" + width + "-" + scheme.name().toLowerCase(Locale.ROOT));
+            }
+        }
+        page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.LIGHT));
     }
 
     /** Presses the button that goes on with what Kuifje has now, and its dialog's. */

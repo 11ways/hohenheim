@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
@@ -151,8 +152,21 @@ public final class MoveWork {
         }
         String held = appId == null ? null : HELD.get(appId);
         return inMove(String.valueOf((Object) app.get(InstanceModel.NAME)),
-            app.get(InstanceModel.MOVE_TO) != null ? InstanceModel.movedToName(app) : held, APP_MOVING,
+            app.get(InstanceModel.MOVE_TO) != null ? movedTo(app) : held == null ? null : ServerSight.told(null, held),
+            APP_MOVING,
             app.get(InstanceModel.MOVE_FROM) != null);
+    }
+
+    /** @return the server an app moves or moved to, as whom the work is done for is told its name */
+    public static @NonNull Microcopy movedTo(@NonNull Row app) {
+        return ServerSight.told(app.get(InstanceModel.MOVE_TO), app.get(InstanceModel.MOVE_TO_NAME));
+    }
+
+    /** @return the words an app that moved to another server of the cluster stays in the trash in, null for another */
+    private static @Nullable Microcopy movedAway(@NonNull Row app) {
+        return app.get(InstanceModel.MOVE_TO) == null ? null
+            : inMove(String.valueOf((Object) app.get(InstanceModel.NAME)), movedTo(app), "move_server_moved_away",
+                false);
     }
 
     /** The words key of an app refused because it moves away ({@link #refusal}). */
@@ -218,12 +232,13 @@ public final class MoveWork {
     /**
      * THE words of a record in a move, an app's and an address's alike.
      *
-     * @param movingTo  the name of the server it moves to, null when it does not
+     * @param movingTo  the server it moves to as its reader is told it ({@link ServerSight#told}), null when
+     *                  it does not
      * @param movingKey the words said of one that moves away, given its name and that server's
      * @param arriving  whether it still arrives here
      * @return null for a record in no move
      */
-    static @Nullable Microcopy inMove(@NonNull String name, @Nullable String movingTo, @NonNull String movingKey,
+    static @Nullable Microcopy inMove(@NonNull String name, @Nullable Microcopy movingTo, @NonNull String movingKey,
                                       boolean arriving) {
         if (movingTo != null) {
             return HohenheimMicrocopy.INSTANCE_MIGRATE.of(movingKey).withArg("name", name).withArg("server", movingTo);
@@ -376,6 +391,9 @@ public final class MoveWork {
                 requireListFree(row.get(SiteModel.ACCESS_LIST_ID));
             }
         });
+        // A record whose app moved to another server of the cluster is never untrashed here: its code lives there.
+        InstanceModel.SCHEMA.addBeforeValidateHook(context -> StoredRows.refuseRestore(context,
+            Models.get(InstanceModel.class), InstanceModel.DELETED_AT, MoveWork::movedAway));
         // An address of its own that moved away is never untrashed here: its code and files live there.
         SiteModel.SCHEMA.addBeforeValidateHook(context -> StoredRows.refuseRestore(context,
             Models.get(SiteModel.class), SiteModel.DELETED_AT, SiteMoveFacts::movedAway));

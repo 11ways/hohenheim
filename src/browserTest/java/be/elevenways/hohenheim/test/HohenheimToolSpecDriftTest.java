@@ -68,7 +68,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "dev_namespace_ensure", "dns_peer_set", "dns_record_list", "dns_record_set",
         "domain_import", "domain_queries_read", "domain_set", "domain_take_over", "environment_set", "file_delete",
         "file_move", "file_password_make", "file_read", "file_write", "game_address_set", "game_command",
-        "git_connection_set", "history", "hostname_set", "image_cleanup", "list", "local_network_name_set",
+        "git_connection_set", "history", "hostname_set", "image_cleanup", "linked_server_people_set", "list", "local_network_name_set",
         "local_network_set",
         "local_network_set_name_server", "logs", "mail_way_move", "mail_way_set", "network_app_set", "network_name_set",
         "network_set",

@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 /**
  * The IPv6 addresses other servers of ours say they hold, each with its prefix, by the base address of the server: every
@@ -110,11 +111,16 @@ public final class HeldNetworks {
 
     /** @return the IPv6 addresses with their prefix among {@code told} that are on the internet, in their own spelling */
     private static @NonNull List<String> cleaned(@NonNull List<?> told) {
-        return told.stream().map(entry -> entry instanceof String text && text.indexOf('/') > 0
-                && text.indexOf(':') >= 0 && ProtectedVisitors.outside(text) ? IpLiterals.entryRange(text) : null)
-            .filter(Objects::nonNull).filter(range -> range.network().length == 16)
+        return onTheInternet(told.stream().filter(entry -> entry instanceof String text && text.indexOf('/') > 0))
+            .filter(range -> range.network().length == 16)
             .map(range -> IpRanges.format(range.network()) + "/" + range.prefixLength())
             .distinct().sorted().limit(MOST).toList();
+    }
+
+    /** @return the addresses and ranges among what a server told that are on the internet; anything else is left out */
+    static @NonNull Stream<IpRanges.Range> onTheInternet(@NonNull Stream<?> told) {
+        return told.map(entry -> entry instanceof String text && ProtectedVisitors.outside(text)
+            ? IpLiterals.entryRange(text) : null).filter(Objects::nonNull);
     }
 
     /** @return what each server said it holds, by its base address; reads the disk, so never asked for a visitor's request */

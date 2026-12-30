@@ -76,7 +76,12 @@ public final class ClusterJourneys {
 
     /** @return the master's answer on {@code port} to a page its administrator's browser asks, no redirect followed */
     static @NonNull HttpResponse<String> asAdministrator(int port, @NonNull String path) {
-        return sent(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)), administratorSession(),
+        return as(TenantConduits.operatorUser().get(UserModel.ID), port, path);
+    }
+
+    /** @return the master's answer on {@code port} to a page the browser of {@code account} asks, no redirect followed */
+    static @NonNull HttpResponse<String> as(@NonNull UUID account, int port, @NonNull String path) {
+        return sent(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)), sessionOf(account),
             HttpClient.Redirect.NEVER);
     }
 
@@ -87,17 +92,26 @@ public final class ClusterJourneys {
      * @return the page the browser stands on afterwards, what the button answered told on it
      */
     static @NonNull HttpResponse<String> pressed(int port, @NonNull String address) {
-        Session session = administratorSession();
+        return pressed(TenantConduits.operatorUser().get(UserModel.ID), port, address);
+    }
+
+    /** {@link #pressed(int, String)} by the browser of {@code account}. */
+    static @NonNull HttpResponse<String> pressed(@NonNull UUID account, int port, @NonNull String address) {
+        return posted(account, port, address, CmsConfirmation.FIELD + "=" + CmsConfirmation.PLAIN_PROOF);
+    }
+
+    /** @return the page the browser of {@code account} stands on after posting this form body to {@code address} */
+    static @NonNull HttpResponse<String> posted(@NonNull UUID account, int port, @NonNull String address,
+                                                @NonNull String body) {
+        Session session = sessionOf(account);
         return sent(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + address))
             .header("Content-Type", "application/x-www-form-urlencoded").header("Accept", "text/html")
             .header("X-Csrf-Token", session.get(AuthKeys.CSRF_TOKEN))
-            .POST(HttpRequest.BodyPublishers.ofString(CmsConfirmation.FIELD + "=" + CmsConfirmation.PLAIN_PROOF)),
-            session, HttpClient.Redirect.NORMAL);
+            .POST(HttpRequest.BodyPublishers.ofString(body)), session, HttpClient.Redirect.NORMAL);
     }
 
-    private static @NonNull Session administratorSession() {
-        return Zenit.getSessionStore().get(
-            SessionToken.of(TestSessions.signedIn(TenantConduits.operatorUser().get(UserModel.ID))));
+    private static @NonNull Session sessionOf(@NonNull UUID account) {
+        return Zenit.getSessionStore().get(SessionToken.of(TestSessions.signedIn(account)));
     }
 
     private static @NonNull HttpResponse<String> sent(HttpRequest.@NonNull Builder request, @NonNull Session session,
@@ -141,7 +155,7 @@ public final class ClusterJourneys {
         String code = after("code ", fork.ask("offer"));
         OperationPipeline.invoke(OperationRequest.of(LinkedServerParts.ADD, CmsPlacementSurface.ADMIN_ACTION)
             .caller(TenantConduits.operator())
-            .form(Map.of("name", name, "address", "https://" + host, "join_code", code)));
+            .form(Map.of("name", name, "address", "https://" + host, "join_code", code, "who_sees", "everyone")));
     }
 
     /**

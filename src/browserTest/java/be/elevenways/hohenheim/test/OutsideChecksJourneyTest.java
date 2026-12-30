@@ -626,7 +626,12 @@ class OutsideChecksJourneyTest {
      * falls silent is told in its own words; a thing removed by tool takes its outages with it.
      */
     @Test
-    void aSingleServerAsksItselfCountsTheRoundAndHearsASilentThing() {
+    void aSingleServerAsksItselfCountsTheRoundAndHearsASilentThing() throws Exception {
+        // Its rounds are counted in stores of this test's own: the shared ones' periods only move forward, so a class
+        // of the fork that moved the clock by days while they stood open left them there, for every later run too.
+        Deque<Runnable> traffic = new ArrayDeque<>();
+        TrafficFixtures.countUnder(traffic, "outside-solo");
+        this.cleanup.add(() -> traffic.forEach(Runnable::run));
         this.offset = Now.offset();
         Db.run(datasource, () -> {
             Row shop = ProxyTestSupport.setupSite("hohenheim:address", "Shop", "outside-shop",
@@ -884,9 +889,9 @@ class OutsideChecksJourneyTest {
             turnsTarget("a6", "Gobelijn"));
         AtomicBoolean gobelijnBlind = new AtomicBoolean();
         List<CheckRounds.Peer> peers = List.of(
-            new CheckRounds.Peer("Kuifje", ofKuifje, body -> body.containsKey("ask")
+            new CheckRounds.Peer("Kuifje", ofKuifje, true, body -> body.containsKey("ask")
                 ? CheckRounds.asks(body, kuifje, List.of()) : Map.of("taken", 0)),
-            new CheckRounds.Peer("Gobelijn", ofGobelijn, body -> !body.containsKey("ask") ? Map.of("taken", 0)
+            new CheckRounds.Peer("Gobelijn", ofGobelijn, true, body -> !body.containsKey("ask") ? Map.of("taken", 0)
                 : gobelijnBlind.get() ? seesNothing("Gobelijn", body) : CheckRounds.asks(body, gobelijn, List.of())));
         List<CheckTarget> all = new ArrayList<>(ofKuifje);
         all.addAll(ofGobelijn);

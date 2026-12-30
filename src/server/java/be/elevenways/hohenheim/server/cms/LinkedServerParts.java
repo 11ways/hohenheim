@@ -1,22 +1,32 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.hohenheim.server.cluster.ServerPeople;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.common.orm.field.ListField;
+import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
+import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimWidgets;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
+import be.elevenways.hohenheim.SeenByCell;
 import be.elevenways.hohenheim.SystemWordCell;
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.cluster.JoinCodeShown;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
+import be.elevenways.hohenheim.cluster.ServerPeopleCard;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.LinkedServerCodeModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.ClusterCodes;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.system.SystemSummary;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -48,6 +58,9 @@ import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.live.LiveFeed;
 import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.edit.OptionSource;
+import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SecretResult;
@@ -59,6 +72,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
@@ -77,6 +91,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * The Servers list: this server first, then every Hohenheim it is linked to, with Let another Hohenheim manage this
@@ -115,6 +130,9 @@ public final class LinkedServerParts {
     /** The hidden column whose word stands beside a row's state: what that server's own system waits for. */
     private static final String SYSTEM_COLUMN = "system";
 
+    /** The column saying to whom alone a kept server is shown; there only while such a row is. */
+    private static final String SEEN_COLUMN = "seen_by";
+
     /**
      * One row of the Servers list.
      *
@@ -128,12 +146,14 @@ public final class LinkedServerParts {
      * @param sites      how many sites that server holds, as it last said; null before it said
      * @param link       where its link stands, this server's own row reachable
      * @param system     what its own machine's updates wait for, as it last said; null before it said
+     * @param seenBy     to whom alone it is shown, null for a server that is not kept
      * @param machine    the key its own machine's page stands under in Hosts, null while its record is not kept here
      */
     public record ServerRow(@NonNull String key, @NonNull String name, @Nullable Microcopy note,
                             @NonNull RecordHealth state, @Nullable String version, @Nullable Instant lastAnswer,
                             @Nullable Integer apps, @Nullable Integer sites, @NonNull LinkState link,
-                            @Nullable SystemSummary system, @Nullable String machine) {
+                            @Nullable SystemSummary system, @Nullable Microcopy seenBy,
+                            @Nullable String machine) {
 
         /** @return whether this is this server's own row */
         public boolean own() {
@@ -141,8 +161,13 @@ public final class LinkedServerParts {
         }
     }
 
-    static final SubjectType<ServerRow> SUBJECT = SubjectType.of(HohenheimIds.id("linked_server_row"),
+    static final SubjectType<ServerRow> SUBJECT = SubjectType.of(ServerSight.ROW,
         ServerRow.class, ServerRow::key);
+
+    /** The add form's entry for who the new server is shown to. */
+    static final String WHO_SEES = "who_sees";
+    static final String ONLY_YOU = "only_you";
+    static final String EVERYONE = ServerPeopleCard.EVERYONE;
 
     private static final FormSpec ADD_FORM = FormSpec.builder()
         .add(StringField.builder("name").required()
@@ -153,10 +178,22 @@ public final class LinkedServerParts {
         .add(StringField.builder("join_code").required()
             .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_join_code"))
             .help(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_join_code_help")).build())
+        .add(Select.of(StringField.builder(WHO_SEES).defaultValue(ONLY_YOU)
+            .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_who_sees")).build())
+            .options(OptionSource.supplied(() -> List.of(
+                FieldOption.of(ONLY_YOU, HohenheimMicrocopy.LINKED_SERVER.of("linked_server_only_you")),
+                FieldOption.of(EVERYONE, HohenheimMicrocopy.LINKED_SERVER.of("linked_server_everyone")))))
+            .presentation(Select.Presentation.ROWS).clearable(false).build())
         .build();
 
     /** The add form, one component per form entry as the operation boot check requires. */
-    public record AddInput(@Nullable String name, @Nullable String address, @Nullable String join_code) {
+    public record AddInput(@Nullable String name, @Nullable String address, @Nullable String join_code,
+                           @Nullable String who_sees) {
+
+        /** @return whether the server is opened to everyone whose rights reach it: said, never assumed */
+        boolean open() {
+            return EVERYONE.equals(this.who_sees);
+        }
     }
 
     /** Links another Hohenheim as one this server manages, with the join code that server issued. */
@@ -171,7 +208,8 @@ public final class LinkedServerParts {
         .input(OperationInput.of(ADD_FORM, AddInput.class, values -> new AddInput(
             values.get("name") instanceof String name ? name : null,
             values.get("address") instanceof String address ? address : null,
-            values.get("join_code") instanceof String code ? code : null)))
+            values.get("join_code") instanceof String code ? code : null,
+            values.get(WHO_SEES) instanceof String sees ? sees : null)))
         .result(String.class)
         .facts(OperationFact.REACHES_OUTSIDE)
         .command(CmsCommands.EXTERNAL)
@@ -218,6 +256,79 @@ public final class LinkedServerParts {
         .command(CmsCommands.EXTERNAL)
         .register();
 
+    /** The entries of a change of who sees a server beside {@link #WHO_SEES}: people added, people taken off. */
+    static final String ADD_PEOPLE = "add_people";
+    static final String REMOVE_PEOPLE = "remove_people";
+    static final String CHOSEN = ServerPeopleCard.CHOSEN;
+
+    private static final FormSpec PEOPLE_FORM = withPeople(FormSpec.builder()).build();
+
+    private static FormSpec.@NonNull Builder withPeople(FormSpec.@NonNull Builder form) {
+        return form.add(Select.of(StringField.builder(WHO_SEES)
+            .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_who_sees")).build())
+            .options(OptionSource.supplied(() -> List.of(
+                FieldOption.of(CHOSEN, HohenheimMicrocopy.LINKED_SERVER.of("linked_server_chosen")),
+                FieldOption.of(EVERYONE, HohenheimMicrocopy.LINKED_SERVER.of("linked_server_everyone")))))
+            .presentation(Select.Presentation.ROWS).build())
+        .add(people(ADD_PEOPLE))
+        .add(people(REMOVE_PEOPLE));
+    }
+
+    private static @NonNull ListField<String> people(@NonNull String name) {
+        return ListField.builder(StringField.builder("person").build()).name(name)
+            .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_" + name))
+            .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(UserModel.MODEL_ID)).build();
+    }
+
+    /** The input of {@link #PEOPLE}; what is left out stays as it is. */
+    public record PeopleInput(@Nullable String who_sees, @NonNull List<String> add_people,
+                              @NonNull List<String> remove_people) {
+    }
+
+    /** Changes who sees a linked server: the one way, whatever asks it ({@link ServerPeople#change}). */
+    public static final Operation<ServerRow, PeopleInput, Boolean> PEOPLE = Operation.declare(
+            HohenheimIds.id("linked_server_people"))
+        .happened(HohenheimActivityAction.LINKED_SERVER_PERSON_CHANGED.happened())
+        .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_people"))
+        .icon(Icon.of("users"))
+        .one(SUBJECT)
+        .notForAssistants("a linked server has no code: linked_server_people_set names it by its name")
+        .gate(HohenheimSources.OPERATOR)
+        .input(OperationInput.of(PEOPLE_FORM, PeopleInput.class, values -> new PeopleInput(
+            values.get(WHO_SEES) instanceof String sees ? sees : null,
+            typed(values.get(ADD_PEOPLE)), typed(values.get(REMOVE_PEOPLE)))))
+        .result(Boolean.class)
+        .command(CmsCommands.EXTERNAL)
+        .register();
+
+    /** The entry a linked server is named in where no row of it is pressed: its name, as the Servers list says it. */
+    static final String SERVER_NAME = "hohenheim";
+
+    private static final FormSpec NAMED_PEOPLE_FORM = withPeople(FormSpec.builder()
+        .add(StringField.builder(SERVER_NAME).required()
+            .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_name")).build())).build();
+
+    /** The input of {@link #SET_PEOPLE}: a linked server by its name, and what {@link #PEOPLE} takes. */
+    public record NamedPeopleInput(@Nullable String hohenheim, @Nullable String who_sees,
+                                   @NonNull List<String> add_people, @NonNull List<String> remove_people) {
+    }
+
+    /** {@link #PEOPLE} for whoever names the server: the assistant's {@code linked_server_people_set}. */
+    public static final Operation<Void, NamedPeopleInput, Microcopy> SET_PEOPLE = Operation.declare(
+            HohenheimIds.id("linked_server_people_set"))
+        .happened(HohenheimActivityAction.LINKED_SERVER_PERSON_CHANGED.happened())
+        .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_people"))
+        .icon(Icon.of("users"))
+        .noSubject()
+        .gate(HohenheimSources.OPERATOR)
+        .input(OperationInput.of(NAMED_PEOPLE_FORM, NamedPeopleInput.class, values -> new NamedPeopleInput(
+            values.get(SERVER_NAME) instanceof String name ? name : null,
+            values.get(WHO_SEES) instanceof String sees ? sees : null,
+            typed(values.get(ADD_PEOPLE)), typed(values.get(REMOVE_PEOPLE)))))
+        .result(Microcopy.class)
+        .command(CmsCommands.EXTERNAL)
+        .register();
+
     /** What going on with a restored server takes: the mark of the difference its page showed. */
     static final String SEEN = "seen";
 
@@ -247,13 +358,19 @@ public final class LinkedServerParts {
         .register();
 
     static {
-        OperationHandlers.loader(SUBJECT, LinkedServerParts::load);
+        OperationHandlers.loader(SUBJECT, key -> load(key, ServerSight::byId));
         OperationHandlers.attach(ADD)
             .availability((none, access) -> LinkedServers.whyCannotManage())
             .preflightInput((surface, input) -> LinkedServers.checkAdd(input.name(), input.address()))
             .handle(call -> {
                 AddInput input = Objects.requireNonNull(call.input(), "the add form is the input");
-                Row added = LinkedServers.add(input.name(), input.address(), input.join_code());
+                AccessContext adder = call.access();
+                if (!input.open() && !ServerSight.mayKeep(adder)) {
+                    throw new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "a server is kept to an account itself",
+                        HohenheimMicrocopy.VIOLATIONS.of("linked_server_kept_by_person"));
+                }
+                Row added = LinkedServers.add(input.name(), input.address(), input.join_code(),
+                    input.open() ? null : adder);
                 return String.valueOf((Object) added.get(LinkedServerModel.NAME));
             });
         OperationHandlers.attach(OFFER_JOIN)
@@ -276,6 +393,29 @@ public final class LinkedServerParts {
         OperationHandlers.attach(REMOVE)
             .applies(row -> !row.own())
             .handle(call -> LinkedServers.remove(linked(call.subject())).token());
+        OperationHandlers.attach(PEOPLE)
+            .applies(row -> !row.own())
+            .handle(call -> {
+                PeopleInput input = Objects.requireNonNull(call.input(), "the form is the input");
+                return changePeople(linked(call.subject()).get(LinkedServerModel.ID),
+                    Objects.requireNonNull(call.access(), "the gate asks for somebody"), input);
+            });
+        OperationHandlers.attach(SET_PEOPLE)
+            .handle(call -> {
+                NamedPeopleInput input = Objects.requireNonNull(call.input(), "the form is the input");
+                AccessContext access = Objects.requireNonNull(call.access(), "the gate asks for somebody");
+                UUID server = ServerSight.shown(access).stream()
+                    .filter(row -> row.get(LinkedServerModel.NAME).equalsIgnoreCase(String.valueOf(input.hohenheim())
+                        .strip()))
+                    .map(row -> row.get(LinkedServerModel.ID)).findFirst()
+                    .orElseThrow(() -> Violations.ofField(SERVER_NAME, input.hohenheim(),
+                        HohenheimMicrocopy.VIOLATIONS.of("linked_server_none_of_name")));
+                changePeople(server, access,
+                    new PeopleInput(input.who_sees(), input.add_people(), input.remove_people()));
+                // Whoever took themselves off is told that much and nothing more of it.
+                return ServerSight.byId(server, access) == null
+                    ? HohenheimMicrocopy.LINKED_SERVER.of("linked_server_yours_no_more") : ServerPeople.now(server, access);
+            });
         // AIDEV-NOTE: never applies(link() == RESTORED): that state is also lost to one unanswered check and to a press
         // that already went on, and what does not apply is answered 404 without a word. goOn asks that server itself.
         OperationHandlers.attach(GO_ON)
@@ -292,6 +432,31 @@ public final class LinkedServerParts {
     private LinkedServerParts() {
     }
 
+    private static boolean changePeople(@NonNull UUID server, @NonNull AccessContext actor, @NonNull PeopleInput input) {
+        return ServerPeople.change(server, actor,
+            input.who_sees() == null ? null : !EVERYONE.equals(input.who_sees()),
+            accounts(ADD_PEOPLE, input.add_people()), accounts(REMOVE_PEOPLE, input.remove_people()));
+    }
+
+    /** @return the people an entry names, blank ones left out */
+    private static @NonNull List<String> typed(@Nullable Object value) {
+        return value instanceof List<?> list
+            ? list.stream().filter(Objects::nonNull).map(String::valueOf).filter(each -> !each.isBlank()).toList()
+            : List.of();
+    }
+
+    private static @NonNull List<UUID> accounts(@NonNull String entry, @NonNull List<String> typed) {
+        List<UUID> accounts = new ArrayList<>();
+        for (String each : typed) {
+            UUID account = Uuids.canonicalIgnoringCase(each.strip());
+            if (account == null) {
+                throw Violations.ofField(entry, each, HohenheimMicrocopy.VIOLATIONS.of("linked_server_no_such_person"));
+            }
+            accounts.add(account);
+        }
+        return accounts;
+    }
+
     /** @return the Servers list of the operator panel */
     public static @NonNull PanelResource<ServerRow> admin() {
         TableSpec<ServerRow> table = TableSpec.<ServerRow>builder()
@@ -306,6 +471,8 @@ public final class LinkedServerParts {
             .column(ColumnSpec.fromField(LinkedServerModel.LAST_SEEN_AT).build())
             .column(ColumnSpec.fromField(LinkedServerModel.APPS).build())
             .column(ColumnSpec.fromField(LinkedServerModel.SITES).build())
+            .column(ColumnSpec.virtual(SEEN_COLUMN, HohenheimMicrocopy.LINKED_SERVER.of("linked_server_seen_by"))
+                .renderer(HohenheimTemplateIds.CELL_SEEN_BY).shownWhen(ServerSight::showsKept).build())
             // Check now and Remove side by side in a linked server's row, as on its page.
             .inlineRowActions(2)
             .build();
@@ -332,7 +499,7 @@ public final class LinkedServerParts {
                 .widgetsBelow(LinkedServerParts::joinCard)
                 .build())
             .reads(ResourceReads.<ServerRow>typed(ServerRow::key)
-                .load((key, access) -> load(key))
+                .load((key, access) -> load(key, id -> ServerSight.byId(id, access)))
                 .values(LinkedServerParts::values)
                 .build()
                 .title(row -> Microcopy.literalOrNull(row.name())))
@@ -449,8 +616,10 @@ public final class LinkedServerParts {
         List<ServerRow> rows = new ArrayList<>();
         rows.add(ownRow());
         Map<String, Machine> told = machinesTold();
-        for (Row linked : LinkedServers.all()) {
-            rows.add(rowOf(linked, told));
+        List<Row> shown = ServerSight.shown();
+        Map<UUID, Microcopy> seenBy = ServerPeople.seenBy(shown, ExecutionIdentity.currentCaller());
+        for (Row linked : shown) {
+            rows.add(rowOf(linked, told, seenBy));
         }
         return rows;
     }
@@ -463,7 +632,7 @@ public final class LinkedServerParts {
             HohenheimMicrocopy.LINKED_SERVER.of("linked_server_this_server"), LinkState.ownVerdict(),
             LinkedServers.ownVersion(), null,
             counts.apps(), counts.sites(), LinkState.REACHABLE, own == null ? null : SystemSummary.of(own),
-            own == null ? null : String.valueOf((Object) own.get(HostModel.ID)));
+            null, own == null ? null : String.valueOf((Object) own.get(HostModel.ID)));
     }
 
     /** A linked server's own machine: its key under Hosts, and what it last told of its updates. */
@@ -481,7 +650,8 @@ public final class LinkedServerParts {
         return told;
     }
 
-    private static @NonNull ServerRow rowOf(@NonNull Row linked, @NonNull Map<String, Machine> told) {
+    private static @NonNull ServerRow rowOf(@NonNull Row linked, @NonNull Map<String, Machine> told,
+                                            @NonNull Map<UUID, Microcopy> seenBy) {
         Machine machine = told.get(ClusterRecords.peerKey(linked));
         return new ServerRow(String.valueOf((Object) linked.get(LinkedServerModel.ID)),
             String.valueOf((Object) linked.get(LinkedServerModel.NAME)),
@@ -490,22 +660,27 @@ public final class LinkedServerParts {
             LinkState.verdict(linked), linked.get(LinkedServerModel.BUILD),
             linked.get(LinkedServerModel.LAST_SEEN_AT), linked.get(LinkedServerModel.APPS),
             linked.get(LinkedServerModel.SITES), LinkState.of(linked),
-            machine == null ? null : machine.system(), machine == null ? null : machine.key());
+            machine == null ? null : machine.system(), seenBy.get(linked.get(LinkedServerModel.ID)),
+            machine == null ? null : machine.key());
     }
 
-    /** @return the row of this key, null for no such server */
-    static @Nullable ServerRow load(@NonNull String key) {
+    /**
+     * @param sight reads a linked server as its reader is shown it ({@link ServerSight#byId})
+     * @return the row of this key, null for no such server and, the same, for one the reader is not shown
+     */
+    private static @Nullable ServerRow load(@NonNull String key, @NonNull Function<UUID, @Nullable Row> sight) {
         if (OWN_KEY.equals(key)) {
             return ownRow();
         }
         UUID id = Uuids.canonical(key);
-        Row linked = id == null ? null : LinkedServers.byId(id);
-        return linked == null ? null : rowOf(linked, machinesTold());
+        Row linked = id == null ? null : sight.apply(id);
+        return linked == null ? null : rowOf(linked, machinesTold(),
+            ServerPeople.seenBy(List.of(linked), ExecutionIdentity.currentCaller()));
     }
 
     /** @return the linked server a row names, read again */
     private static @NonNull Row linked(@NonNull ServerRow row) {
-        Row linked = row.own() ? null : LinkedServers.byId(UUID.fromString(row.key()));
+        Row linked = row.own() ? null : ServerSight.byId(UUID.fromString(row.key()));
         if (linked == null) {
             throw new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "no such linked server");
         }
@@ -517,6 +692,7 @@ public final class LinkedServerParts {
         values.put(LinkedServerModel.NAME.getName(), row.name());
         values.put(NOTE_COLUMN, row.note());
         values.put(SYSTEM_COLUMN, systemWord(row));
+        values.put(SEEN_COLUMN, row.seenBy() == null ? null : new SeenByCell(row.seenBy()));
         values.put(LinkedServerModel.BUILD.getName(), row.version());
         values.put(LinkedServerModel.LAST_SEEN_AT.getName(), row.lastAnswer());
         values.put(LinkedServerModel.APPS.getName(), row.apps());
@@ -561,7 +737,7 @@ public final class LinkedServerParts {
             return card(title, HohenheimMicrocopy.LINKED_SERVER.of("linked_server_managed_from")
                 .withArg("name", name).withArg("since", since));
         }
-        if (LinkedServers.managesAny()) {
+        if (LinkedServers.whyCannotOffer() != null) {
             return WidgetTree.empty();
         }
         AccessContext access = scope.accessContext();

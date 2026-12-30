@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.cms.HostMediaOperations;
 import be.elevenways.hohenheim.server.cms.HostParts;
+import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.cms.ProjectAddressParts;
 import be.elevenways.hohenheim.server.cms.ProjectMembershipParts;
 import be.elevenways.hohenheim.server.cms.HostingRecordWrites;
@@ -223,6 +224,10 @@ final class HohenheimHostTools {
         McpHostTool personSet = McpCodeTool.single("project_person_set",
             HohenheimTools.words("mcp_tool_project_person_set"), HohenheimTools.writes(), ProjectMembershipParts.SET,
             HohenheimMcpAnswers::said);
+        // Who sees a linked server, which has no code either: its name in the Servers list names it.
+        McpHostTool linkedPeopleSet = McpCodeTool.single("linked_server_people_set",
+            HohenheimTools.words("mcp_tool_linked_server_people_set"), HohenheimTools.writes(),
+            LinkedServerParts.SET_PEOPLE, HohenheimMcpAnswers::said);
         // A project's own address and the look its addresses show: the operator's acts on the project's page.
         McpHostTool addressSet = McpCodeTool.builder("project_address_set",
                 HohenheimTools.words("mcp_tool_project_address_set"), HohenheimTools.writes())
@@ -340,7 +345,7 @@ final class HohenheimHostTools {
             .route(DynamicDnsNameParts.WRITES.set(), HohenheimMcpAnswers::changed)
             .build();
         return List.of(hostSet, admission, trust, keyReset, areaSet, kerberosSet, poolSet, leftovers, programs, images,
-            media, projectSet, personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet,
+            media, projectSet, personSet, linkedPeopleSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet,
             purge, screenSet, brightnessSet, speedSet, speedRead, dyndnsSet, updatesSet,
             updatesRead);
     }

@@ -27,6 +27,8 @@ import be.elevenways.hohenheim.server.project.ProjectRoles;
 import be.elevenways.hohenheim.server.project.ProjectPeople;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.zenit.auth.model.PermissionGroupModel;
+import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.zenit.auth.server.GrantableModel;
 import be.elevenways.zenit.auth.server.GroupRights;
 import be.elevenways.zenit.auth.server.RecordCompanion;
@@ -544,6 +546,15 @@ final class HohenheimGrantPolicy {
             KnownCapabilities.register(used.model(), capabilities.toArray(new KnownCapability[0]));
             RecordCapabilityRules.declare(used.model(), RecordCapabilityRules.create().admin(HohenheimPanel.ACCESS));
         }
+
+        // Who sees a linked server that is kept to people: written and read by ServerSight alone.
+        // AIDEV-NOTE: no admin row and no type-level permission on purpose: an administrator who is not among a
+        // server's people must not reach it through "*" or "cap:*".
+        RecordGrants.declareGrantable(ServerSight.grantable());
+        ServerSight.keepHistory();
+        KnownCapabilities.register(LinkedServerModel.MODEL_ID, KnownCapability.of(ServerSight.SEE)
+            .label(HohenheimMicrocopy.CAPABILITY.of("see_server"))
+            .describe(HohenheimMicrocopy.CAPABILITY.of("see_server_description")));
 
         RecordGrants.declareGrantable(GrantableModel.of(CertificateModel.MODEL_ID));
         // AIDEV-NOTE: VIEW is the WHOLE certificate vocabulary, and that is a decision.

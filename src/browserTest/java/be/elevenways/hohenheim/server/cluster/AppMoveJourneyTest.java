@@ -572,9 +572,11 @@ class AppMoveJourneyTest {
         assertThat(source.ask("serves " + kept)).as("step 6: %s serves the name it kept with its original unchanged",
             from.name()).isEqualTo("serves none " + certificate);
         assertThat(source.ask("trashed " + appKey)).as("step 6: in the source's trash").isEqualTo("trashed true");
+        // A linked server is told by nobody who may know of the others, so it names none but its master.
         assertThat(source.ask("untrash " + appKey)).as("step 6: its trash refuses to restore it")
             .isEqualTo("untrash " + MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moved_away")
-                .withArg("name", name).withArg("server", to.name())));
+                .withArg("name", name).withArg("server", direction == Direction.LINKED_TO_LINKED ? "another server"
+                    : to.name())));
         assertThat(target.ask("site-codes " + name + "-site")).as("step 6: its redirect and protected path landed"
             + " with their codes, the path guarded by the access list of the same name there").isEqualTo(siteCodes);
 
@@ -584,7 +586,7 @@ class AppMoveJourneyTest {
             .first().get(DnsRecordModel.VALUE)).as("step 7: repointed").isEqualTo(to.ip());
         Row told = CommittedWrites.awaitValue(NotificationInboxModel.MODEL_ID, Duration.ofSeconds(30),
             () -> Models.get(NotificationInboxModel.class).find().noCache()
-                .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.APP_MOVE_ADDRESSES.token() + ":"
+                .where(NotificationInboxModel.REPEAT_KEY.contains(NotificationEvents.APP_MOVE_ADDRESSES.token() + ":"
                     + Alerts.about(InstanceModel.MODEL_ID, code))).first());
         assertThat(told).as("step 7: an inbox item about the move's addresses").isNotNull();
         assertThat((String) told.get(NotificationInboxModel.BODY)).as("step 7: naming the name")
@@ -2403,10 +2405,10 @@ class AppMoveJourneyTest {
                 .isEqualTo("git-users " + name + ",shop-template");
             assertThat(haddock.ask("template-gone " + template)).isEqualTo("ok");
 
-            // 4. Haddock's copy is its home's to change: its operator is refused, naming Kuifje.
+            // 4. Haddock's copy is its home's to change: its operator is refused, told of no other linked server.
             assertThat(haddock.ask("git-rename " + git + " renamed")).as("step 4: refused on the copy")
                 .isEqualTo("git-rename refused " + MovingApps.english(HohenheimMicrocopy.VIOLATIONS
-                    .of("git_connection_held").withArg("name", name + "-git").withArg("server", "Kuifje")));
+                    .of("git_connection_held").withArg("name", name + "-git").withArg("server", "another server")));
 
             // 5. The app moves home to Kuifje: it lands on the connection itself (no second row there), builds with
             //    the same key, and Haddock keeps no copy.
@@ -2420,8 +2422,33 @@ class AppMoveJourneyTest {
                 .isEqualTo("git-held none");
             assertThat(kuifje.ask("git-reach " + git)).as("step 5: still the public internet alone at home")
                 .isEqualTo("git-reach public");
+
+            // 6. Both servers are kept to people now, and the two talk straight to each other in a move: Kuifje's own
+            //    run and Haddock's copy of the connection say "another server"; whoever is shown both reads the names.
+            keep(true);
+            String quiet = moved(assistant, code, HADDOCK, "step 6");
+            assertThat(quiet).as("step 6: the run, what the two servers said:\n%s", moveLines())
+                .contains("status: succeeded");
+            Matcher runCode = RUN_CODE.matcher(quiet);
+            assertThat(runCode.find()).as("step 6: its code in %s", quiet).isTrue();
+            assertThat(kuifje.ask("run " + runCode.group())).as("step 6: as Kuifje reads it")
+                .contains("another server").doesNotContain("Haddock");
+            assertThat(haddock.ask("git-held " + git)).as("step 6: the copy's home").endsWith(" another server");
         } finally {
+            keep(false);
             settleLinked();
+        }
+    }
+
+    /** Keeps every linked server to this master's operator, or opens them again. */
+    private static void keep(boolean kept) {
+        for (Row server : LinkedServers.all()) {
+            UUID id = server.get(LinkedServerModel.ID);
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(id))
+                .assign(LinkedServerModel.KEPT_SINCE, kept ? Now.instant() : null).updateAll();
+            if (kept) {
+                ServerSight.keepNew(id, TenantConduits.operator());
+            }
         }
     }
 
@@ -4549,7 +4576,7 @@ class AppMoveJourneyTest {
                 // 1b. Ordered through the master toward Haddock, whose build reads the plan, the same archive is
                 //     refused there before it mints: the order is not spent and passes no Git connection, so it can
                 //     be asked again, and is refused again in the same words, never as an order already asked.
-                AppMoveOrders.Target toHaddock = Objects.requireNonNull(AppMoveOrders.target("Haddock"), "Haddock");
+                AppMoveOrders.Target toHaddock = Objects.requireNonNull(AppMoveOrders.target("Haddock", LinkedServers.all()), "Haddock");
                 AppMoveOrders.Order order = new AppMoveOrders.Order("", TenantConduits.operator().detach(),
                     Now.instant().plus(AppMoveOrders.LIFE), code, name, String.valueOf(plan.get("kind")),
                     "source-server", toHaddock, Set.of(), new AtomicBoolean(), false);

@@ -198,7 +198,7 @@ class Ipv6BanGranularityTest {
             // 1. Neither server can be banned, by hand or by itself, nor the /64 they are in.
             for (String ours : List.of(robbedoes, kuifje, "2001:db8:41d0:2100::/64")) {
                 assertThatThrownBy(() -> service.createBan(ours, null, BanModel.SOURCE_MANUAL, null, null))
-                    .as("step 1: %s", ours).hasMessageContaining("the address of a linked server");
+                    .as("step 1: %s", ours).hasMessageContaining("an address this server works with");
             }
 
             // 2. Somebody else there is no server of ours and is banned by the one address, in the kernel too.
@@ -257,6 +257,20 @@ class Ipv6BanGranularityTest {
             assertThat(ProtectedVisitors.protects(neighbour)).as("step 6: a single address after all").isFalse();
             assertThat(ProtectedVisitors.protects(robbedoes)).as("step 6").isTrue();
             assertThat(kernel.in("banned_v6")).as("step 6").contains(attacker);
+            // 6b. So does a bare address its master wants spared, of a server it says nothing else of: never a network
+            //     wider than one server's, and no longer than the master says so.
+            SiblingWire.heardSpared(List.of("93.184.216.77/32", "93.184.0.0/16", "2001:db8::/32", "10.0.0.5", "a name"));
+            settle(service);
+            assertThatThrownBy(() -> service.createBan("93.184.216.77", null, BanModel.SOURCE_MANUAL, null, null))
+                .as("step 6b").hasMessageContaining("an address this server works with");
+            assertThat(ProtectedVisitors.protects("93.184.216.78")).as("step 6b: nobody beside it").isFalse();
+            assertThat(ProtectedVisitors.protects(attacker)).as("step 6b: no wide network").isFalse();
+            SiblingWire.heardSpared(null);
+            settle(service);
+            assertThat(ProtectedVisitors.protects("93.184.216.77")).as("step 6b: a master that says nothing").isTrue();
+            SiblingWire.heardSpared(List.of());
+            settle(service);
+            assertThat(ProtectedVisitors.protects("93.184.216.77")).as("step 6b: no longer").isFalse();
             SiblingWire.heard(List.of());
 
             // 7. No server of ours is there any more: a ban is the whole /64 again, also over the one address still

@@ -93,7 +93,12 @@ public final class AlertNotification extends Notification {
             .setTitle(this.subject)
             .setBody(this.message)
             .setIcon("bell")
-            .setRepeatKey(this.event + ":" + this.about);
+            .setRepeatKey(repeatKey(this.event, this.about));
+    }
+
+    /** @return the key the inbox items of one event about one thing share */
+    static @NonNull String repeatKey(@NonNull String event, @NonNull String about) {
+        return event + ":" + about;
     }
 
     /**

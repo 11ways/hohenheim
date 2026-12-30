@@ -121,11 +121,24 @@ public class LinkedServerModel extends Model {
     public static final DateTimeField CONFIRMED_AT = SCHEMA.addField(DateTimeField.builder().name("confirmed_at")
         .build());
 
+    /**
+     * Since when this server is kept to chosen people, whom alone it is shown to, whatever their role; null for one
+     * not kept. Who they are is ServerSight's.
+     */
+    public static final DateTimeField KEPT_SINCE = SCHEMA.addField(DateTimeField.builder().name("kept_since")
+        .filterable(false).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
-    /** The probe rewrites the state every minute: never recorded. */
-    public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());
+    /**
+     * Who sees the server is on record (its people's changes are events here); the probe rewrites the state every
+     * minute, so nothing but the name and whether it is kept is captured.
+     *
+     * Whom a server is shown decides who is told of them at all, the full log included (ServerSight.keepHistory).
+     */
+    public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(
+        HistoryBehaviour.required().changes(NAME, KEPT_SINCE));
 
     static {
         SCHEMA.setDisplayFields(NAME);

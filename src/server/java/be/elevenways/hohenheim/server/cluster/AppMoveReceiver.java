@@ -145,6 +145,15 @@ final class AppMoveReceiver {
     static final String OP_RECEIVE = "receive";
 
     /**
+     * The key the master tells either server of a move by that the other is not told its name: in the target's plan,
+     * and in the ticket's answer to the source.
+     */
+    static final String UNNAMED = "unnamed";
+
+    /** What an answer of a transfer says in words, stored as {@link StoredRefusalWords#line} gives them. */
+    private static final List<String> SAID = List.of("step", "refusal", "finding", "pool");
+
+    /**
      * The op of a master ordering this server to check the move of an address of its own may land here and mint its
      * ticket: its own op, so a server on a build before it refuses that one call ("does not know this call yet").
      */
@@ -244,10 +253,13 @@ final class AppMoveReceiver {
         final boolean address;
         final long fileCount;
         final long fileBytes;
+        /** Whether the source is not told this server's name. */
+        final boolean unnamed;
         boolean spent;
 
         private Ticket(String code, String source, Instant until, MoveKeys.Half half, String sourceHalf,
-                       AccessContext person, int serverId, boolean address, long fileCount, long fileBytes) {
+                       AccessContext person, int serverId, boolean address, long fileCount, long fileBytes,
+                       boolean unnamed) {
             this.code = code;
             this.source = source;
             this.until = until;
@@ -258,6 +270,23 @@ final class AppMoveReceiver {
             this.address = address;
             this.fileCount = fileCount;
             this.fileBytes = fileBytes;
+            this.unnamed = unnamed;
+        }
+
+        /** @return an answer as the move's source is told it: without this server's name when its master says so */
+        @NonNull Map<String, Object> told(@NonNull Map<String, Object> answer) {
+            if (!this.unnamed) {
+                return answer;
+            }
+            Map<String, Object> told = new LinkedHashMap<>(answer);
+            told.computeIfPresent("host", (key, host) -> ServerSight.UNNAMED);
+            for (String key : SAID) {
+                Microcopy said = told.get(key) instanceof String line ? StoredRefusalWords.read(line) : null;
+                if (said != null) {
+                    told.put(key, StoredRefusalWords.line(ServerSight.withoutOwnName(said)));
+                }
+            }
+            return told;
         }
     }
 
@@ -347,7 +376,7 @@ final class AppMoveReceiver {
                 // It ended saying neither (an Error cut it): the record says how it stands, as after a restart.
                 state.put("state", "unsettled");
             }
-            return state;
+            return this.ticket.told(state);
         }
 
         /**
@@ -529,7 +558,8 @@ final class AppMoveReceiver {
             MoveKeys.Half half = MoveKeys.half();
             Instant until = Now.instant().plus(LIFE);
             TICKETS.put(SecureTokens.sha256Hex(ticket), new Ticket(code, source, until, half, sourceHalf,
-                person.detach(), landable.serverId(), address, landable.fileCount(), landable.fileBytes()));
+                person.detach(), landable.serverId(), address, landable.fileCount(), landable.fileBytes(),
+                Boolean.TRUE.equals(plan.get(UNNAMED))));
             prune();
             // The ticket's end, and its transfer's after it, sweep what they left without waiting for a next move.
             EXPIRY.get().scheduleAt(AppMoveReceiver::prune, until.plus(LIFE).plusSeconds(1));
@@ -766,8 +796,9 @@ final class AppMoveReceiver {
         synchronized (transfer) {
             // A transfer an abort or a settle removed meanwhile ended: a landing ordered on it would run untracked.
             if (!TRANSFERS.containsValue(transfer)) {
-                return new JsonResult<>(Map.of("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE
-                    .of("move_server_transfer_ended").withArg("server", LinkedServers.ownName()))));
+                return new JsonResult<>(transfer.ticket.told(Map.of("refusal", StoredRefusalWords.line(
+                    HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_transfer_ended")
+                        .withArg("server", LinkedServers.ownName())))));
             }
             if (transfer.landing) {
                 return refused(conduit, 409, "landing");

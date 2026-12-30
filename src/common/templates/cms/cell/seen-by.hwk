@@ -1,0 +1,5 @@
+{#- To whom alone a kept server is shown, in the Servers list (LinkedServerParts); empty for an open one. -#}
+{% declare value: SeenByCell %}
+{% if value != null %}
+<span data-hh-seen-by><pl-icon name="lock" size="sm"></pl-icon> {{ value.label }}</span>
+{% /if %}

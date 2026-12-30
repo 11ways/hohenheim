@@ -734,6 +734,11 @@
         margin-block-end: var(--pl-space-md);
     }
 
+    // To whom a kept server is shown, in the Servers list: on a phone's card its words never break inside one.
+    [data-hh-seen-by] {
+        white-space: nowrap;
+    }
+
     // What differs on a linked server that was put back, then its button: set apart as a card's own blocks are, from
     // each other and from the table of remembered kinds under them.
     [data-hh-restored-server] {

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -103,7 +104,12 @@ public final class GitProviders {
         return HohenheimMicrocopy.VIOLATIONS.of("git_connection_deleted_at_home")
             .withArg("name", String.valueOf((Object) provider.get(GitProviderModel.NAME)))
             .withArg("code", code == null ? String.valueOf(id) : code)
-            .withArg("server", String.valueOf((Object) provider.get(GitProviderModel.HOME_NAME)));
+            .withArg("server", homeOf(provider));
+    }
+
+    /** @return the home of a copy held here, as whom the work is done for is told its name */
+    private static @NonNull Microcopy homeOf(@NonNull Row copy) {
+        return ServerSight.told(copy.get(GitProviderModel.HOME_TOKEN), copy.get(GitProviderModel.HOME_NAME));
     }
 
     /** @throws Violations {@code git_connection_deleted_at_home} for a copy its home deleted */
@@ -200,7 +206,7 @@ public final class GitProviders {
         if (GitProviderModel.held(stored) && !TenantWrites.systemOrCaller(caller -> false)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("git_connection_held")
                 .withArg("name", String.valueOf((Object) stored.get(GitProviderModel.NAME)))
-                .withArg("server", String.valueOf((Object) stored.get(GitProviderModel.HOME_NAME))));
+                .withArg("server", homeOf(stored)));
         }
     }
 

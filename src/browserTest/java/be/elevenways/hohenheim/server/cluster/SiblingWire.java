@@ -32,6 +32,15 @@ public final class SiblingWire {
         SiblingServers.heard(told);
     }
 
+    /** @return the addresses a master's answer to {@code asking} wants spared without saying whose they are */
+    public static Object spared(Row asking) {
+        return LinkedServers.ownStatus(asking).get(SiblingServers.SPARED_KEY);
+    }
+
+    public static void heardSpared(Object told) {
+        SiblingServers.heardSpared(told);
+    }
+
     /** Takes in what a linked server's status answer says it holds of IPv6, as the minute's call does. */
     public static void holds(Row server, List<String> networks) {
         HeldNetworks.heard(server.get(LinkedServerModel.BASE_URL), Map.of(HeldNetworks.KEY, networks), false);

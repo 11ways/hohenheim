@@ -129,6 +129,11 @@ public final class HohenheimWidgets {
         HohenheimTemplateIds.WIDGET_RESTORED_SERVER,
         HohenheimMicrocopy.LINKED_SERVER.of("linked_server_go_on"), "clock-rotate-left");
 
+    /** Who sees a linked server, and the way to change it. */
+    public static final DisplayWidget SERVER_PEOPLE = register("server_people",
+        HohenheimTemplateIds.WIDGET_SERVER_PEOPLE,
+        HohenheimMicrocopy.LINKED_SERVER.of("linked_server_who_sees_title"), "users");
+
     /** A game package's players card on the Play tab: who is online, each with the package's actions in a menu. */
     public static final DisplayWidget GAME_PLAYERS = register("game_players", HohenheimTemplateIds.WIDGET_GAME_CARD,
         HohenheimMicrocopy.INSTANCE_PLAY.of("game_players_card"), "users");

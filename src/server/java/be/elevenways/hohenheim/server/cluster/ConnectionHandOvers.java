@@ -399,6 +399,11 @@ final class ConnectionHandOvers {
                 return new Asked(answer, null, words("git_connection_bring_not_taken").withArg("code", code)
                     .withArg("server", String.valueOf(answer.get("home"))));
             }
+            if (handed != null) {
+                // The name its copy keeps is the one the master told, never the one its home gives itself.
+                handed = new LinkedHashMap<>(handed);
+                handed.put("@home_name", answer.get("home"));
+            }
             return new Asked(answer, handed, null);
         } finally {
             TICKETS.remove(ticketKey);
@@ -607,15 +612,15 @@ final class ConnectionHandOvers {
         if (give.containsKey("refusal")) {
             return give;
         }
-        Row homeRow = homeRow(String.valueOf(body.get("code")), holder);
+        Row homeRow = homeRow(String.valueOf(body.get("code")), holder, caller);
         if (homeRow == null) {
-            return named(give(give, caller), null);
+            return named(give(give, caller), null, holder);
         }
         if (homeRow.get(LinkedServerModel.ID) == null) {
             return refusal(words("git_connection_bring_unknown").withArg("code", String.valueOf(body.get("code"))));
         }
         String code = String.valueOf(body.get("code"));
-        String homeName = String.valueOf((Object) homeRow.get(LinkedServerModel.NAME));
+        String homeName = homeName(homeRow, holder);
         LinkState home = LinkState.of(LinkedServers.askedIfSilent(homeRow));
         CarriedCallRefusal protocol = home.refusesCalls();
         if (protocol != null) {
@@ -628,13 +633,14 @@ final class ConnectionHandOvers {
         PeerCalls.Answer carried = PeerCalls.carry(String.valueOf((Object) homeRow.get(LinkedServerModel.ID)),
             new PeerCalls.Call(SURFACE, give, caller, true));
         if (carried instanceof PeerCalls.Answered answered) {
-            return named(answered.body(), homeRow);
+            return named(answered.body(), homeRow, holder);
         }
         // A home that stopped answering on the way is said as one that does not answer, in this hand-over's words:
         // asked once now, as a person's order asks a server it doubts.
         Row now = LinkedServers.check(homeRow);
         return LinkState.of(now) == LinkState.REACHABLE
-            ? refusal(((PeerCalls.Refused) carried).words())
+            ? refusal(holder == null ? ((PeerCalls.Refused) carried).words()
+                : ServerSight.wordsToOthers(homeRow, ((PeerCalls.Refused) carried).words()))
             : refusal(words("git_connection_bring_home_silent").withArg("code", code).withArg("server", homeName));
     }
 
@@ -653,9 +659,9 @@ final class ConnectionHandOvers {
         }
         renew.put("version", body.get("version"));
         String code = String.valueOf(body.get("code"));
-        Row homeRow = homeRow(code, holder);
+        Row homeRow = homeRow(code, holder, null);
         if (homeRow == null) {
-            return named(renew(renew), null);
+            return named(renew(renew), null, holder);
         }
         if (homeRow.get(LinkedServerModel.ID) == null) {
             return refusal(words("git_connection_bring_unknown").withArg("code", code));
@@ -664,9 +670,9 @@ final class ConnectionHandOvers {
             homeRow.get(LinkedServerModel.LINK_KEY), renew);
         if (!(said instanceof LinkCalls.Answered answered) || answered.status() != 200) {
             return refusal(words("git_connection_bring_home_silent").withArg("code", code)
-                .withArg("server", String.valueOf((Object) homeRow.get(LinkedServerModel.NAME))));
+                .withArg("server", homeName(homeRow, holder)));
         }
-        return named(answered.body(), homeRow);
+        return named(answered.body(), homeRow, holder);
     }
 
     /**
@@ -693,7 +699,7 @@ final class ConnectionHandOvers {
             told.put("to", to);
             told.put("app", app);
         }
-        Row homeRow = homeRow(String.valueOf(body.get("code")), null);
+        Row homeRow = homeRow(String.valueOf(body.get("code")), null, null);
         Map<String, Object> heard;
         if (homeRow == null) {
             heard = holders(told);
@@ -780,18 +786,20 @@ final class ConnectionHandOvers {
                 : holder.get(LinkedServerModel.BASE_URL));
         }
         sent.put("token", holder == null ? ControllerIdentity.token() : holder.get(LinkedServerModel.REMOTE_TOKEN));
-        sent.put("server", holder == null ? LinkedServers.ownName() : holder.get(LinkedServerModel.NAME));
+        sent.put("server", holder == null ? LinkedServers.ownName() : ServerSight.nameToOthers(holder));
         return sent;
     }
 
     /**
+     * @param asker the person it is asked for, null for the servers' own renewals
      * @return the managed server that is the home of the connection {@code code}: null when this master is its home,
-     *         an empty row for a code no linked server (or the asking holder itself) can be the home of
+     *         and the same for one on a server the asker is not shown, so it is answered here as a code naming
+     *         nothing; an empty row for a code no linked server (or the asking holder itself) can be the home of
      */
-    private static @Nullable Row homeRow(@NonNull String code, @Nullable Row holder) {
+    private static @Nullable Row homeRow(@NonNull String code, @Nullable Row holder, @Nullable AccessContext asker) {
         String home;
         try {
-            home = CodeHomes.peerOf(code);
+            home = asker == null ? CodeHomes.peerOf(code) : CodeHomes.peerOf(code, asker);
         } catch (DomainRefusal unknown) {
             return Models.get(LinkedServerModel.class).createEmptyRow();
         }
@@ -808,10 +816,25 @@ final class ConnectionHandOvers {
         return Models.get(LinkedServerModel.class).createEmptyRow();
     }
 
-    /** @return the home's answer, with the home's name and controller identity as this master knows them */
-    private static @NonNull Map<String, Object> named(@NonNull Map<String, Object> answer, @Nullable Row homeRow) {
+    /** @return the name of a connection's home, as this master tells the server asking; null asks for this master */
+    private static @NonNull String homeName(@NonNull Row homeRow, @Nullable Row holder) {
+        return holder == null ? homeRow.get(LinkedServerModel.NAME) : ServerSight.nameToOthers(homeRow);
+    }
+
+    /**
+     * @return the home's answer, with the home's name and controller identity as this master knows them; a refusal the
+     *         home said without a name the server asking is not told
+     */
+    private static @NonNull Map<String, Object> named(@NonNull Map<String, Object> answer, @Nullable Row homeRow,
+                                                      @Nullable Row holder) {
         Map<String, Object> named = new LinkedHashMap<>(answer);
-        named.put("home", homeRow == null ? LinkedServers.ownName() : homeRow.get(LinkedServerModel.NAME));
+        named.put("home", homeRow == null ? LinkedServers.ownName() : homeName(homeRow, holder));
+        if (homeRow != null && holder != null && answer.get("refusal") instanceof String line) {
+            Microcopy said = StoredRefusalWords.read(line);
+            if (said != null) {
+                named.put("refusal", StoredRefusalWords.line(ServerSight.wordsToOthers(homeRow, said)));
+            }
+        }
         named.put("home_token", homeRow == null ? ControllerIdentity.token()
             : homeRow.get(LinkedServerModel.REMOTE_TOKEN));
         return named;
@@ -939,6 +962,8 @@ final class ConnectionHandOvers {
         if (wire == null || keys == null) {
             return refusal(words("git_connection_bring_other_build").withArg("code", code).withArg("server", server));
         }
+        // The holder keeps the name its master tells it for this home, and is sent none from here.
+        wire.remove("@home_name");
         String from = ControllerIdentity.token();
         String sealed = keys.seal(Zenit.DRY.stringify(wire).getBytes(StandardCharsets.UTF_8),
             bound(ticket, code, from));

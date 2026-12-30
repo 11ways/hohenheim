@@ -385,8 +385,7 @@ public final class ClusterRecords {
             return;
         }
         String name = String.valueOf((Object) server.get(LinkedServerModel.NAME));
-        Alerts.trySend(NotificationEvents.LINKED_SERVER_RESTORED,
-            Alerts.about(LinkedServerModel.MODEL_ID, server.get(LinkedServerModel.ID)),
+        Alerts.trySendOf(server, NotificationEvents.LINKED_SERVER_RESTORED,
             HohenheimMicrocopy.ALERT.of("linked_server_restored_subject").withArg("name", name),
             HohenheimMicrocopy.ALERT.of("linked_server_restored_body").withArg("name", name)
                 .withArg("count", wentBack.size()));

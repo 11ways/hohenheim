@@ -52,6 +52,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
@@ -103,6 +104,12 @@ final class AppMoveOrders {
     record Order(@NonNull String install, @NonNull AccessContext caller, @NonNull Instant until, @NonNull String code,
                  @NonNull String name, @NonNull String kind, @NonNull String source, @NonNull Target target,
                  @NonNull Set<String> names, @NonNull AtomicBoolean ticketed, boolean address) {
+
+        /** @return the target's name as the app's server is told it: a kept one is told to this master's own alone */
+        @NonNull String targetTold() {
+            return this.install.isEmpty() || this.target.row() == null ? this.target.name()
+                : ServerSight.nameToOthers(this.target.row());
+        }
     }
 
     /**
@@ -141,7 +148,7 @@ final class AppMoveOrders {
         if (kept == null || kept.code() == null) {
             return new Ordered(null, HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_app_unknown"));
         }
-        Target target = target(asked.target());
+        Target target = target(asked.target(), ServerSight.managed(call.caller()));
         String source = String.valueOf((Object) server.get(LinkedServerModel.REMOTE_TOKEN));
         Microcopy refused = targetRefusal(target, asked.target(), source);
         if (refused != null) {
@@ -265,7 +272,7 @@ final class AppMoveOrders {
         if (known == null || code == null) {
             return new Ordered(null, HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_app_unknown"));
         }
-        Target target = target(named);
+        Target target = target(named, ServerSight.managed(caller));
         Microcopy refused = targetRefusal(target, named, ControllerIdentity.token());
         if (refused != null) {
             return new Ordered(null, refused);
@@ -320,7 +327,7 @@ final class AppMoveOrders {
             }
             Map<String, Object> answer = ticket(order, body);
             if (answer.get("ticket") != null) {
-                Microcopy unread = AppMoveReceiver.archiveUnread(order.target().name(),
+                Microcopy unread = AppMoveReceiver.archiveUnread(order.targetTold(),
                     body.get(AppMoveReceiver.MANIFEST), answer.get(AppMoveReceiver.READS));
                 if (unread != null) {
                     return refusal(unread);
@@ -369,10 +376,12 @@ final class AppMoveOrders {
             return refusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_order_other_app")
                 .withArg("code", order.code()));
         }
-        Target asked = target(plan.get("server"));
+        // A source not told where its app goes says so back; its order alone names it.
+        Target asked = !order.targetTold().equals(order.target().name()) && order.targetTold().equals(
+            plan.get("server")) ? order.target() : target(plan.get("server"), LinkedServers.all());
         if (asked == null || !asked.token().equals(order.target().token())) {
             return refusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_order_other_server")
-                .withArg("server", order.target().name()));
+                .withArg("server", order.targetTold()));
         }
         Target target = order.target();
         Map<String, Object> receive = new LinkedHashMap<>();
@@ -390,12 +399,17 @@ final class AppMoveOrders {
         receive.put("kind", order.kind());
         receive.put("hostnames", List.copyOf(order.names()));
         receive.put("source", order.source());
+        // The two talk straight to each other from here on: each is told by its master that the other hears no name.
+        if (!order.targetTold().equals(target.name())) {
+            receive.put(AppMoveReceiver.UNNAMED, true);
+        }
         Map<String, Object> answer = new LinkedHashMap<>();
         if (target.row() == null) {
             answer.putAll(order.address() ? AppMoveReceiver.receiveAddress(receive, order.caller())
                 : AppMoveReceiver.receive(receive, order.caller()));
         } else {
-            Microcopy unavailable = unavailable(LinkedServers.askedIfSilent(target.row()));
+            Microcopy unavailable = unavailable(LinkState.of(LinkedServers.askedIfSilent(target.row())),
+                order.targetTold());
             if (unavailable != null) {
                 return refusal(unavailable);
             }
@@ -406,7 +420,57 @@ final class AppMoveOrders {
                 case PeerCalls.Refused refused -> answer.put("refusal", StoredRefusalWords.line(refused.words()));
             }
         }
-        return passedOn(answer, target.address(), target.token(), target.name());
+        if (!order.targetTold().equals(target.name())) {
+            withoutName(answer, Objects.requireNonNull(target.row()));
+        }
+        Map<String, Object> passed = passedOn(answer, target.address(), target.token(), order.targetTold());
+        Row source = order.install().isEmpty() ? null : LinkedServers.byId(UUID.fromString(order.install()));
+        passed.put(AppMoveReceiver.UNNAMED, source != null && ServerSight.kept(source));
+        return passed;
+    }
+
+    /**
+     * Takes a kept target's name out of what it answered a source: its machine's name, and its own in the words of a
+     * refusal or of what it makes ready.
+     */
+    private static void withoutName(@NonNull Map<String, Object> answer, @NonNull Row server) {
+        answer.computeIfPresent("host", (key, host) -> ServerSight.UNNAMED);
+        for (String key : List.of("refusal", "preparing")) {
+            Microcopy said = answer.get(key) instanceof String line ? StoredRefusalWords.read(line) : null;
+            if (said != null) {
+                answer.put(key, StoredRefusalWords.line(ServerSight.wordsToOthers(server, said)));
+            }
+        }
+    }
+
+    /**
+     * @return the body of the carried call the order {@code id} goes with, as the source is sent it: naming a target
+     *         it is not told as "another server"
+     */
+    static @NonNull Map<String, Object> bodySent(@NonNull String id, PeerCalls.@NonNull Call call) {
+        Order order = Objects.requireNonNull(ORDERS.get(id), "the order just made");
+        if (order.targetTold().equals(order.target().name())) {
+            return call.body();
+        }
+        String within = call.surface().equals(CarriedOperations.SURFACE) ? "input" : "arguments";
+        Map<String, Object> body = new LinkedHashMap<>(call.body());
+        Map<String, Object> given = copied(body.get(within));
+        body.put(within, given);
+        if (within.equals("input")) {
+            Map<String, Object> values = copied(given.get("values"));
+            given.put("values", values);
+            given = values;
+        }
+        String field = InstanceOperations.TARGET_SERVER.getName();
+        given.put(field, given.get(field) instanceof List<?> ? List.of(ServerSight.UNNAMED) : ServerSight.UNNAMED);
+        return body;
+    }
+
+    private static @NonNull Map<String, Object> copied(@Nullable Object map) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        ((Map<?, ?>) Objects.requireNonNull(map, "what the asked move was read from")).forEach((key, value) ->
+            copy.put(String.valueOf(key), value));
+        return copy;
     }
 
     /** @return the target's ticket answer as the master passes it on: its address, identity and name beside it */
@@ -456,7 +520,7 @@ final class AppMoveOrders {
         if (known == null) {
             return refusal("move_server_app_unknown");
         }
-        Target target = target(body.get("server"));
+        Target target = target(body.get("server"), LinkedServers.all());
         if (target == null) {
             return refusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_unknown")
                 .withArg("server", String.valueOf(body.get("server"))));
@@ -481,8 +545,11 @@ final class AppMoveOrders {
         Map<String, Object> answer = new LinkedHashMap<>(settled);
         String sourceAddress = source == null ? ExternalUrls.configuredBase() : source.get(LinkedServerModel.BASE_URL);
         answer.put("addresses", repoint(code, address ? SiteModel.MODEL_ID : InstanceModel.MODEL_ID, known,
-            sourceAddress, target, settled));
+            source, sourceAddress, target, settled));
         answer.put("from_host", hostOf(sourceAddress));
+        if (source != null && target.row() != null && ServerSight.kept(target.row())) {
+            withoutName(answer, target.row());
+        }
         return answer;
     }
 
@@ -506,7 +573,8 @@ final class AppMoveOrders {
      * @return what became of each moved address, as {@link AppMoveRepoints#report} says it
      */
     private static @NonNull List<Map<String, Object>> repoint(@NonNull String code, @NonNull Identifier model,
-                                                              @NonNull Known known, @Nullable String sourceAddress,
+                                                              @NonNull Known known, @Nullable Row source,
+                                                              @Nullable String sourceAddress,
                                                               @NonNull Target target,
                                                               @NonNull Map<String, Object> landed) {
         Map<String, Set<AppMoveRepoints.AddressChange>> changes = new LinkedHashMap<>();
@@ -550,7 +618,8 @@ final class AppMoveOrders {
         List<Microcopy> lines = AppMoveRepoints.lines(said, target.name(), to.isEmpty() ? target.name() : to, from,
             true);
         if (!lines.isEmpty()) {
-            Alerts.trySend(NotificationEvents.APP_MOVE_ADDRESSES, Alerts.about(model, code),
+            Alerts.trySendOf(Stream.of(source, target.row()).filter(Objects::nonNull).toList(),
+                NotificationEvents.APP_MOVE_ADDRESSES, Alerts.about(model, code),
                 HohenheimMicrocopy.ALERT.of("app_move_addresses_subject").withArg("code", code)
                     .withArg("server", target.name()), Microcopy.sentences(lines));
         }
@@ -596,11 +665,9 @@ final class AppMoveOrders {
     static @NonNull List<AppMoves.Destination> choices() {
         List<AppMoves.Destination> choices = new ArrayList<>();
         choices.add(new AppMoves.Destination(LinkedServers.ownName(), ControllerIdentity.token(), null));
-        for (Row server : LinkedServers.all()) {
-            if (LinkedServers.roleOf(server) == LinkRole.MANAGES) {
-                choices.add(new AppMoves.Destination(String.valueOf((Object) server.get(LinkedServerModel.NAME)),
-                    String.valueOf((Object) server.get(LinkedServerModel.REMOTE_TOKEN)), unavailable(server)));
-            }
+        for (Row server : ServerSight.managed()) {
+            choices.add(new AppMoves.Destination(String.valueOf((Object) server.get(LinkedServerModel.NAME)),
+                String.valueOf((Object) server.get(LinkedServerModel.REMOTE_TOKEN)), unavailable(server)));
         }
         return choices;
     }
@@ -688,8 +755,12 @@ final class AppMoveOrders {
     record Target(@Nullable Row row, @NonNull String name, @NonNull String token, @Nullable String address) {
     }
 
-    /** @return the server named by its name or controller identity: this one or one it manages; null for none */
-    static @Nullable Target target(@Nullable Object named) {
+    /**
+     * @param among the linked servers it may be: for a person's order those the person is shown, so any other is
+     *              refused as a name nobody has; for a step a linked server asks, every one
+     * @return the server named by its name or controller identity: this one or one it manages; null for none
+     */
+    static @Nullable Target target(@Nullable Object named, @NonNull List<Row> among) {
         if (!(named instanceof String asked) || asked.isBlank()) {
             return null;
         }
@@ -698,7 +769,7 @@ final class AppMoveOrders {
                 || spelled.toLowerCase(Locale.ROOT).equals(LinkedServers.ownName().toLowerCase(Locale.ROOT))) {
             return new Target(null, LinkedServers.ownName(), ControllerIdentity.token(), ExternalUrls.configuredBase());
         }
-        for (Row server : LinkedServers.all()) {
+        for (Row server : among) {
             String name = String.valueOf((Object) server.get(LinkedServerModel.NAME));
             String token = String.valueOf((Object) server.get(LinkedServerModel.REMOTE_TOKEN));
             if (LinkedServers.roleOf(server) == LinkRole.MANAGES

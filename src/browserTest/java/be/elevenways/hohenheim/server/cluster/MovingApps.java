@@ -1276,7 +1276,7 @@ final class MovingApps {
                 .where(InstanceModel.NAME.eq(name)).where(InstanceModel.MOVE_TO.isNotNull()).all()) {
             Instant until = left.get(InstanceModel.FORWARD_UNTIL);
             if (until != null && until.isAfter(Now.instant())) {
-                return "forwards " + InstanceModel.movedToName(left) + " "
+                return "forwards " + left.get(InstanceModel.MOVE_TO_NAME) + " "
                     + Duration.between(Now.instant(), until).toSeconds();
             }
         }

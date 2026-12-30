@@ -543,7 +543,8 @@ public final class ForkedHohenheim implements AutoCloseable {
                 }
                 case "add" -> "added " + OperationPipeline.invoke(OperationRequest.of(LinkedServerParts.ADD,
                         CmsPlacementSurface.ADMIN_ACTION).caller(TestAccessContexts.allAllowed())
-                    .form(Map.of("name", words[1], "address", words[2], "join_code", words[3]))).value();
+                    .form(Map.of("name", words[1], "address", words[2], "join_code", words[3],
+                        "who_sees", "everyone"))).value();
                 case "remove-master" -> {
                     Row master = LinkedServers.master();
                     if (master == null) {

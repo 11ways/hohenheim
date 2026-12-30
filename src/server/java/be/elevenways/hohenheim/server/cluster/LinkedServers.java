@@ -47,7 +47,6 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.validation.Violations;
-import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
 import be.elevenways.zenit.server.http.ExternalUrls;
 import be.elevenways.zenit.server.peer.HeldRows;
@@ -264,8 +263,8 @@ public final class LinkedServers {
 
     /**
      * @return the names of the servers the controller identities name, in their order and each once: this server's
-     *         own and each linked server's as its link names it, read once per request; an identity no link names any
-     *         more is left out
+     *         own and each linked server's the viewer is shown, as its link names it, read once per request; any other
+     *         identity is left out
      */
     public static @NonNull List<String> namesOf(@Nullable List<String> tokens) {
         if (tokens == null || tokens.isEmpty()) {
@@ -286,7 +285,7 @@ public final class LinkedServers {
     private static @NonNull Map<String, String> names() {
         Map<String, String> names = new HashMap<>();
         names.put(ControllerIdentity.token(), ownName());
-        for (Row server : all()) {
+        for (Row server : ServerSight.shown()) {
             Object token = server.get(LinkedServerModel.REMOTE_TOKEN);
             if (token != null) {
                 names.put(String.valueOf(token), String.valueOf((Object) server.get(LinkedServerModel.NAME)));
@@ -297,23 +296,17 @@ public final class LinkedServers {
 
     /**
      * THE decision of whose things a viewer is shown beside this server's own, in every list (the panel's and an
-     * assistant's): an administrator is shown every server this one manages, everyone else none.
+     * assistant's): the servers this one manages that {@link ServerSight} shows them.
      *
-     * AIDEV-NOTE: a linked server's owners and grants are that server's own rows, so today only permission decides;
-     * never widen this with a rule of its own.
+     * AIDEV-NOTE: ServerSight decides; never widen this with a rule of its own.
      */
     public static final HeldRows.Shown SHOWN = new HeldRows.Shown() {
         @Override
         public @NonNull Map<String, String> installs(@NonNull AccessContext access) {
-            if (!HohenheimAccess.isAdmin(access)) {
-                return Map.of();
-            }
             Map<String, String> installs = new LinkedHashMap<>();
-            for (Row server : all()) {
-                if (roleOf(server) == LinkRole.MANAGES) {
-                    installs.put(ClusterRecords.peerKey(server), String.valueOf((Object) server.get(
-                        LinkedServerModel.NAME)));
-                }
+            for (Row server : ServerSight.managed(access)) {
+                installs.put(ClusterRecords.peerKey(server), String.valueOf((Object) server.get(
+                    LinkedServerModel.NAME)));
             }
             return installs;
         }
@@ -394,22 +387,31 @@ public final class LinkedServers {
             .withArg("name", String.valueOf((Object) master.get(LinkedServerModel.NAME)));
     }
 
-    /** @return why this server cannot get a master, null when it can */
+    /**
+     * @return why this server cannot get a master, as it answers a join, null when it can: where every server it
+     *         manages is kept to people, in the words of a code nobody issued, for "manages others" would say one exists
+     */
     public static @Nullable JoinRefusal whyNoMaster() {
         if (master() != null) {
             return JoinRefusal.HAS_MASTER;
         }
-        return managesAny() ? JoinRefusal.MANAGES_OTHERS : null;
+        List<Row> managed = all().stream().filter(server -> roleOf(server) == LinkRole.MANAGES).toList();
+        if (managed.isEmpty()) {
+            return null;
+        }
+        return managed.stream().allMatch(ServerSight::kept) ? JoinRefusal.NO_SUCH_CODE : JoinRefusal.MANAGES_OTHERS;
     }
 
     /**
      * The one answer to "may this server offer a join code": no master and nobody it manages; Let another Hohenheim
-     * manage this server is offered dead in these words and refuses in them.
+     * manage this server is offered dead in these words and refuses in them. A person not shown a server it manages
+     * is offered a code like anyone; the join itself is then refused ({@link #whyNoMaster}).
      *
      * @return why not, null when it may
      */
     public static @Nullable Microcopy whyCannotOffer() {
-        JoinRefusal refusal = whyNoMaster();
+        JoinRefusal refusal = master() != null ? JoinRefusal.HAS_MASTER
+            : ServerSight.managed().isEmpty() ? null : JoinRefusal.MANAGES_OTHERS;
         return refusal == null ? null : refusal.message();
     }
 
@@ -572,10 +574,12 @@ public final class LinkedServers {
      * Links the server at {@code address} as one this server manages, presenting the join code it issued, under the
      * creation lease.
      *
+     * @param keeper whom alone the server is shown to from its first row on, null for everyone whose rights reach it
      * @return the new linked server
      * @throws DomainRefusal when the join is refused or its outcome is unknown
      */
-    public static @NonNull Row add(@Nullable String name, @Nullable String address, @Nullable String code) {
+    public static @NonNull Row add(@Nullable String name, @Nullable String address, @Nullable String code,
+                                   @Nullable AccessContext keeper) {
         Lease lease = createLease();
         if (lease == null) {
             throw new DomainRefusal(ZenitRefusalReason.IN_PROGRESS, "Link creation lease held",
@@ -583,7 +587,7 @@ public final class LinkedServers {
         }
         Row server;
         try {
-            server = addHolding(name, address, code);
+            server = addHolding(name, address, code, keeper);
         } finally {
             lease.release();
         }
@@ -617,7 +621,8 @@ public final class LinkedServers {
             throw Violations.ofField("address", address,
                 HohenheimMicrocopy.VIOLATIONS.of("linked_server_address_invalid"));
         }
-        for (Row linked : all()) {
+        List<Row> shown = ServerSight.shown();
+        for (Row linked : shown) {
             if (trimmed.equalsIgnoreCase(linked.get(LinkedServerModel.NAME))) {
                 throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("linked_server_name_taken"));
             }
@@ -641,6 +646,14 @@ public final class LinkedServers {
             throw Violations.ofField("address", address, HohenheimMicrocopy.VIOLATIONS
                 .of("linked_server_address_unreachable").withArg("why", neverReached));
         }
+        // A name or address a server holds that this person is not shown is refused as a join that failed is, after
+        // every check that says its reason: "taken" would say that server exists.
+        for (Row linked : all()) {
+            if (trimmed.equalsIgnoreCase(linked.get(LinkedServerModel.NAME))
+                    || baseUrl.equals(linked.get(LinkedServerModel.BASE_URL))) {
+                throw unanswered(baseUrl);
+            }
+        }
         return new Destination(trimmed, baseUrl, ownBase);
     }
 
@@ -650,7 +663,8 @@ public final class LinkedServers {
                 .withArg("address", baseUrl).withArg("window", CONFIRM_WITHIN));
     }
 
-    private static @NonNull Row addHolding(@Nullable String name, @Nullable String address, @Nullable String code) {
+    private static @NonNull Row addHolding(@Nullable String name, @Nullable String address, @Nullable String code,
+                                           @Nullable AccessContext keeper) {
         Destination target;
         try {
             target = destination(name, address);
@@ -686,7 +700,7 @@ public final class LinkedServers {
         if (protocol != null) {
             throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN, "Unexpected join protocol", protocol.message());
         }
-        return recorded(id, target.name(), baseUrl, theirKey, joined);
+        return recorded(id, target.name(), baseUrl, theirKey, joined, keeper);
     }
 
     /**
@@ -695,11 +709,13 @@ public final class LinkedServers {
      *
      * @param theirKey the key the master minted for that server to present here
      * @param joined   that server's answer to the join
+     * @param keeper   whom alone it is shown to, null for everyone whose rights reach it
      * @return the new row
      * @throws DomainRefusal when the answer carries no key or identity
      */
     static @NonNull Row recorded(@NonNull UUID id, @NonNull String name, @NonNull String baseUrl,
-                                 @NonNull String theirKey, @NonNull Map<String, Object> joined) {
+                                 @NonNull String theirKey, @NonNull Map<String, Object> joined,
+                                 @Nullable AccessContext keeper) {
         String token = text(joined.get("token"));
         String key = text(joined.get("key"));
         if (token == null || key == null) {
@@ -717,9 +733,13 @@ public final class LinkedServers {
         server.set(LinkedServerModel.APPS, count(joined.get("apps")));
         server.set(LinkedServerModel.SITES, count(joined.get("sites")));
         server.set(LinkedServerModel.LAST_SEEN_AT, Now.instant());
+        server.set(LinkedServerModel.KEPT_SINCE, keeper == null ? null : Now.instant());
         // The row and the grants made for this join come into force together; a join never recorded leaves them void.
         Models.get(LinkedServerModel.class).getResolvedDatasource().withTransaction(transaction -> {
             Models.get(LinkedServerModel.class).insert(server, Change.PLAIN);
+            if (keeper != null) {
+                ServerSight.keepNew(id, keeper);
+            }
             ClusterCodes.joined(server);
         });
         // The master takes in everything that server has at once, in the background, so the add answers now.
@@ -733,13 +753,17 @@ public final class LinkedServers {
      * @return what this server answers a linked server's status call: its name, identity, build, link protocol, time,
      *         the two counts its own dashboard and Sites list show (InstallationCounts), where it answers its VPN
      *         devices and what it holds of IPv6 ({@link HeldNetworks}); to a server it manages, where the others it
-     *         manages are ({@link SiblingServers}) and what they hold
+     *         manages are ({@link SiblingServers}), what they hold, and what to spare without a word of whose it is
      */
     public static @NonNull Map<String, Object> ownStatus(@Nullable Row asking) {
         Map<String, Object> status = ownStatus((String) null);
         status.put(HeldNetworks.KEY, HeldNetworks.own());
         status.put(SiblingServers.KEY, SiblingServers.toldTo(asking));
         status.put(HeldNetworks.SIBLINGS_KEY, HeldNetworks.toldTo(asking));
+        List<String> spared = SiblingServers.sparedFor(asking);
+        if (spared != null) {
+            status.put(SiblingServers.SPARED_KEY, spared);
+        }
         return status;
     }
 
@@ -985,6 +1009,7 @@ public final class LinkedServers {
             case MANAGES -> ClusterRecords.request(row.get(LinkedServerModel.ID));
             case MANAGED_BY -> {
                 SiblingServers.heard(status.get(SiblingServers.KEY));
+                SiblingServers.heardSpared(status.get(SiblingServers.SPARED_KEY));
                 ClusterCodes.ask();
             }
             case null -> {
@@ -1004,8 +1029,7 @@ public final class LinkedServers {
             return;
         }
         String name = String.valueOf((Object) row.get(LinkedServerModel.NAME));
-        Alerts.trySend(NotificationEvents.LINKED_SERVER_RECOVERED,
-            Alerts.about(LinkedServerModel.MODEL_ID, row.get(LinkedServerModel.ID)),
+        Alerts.trySendOf(row, NotificationEvents.LINKED_SERVER_RECOVERED,
             HohenheimMicrocopy.ALERT.of("linked_server_recovered_subject").withArg("name", name),
             HohenheimMicrocopy.ALERT.of("linked_server_recovered_body")
                 .withArg("duration", Duration.between(failingSince, now)));
@@ -1030,9 +1054,8 @@ public final class LinkedServers {
         if (won == 0 || !alerts) {
             return;
         }
-        UUID id = row.get(LinkedServerModel.ID);
         String name = String.valueOf((Object) row.get(LinkedServerModel.NAME));
-        Alerts.trySend(NotificationEvents.LINKED_SERVER_DOWN, Alerts.about(LinkedServerModel.MODEL_ID, id),
+        Alerts.trySendOf(row, NotificationEvents.LINKED_SERVER_DOWN,
             HohenheimMicrocopy.ALERT.of("linked_server_down_subject").withArg("name", name),
             HohenheimMicrocopy.ALERT.of("linked_server_down_body").withArg("name", name).withArg("since", since)
                 .withArg("detail", failure.label()));
@@ -1086,6 +1109,7 @@ public final class LinkedServers {
             if (rows.delete() == 0) {
                 return false;
             }
+            ServerSight.removed(row);
             ClusterRecords.forget(id);
             HEARD.remove(id);
             // A copy of a Git connection whose home the link no longer reaches is this server's own from now on.

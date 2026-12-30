@@ -169,6 +169,10 @@ final class ClusterCalls implements PeerCalls.Carrier {
         if (server == null || LinkedServers.roleOf(server) != LinkRole.MANAGES) {
             return CarriedCallRefusal.GONE;
         }
+        // A server this caller is not shown is no server, before anything of its state is said.
+        if (!ServerSight.opens(server, caller)) {
+            return CarriedCallRefusal.GONE;
+        }
         if (LinkedServers.stopsSending(server)) {
             return CarriedCallRefusal.REFUSED;
         }
@@ -230,7 +234,8 @@ final class ClusterCalls implements PeerCalls.Carrier {
         String ordered = order.id() != null ? order.id()
             : call.writes() ? ConnectionHandOvers.orderFor(server, call) : null;
         Map<String, Object> body = carriedBody(String.valueOf(reference.id()), person.displayName(),
-            ordered == null ? word : word.withOrder(ordered), call.surface(), call.body());
+            ordered == null ? word : word.withOrder(ordered), call.surface(),
+            order.id() != null ? AppMoveOrders.bodySent(order.id(), call) : call.body());
         LinkCalls.Answer answer = LinkCalls.carried(server.get(LinkedServerModel.BASE_URL),
             server.get(LinkedServerModel.LINK_KEY), body, caller.locales().tags(), call.prompt());
         if (answer instanceof LinkCalls.Answered) {

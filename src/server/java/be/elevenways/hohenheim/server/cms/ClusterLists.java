@@ -2,11 +2,11 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.StateLineCell;
-import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.key.IdentifierKey;
@@ -151,7 +151,7 @@ final class ClusterLists {
         return !HeldRows.installs(access).isEmpty();
     }
 
-    /** @return every server this one manages by the key its records are kept under, read once per request */
+    /** @return every server this one manages that the viewer is shown (ServerSight), by the key its records are kept under, read once per request */
     static @NonNull Map<String, Holder> servers() {
         Conduit conduit = RouteScope.currentConduit();
         return conduit == null ? readServers() : conduit.memo(SERVERS, ClusterLists::readServers);
@@ -159,13 +159,11 @@ final class ClusterLists {
 
     private static @NonNull Map<String, Holder> readServers() {
         Map<String, Holder> servers = new HashMap<>();
-        for (Row server : LinkedServers.all()) {
-            if (LinkedServers.roleOf(server) == LinkRole.MANAGES) {
-                String peer = ClusterRecords.peerKey(server);
-                servers.put(peer, new Holder(peer, String.valueOf((Object) server.get(LinkedServerModel.NAME)),
-                    LinkState.of(server) == LinkState.NOT_ANSWERING,
-                    server.get(LinkedServerModel.LAST_SEEN_AT)));
-            }
+        for (Row server : ServerSight.managed()) {
+            String peer = ClusterRecords.peerKey(server);
+            servers.put(peer, new Holder(peer, String.valueOf((Object) server.get(LinkedServerModel.NAME)),
+                LinkState.of(server) == LinkState.NOT_ANSWERING,
+                server.get(LinkedServerModel.LAST_SEEN_AT)));
         }
         return Map.copyOf(servers);
     }

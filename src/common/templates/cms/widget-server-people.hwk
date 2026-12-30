@@ -1,0 +1,4 @@
+{#- Who sees a linked server and the way to change it, inside the card of that name on the server's page. -#}
+{% declare widget: WidgetInstance %}
+{% declare data: ServerPeopleCard = null %}
+{% if data != null %}<hh-server-people card={% data %} choice={% data.stands %}></hh-server-people>{% /if %}

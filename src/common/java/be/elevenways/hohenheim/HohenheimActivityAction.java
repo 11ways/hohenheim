@@ -202,6 +202,10 @@ public enum HohenheimActivityAction implements ActivityAction {
     PROJECT_ALLOWANCE_CHANGED("project_allowance_changed", ActivitySeverity.CHANGED),
     /** A person of a project was given a role in it, or taken out of it, by the person's name or address. */
     PROJECT_PERSON_CHANGED("project_person_changed", ActivitySeverity.CHANGED),
+    /** A linked server was kept to chosen people, or opened to everyone whose rights reach it. */
+    LINKED_SERVER_KEPT("linked_server_kept", ActivitySeverity.CHANGED),
+    /** People were let see a kept linked server, taken off the people who do, or both at once, by their names. */
+    LINKED_SERVER_PERSON_CHANGED("linked_server_person_changed", ActivitySeverity.CHANGED),
     /** An in-place restore of a whole guest a restart of Hohenheim cut off, put back as it was before it at boot. */
     RESTORE_UNDONE("restore_undone"),
     /**
@@ -285,6 +289,16 @@ public enum HohenheimActivityAction implements ActivityAction {
     public static final String PERSON_KEY = "person";
     /** Whether a project's address was taken from it, or a person taken out of it, never given. */
     public static final String TAKEN_KEY = "taken";
+    /** Whether a linked server was opened to everyone, false when it was kept to chosen people. */
+    public static final String OPENED_KEY = "opened";
+    /** The names of everybody a linked server was kept to when it was. */
+    public static final String PEOPLE_KEY = "people";
+    /** What happened to the people a linked server is kept to: added, taken or both, which its sentence selects by. */
+    public static final String CHANGE_KEY = "change";
+    /** The names of the people let see a linked server. */
+    public static final String ADDED_KEY = "added";
+    /** The names of the people who see a linked server no more. */
+    public static final String TAKEN_OFF_KEY = "taken_off";
     /** The parts of what a project may use a save changed, {@link ProjectAllowancePart#stored}. */
     public static final String PARTS_KEY = "parts";
     /** How many parts a fact names, which its sentence selects its words by. */
@@ -549,6 +563,10 @@ public enum HohenheimActivityAction implements ActivityAction {
             case TAKEN_OVER, HANDED_OVER, TAKE_OVER_UNDONE -> FactShape.of(FactShape.key(SERVER_KEY, CoreTypes.TEXT));
             case PROJECT_ADDRESS_CHANGED -> FactShape.of(FactShape.key(HOSTNAME_KEY, CoreTypes.TEXT),
                 FactShape.key(TAKEN_KEY, CoreTypes.BOOLEAN));
+            case LINKED_SERVER_KEPT -> FactShape.of(FactShape.key(OPENED_KEY, CoreTypes.BOOLEAN),
+                FactShape.optionalKey(PEOPLE_KEY, CoreTypes.TEXT));
+            case LINKED_SERVER_PERSON_CHANGED -> FactShape.of(FactShape.key(CHANGE_KEY, CoreTypes.TEXT),
+                FactShape.optionalKey(ADDED_KEY, CoreTypes.TEXT), FactShape.optionalKey(TAKEN_OFF_KEY, CoreTypes.TEXT));
             case PROJECT_PERSON_CHANGED -> FactShape.of(FactShape.key(PERSON_KEY, CoreTypes.TEXT),
                 FactShape.key(TAKEN_KEY, CoreTypes.BOOLEAN));
             case PROJECT_ALLOWANCE_CHANGED -> FactShape.of(FactShape.wordedKey(PARTS_KEY, ProjectAllowancePart::listed),
@@ -632,6 +650,7 @@ public enum HohenheimActivityAction implements ActivityAction {
             case FORCED -> List.of(DatabaseModel.MODEL_ID, DatabaseEngineModel.MODEL_ID);
             case PROJECT_ADDRESS_CHANGED, PROJECT_ALLOWANCE_CHANGED, PROJECT_PERSON_CHANGED ->
                 List.of(ProjectModel.MODEL_ID);
+            case LINKED_SERVER_KEPT, LINKED_SERVER_PERSON_CHANGED -> List.of(LinkedServerModel.MODEL_ID);
             case MOVE_SHARED, BACKUP_DOWNLOADED -> List.of(DatabaseModel.MODEL_ID);
             case RESTORED_BACKUP -> List.of(InstanceModel.MODEL_ID, DatabaseModel.MODEL_ID);
             case DYNDNS_UPDATE, DYNDNS_TOKEN_MINTED, DYNDNS_TOKEN_REVOKED, RELEASED_HOSTNAME_DISABLED ->

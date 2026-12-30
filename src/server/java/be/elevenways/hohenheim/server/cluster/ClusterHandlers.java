@@ -21,6 +21,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.zenit.auth.server.AccountSight;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.code.CodeBlock;
@@ -42,6 +43,7 @@ import be.elevenways.zenit.common.security.PermissionChecker;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.security.StoredRecordPrincipal;
 import be.elevenways.zenit.server.operation.CarriedOperations;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.peer.RelayedChannels;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedRows;
@@ -132,6 +134,8 @@ public final class ClusterHandlers {
         ClusterCalls.install();
         LinkedChallenges.install();
         HeldRows.SEAM.installSole(LinkedServers.SHOWN);
+        AccountSight.SEAM.installSole(ServerPeople.SIGHT);
+        OperationRuns.WORDS.installSole(ServerSight::wordsTold);
         offerStates();
         serve(ClusterEndpoints.GENERATIONS, conduit -> asMaster(conduit, (master, caller) -> {
             Map<String, Object> generations = new LinkedHashMap<>();

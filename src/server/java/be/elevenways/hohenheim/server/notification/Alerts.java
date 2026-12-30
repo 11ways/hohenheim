@@ -1,7 +1,9 @@
 package be.elevenways.hohenheim.server.notification;
 
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -10,9 +12,11 @@ import be.elevenways.zenit.notifications.AdHocRecipient;
 import be.elevenways.zenit.delivery.DeliveryChannel;
 import be.elevenways.zenit.notifications.NotificationRecipient;
 import be.elevenways.zenit.delivery.DeliveryTexts;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.notifications.server.NotificationInboxOwners;
 import be.elevenways.zenit.notifications.server.Notifications;
 import be.elevenways.zenit.delivery.server.DeliveryOutcome;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -20,9 +24,12 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.UUID;
 
 /**
@@ -84,7 +91,6 @@ public final class Alerts {
      */
     public static int send(@NonNull NotificationEvents event, @NonNull Set<NotificationEvents> heardAs,
                            @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message) {
-        AlertNotification notification = new AlertNotification(event.token(), about, subject, message);
         List<NotificationRecipient> recipients = new ArrayList<>(administrators());
 
         for (Row row : Models.get(NotificationChannelModel.class).find().all()) {
@@ -99,6 +105,83 @@ public final class Alerts {
             }
             recipients.add(recipient);
         }
+        return sendTo(recipients, event, about, subject, message);
+    }
+
+    /** {@link #trySendOf(Collection, NotificationEvents, String, Microcopy, Microcopy)} about one linked server itself. */
+    public static int trySendOf(@NonNull Row server, @NonNull NotificationEvents event, @NonNull Microcopy subject,
+                                @Nullable Microcopy message) {
+        return trySendOf(List.of(server), event, about(LinkedServerModel.MODEL_ID, server.get(LinkedServerModel.ID)),
+            subject, message);
+    }
+
+    /**
+     * An alert naming linked servers, told to whom each of them is shown: every administrator and channel where none
+     * is kept, else the administrators among the people of every kept one alone, never a channel others read. The
+     * inbox item is keyed on the servers too, so that it goes from who no longer sees one of them.
+     *
+     * @return the number of deliveries queued, or -1 when queueing itself failed (logged)
+     */
+    public static int trySendOf(@NonNull Collection<Row> servers, @NonNull NotificationEvents event,
+                                @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message) {
+        try {
+            StringJoiner keyed = new StringJoiner(":").add(about);
+            servers.stream().map(server -> String.valueOf((Object) server.get(LinkedServerModel.ID)))
+                .filter(id -> !about.contains(id)).sorted().forEach(keyed::add);
+            Set<UUID> people = null;
+            for (Set<UUID> its : ServerSight.peopleOf(List.copyOf(servers)).values()) {
+                if (people == null) {
+                    people = new HashSet<>(its);
+                } else {
+                    people.retainAll(its);
+                }
+            }
+            return people == null ? send(event, keyed.toString(), subject, message)
+                : sendTo(administrators(people), event, keyed.toString(), subject, message);
+        } catch (RuntimeException failed) {
+            Blast.log("ALERT: could not queue the", event.token(), "notification -", failed.getMessage());
+            return -1;
+        }
+    }
+
+    /**
+     * Tells people, in their own inbox alone, that who sees a linked server changed. Each change is an item of its own:
+     * it never counts up in an earlier one, and stays with who no longer sees the server.
+     */
+    public static void tellPeopleOf(@NonNull Row server, @NonNull Set<UUID> people, @NonNull Microcopy subject,
+                                    @Nullable Microcopy message) {
+        sendTo(people.stream().map(Alerts::inboxOf).toList(), NotificationEvents.LINKED_SERVER_PEOPLE,
+            about(LinkedServerModel.MODEL_ID, server.get(LinkedServerModel.ID)) + ":" + UUID.randomUUID(), subject,
+            message);
+    }
+
+    /**
+     * Takes what was said of a linked server, itself or beside something else (an app that moved there), out of the
+     * inbox of who no longer sees it, what they had saved included: saving outlives what an alert told, never the
+     * right to know of it. The news that who sees it changed stays.
+     */
+    public static void takeBackOf(@NonNull Row server, @NonNull Set<UUID> people) {
+        String news = AlertNotification.repeatKey(NotificationEvents.LINKED_SERVER_PEOPLE.token(), "");
+        NotificationInboxModel inbox = Models.get(NotificationInboxModel.class);
+        for (UUID person : people) {
+            Criteria theirs = NotificationInboxModel.RECIPIENT.eq(NotificationInboxOwners.userKey(person));
+            List<Integer> naming = inbox.find().noCache().where(theirs)
+                .and(NotificationInboxModel.REPEAT_KEY.contains(server.get(LinkedServerModel.ID).toString())).all().stream()
+                .filter(item -> !item.get(NotificationInboxModel.REPEAT_KEY).startsWith(news))
+                .map(item -> item.get(NotificationInboxModel.ID)).toList();
+            if (!naming.isEmpty()) {
+                inbox.find().where(theirs).and(NotificationInboxModel.ID.in(naming)).delete();
+            }
+        }
+    }
+
+    private static @NonNull NotificationRecipient inboxOf(@NonNull UUID person) {
+        return new AdHocRecipient().route(DeliveryChannel.INBOX, NotificationInboxOwners.userKey(person));
+    }
+
+    private static int sendTo(@NonNull List<NotificationRecipient> recipients, @NonNull NotificationEvents event,
+                              @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message) {
+        AlertNotification notification = new AlertNotification(event.token(), about, subject, message);
         // AIDEV-NOTE: an alert's delivery rows and inbox items record at the level zenit-notifications declares for
         // its own models (OPTIONAL); Hohenheim no longer suppresses another module's writes.
         for (NotificationRecipient recipient : recipients) {
@@ -153,12 +236,19 @@ public final class Alerts {
      * @return one INBOX-routed recipient per administrator, never null
      */
     public static @NonNull List<NotificationRecipient> administrators() {
+        return administrators(null);
+    }
+
+    /** @param among the only accounts told, null for every administrator */
+    private static @NonNull List<NotificationRecipient> administrators(@Nullable Set<UUID> among) {
         List<NotificationRecipient> recipients = new ArrayList<>();
 
         try {
             for (UUID id : PermissionHolders.userIdsHolding(HohenheimSources.ADMIN_ACCESS)) {
-                recipients.add(new AdHocRecipient()
-                    .route(DeliveryChannel.INBOX, NotificationInboxOwners.userKey(id)));
+                if (among != null && !among.contains(id)) {
+                    continue;
+                }
+                recipients.add(inboxOf(id));
             }
         } catch (Exception unavailable) {
             Blast.slog("hohenheim.notification.inbox_unavailable", Map.of(

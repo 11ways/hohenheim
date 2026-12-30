@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.cluster.RememberedNames;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
@@ -164,6 +165,10 @@ final class LinkedServerPage {
         List<WidgetInstance> bands = new ArrayList<>();
         bands.add(AdminDashboard.section(factsCard(facts)));
         if (manages) {
+            WidgetInstance people = PeopleCard.of(linked, server, conduit, access);
+            if (people != null) {
+                bands.add(AdminDashboard.section(people));
+            }
             bands.addAll(remembered(linked, server, access, conduit, locales, resolver));
         }
         return new WidgetTree(bands);
@@ -286,7 +291,7 @@ final class LinkedServerPage {
 
     /** @return the linked server a row of the Servers list names, null for this server's own row or one gone */
     private static @Nullable Row linkedOf(LinkedServerParts.@NonNull ServerRow server) {
-        return server.own() ? null : LinkedServers.byId(UUID.fromString(server.key()));
+        return server.own() ? null : ServerSight.byId(UUID.fromString(server.key()));
     }
 
     /** @return the linked server a row names when this server manages it, null otherwise */
@@ -327,10 +332,10 @@ final class LinkedServerPage {
             return managedOf(server) != null;
         }
 
-        /** The press the server's own page draws in its card, this tab carrying it as an overview declares none. */
+        /** The presses the server's own page draws in its cards, this tab carrying them as an overview declares none. */
         @Override
         public @NonNull List<PanelAction<LinkedServerParts.ServerRow>> actions() {
-            return List.of(RestoredCard.GO_ON);
+            return List.of(RestoredCard.GO_ON, PeopleCard.CHANGE);
         }
 
         @Override

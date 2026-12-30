@@ -85,6 +85,11 @@ abstract class ResolvedHostnames {
         return this.resolvedKeys;
     }
 
+    /** @return what one hostname last resolved to, null for one that never did; never resolves anything itself */
+    final @Nullable Set<String> resolvedOf(@NonNull String hostname) {
+        return this.keysByHost.get(hostname);
+    }
+
     /**
      * The protection keys ({@link #protectedOver}) of every hostname, resolving first where this process did not within
      * {@link #RESOLVED_FOR} (no sweep runs without the firewall role): never from a request or ban path, only from

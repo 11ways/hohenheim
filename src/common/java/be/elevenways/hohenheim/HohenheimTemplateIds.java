@@ -107,6 +107,7 @@ public final class HohenheimTemplateIds {
     public static final Identifier WIDGET_REMEMBERED = Identifier.of("hohenheim", "cms/widget-remembered");
     public static final Identifier WIDGET_RESTORED_SERVER =
         Identifier.of("hohenheim", "cms/widget-restored-server");
+    public static final Identifier WIDGET_SERVER_PEOPLE = Identifier.of("hohenheim", "cms/widget-server-people");
     public static final Identifier WIDGET_HOST_DRIVES = Identifier.of("hohenheim", "cms/widget-host-drives");
     public static final Identifier WIDGET_HOST_DEVICES = Identifier.of("hohenheim", "cms/widget-host-devices");
     /** A server's temperatures and fans under its drives (board FO187, CoolingView). */
@@ -122,6 +123,7 @@ public final class HohenheimTemplateIds {
     public static final Identifier CELL_STATE_LINE = Identifier.of("hohenheim", "cms/cell/state-line");
     public static final Identifier CELL_HOST_STATUS = Identifier.of("hohenheim", "cms/cell/host-status");
     public static final Identifier CELL_SYSTEM_WORD = Identifier.of("hohenheim", "cms/cell/system-word");
+    public static final Identifier CELL_SEEN_BY = Identifier.of("hohenheim", "cms/cell/seen-by");
     public static final Identifier CELL_USAGE = Identifier.of("hohenheim", "cms/cell/usage");
     public static final Identifier CELL_MANAGED_BY = Identifier.of("hohenheim", "cms/cell/managed-by");
     public static final Identifier CELL_INSTALL_STATE = Identifier.of("hohenheim", "cms/cell/install-state");

@@ -1187,21 +1187,6 @@ public class InstanceModel extends Model {
         // "releasing" after -- an afterRemove-only hook would silently release NOTHING and
         // the ports would be permanently unclaimable.
         PortLedger.parkClaimsOnRemove(SCHEMA);
-        // A record whose app moved to another server of the cluster is never untrashed here: its code lives there.
-        SCHEMA.addBeforeValidateHook(context -> StoredRows.refuseRestore(context, Models.get(InstanceModel.class),
-            DELETED_AT, InstanceModel::movedAway));
-    }
-
-    /** @return the words an app that moved to another server of the cluster ({@link #MOVE_TO}) stays in the trash in */
-    private static @Nullable Microcopy movedAway(@NonNull Row app) {
-        return app.get(MOVE_TO) == null ? null : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moved_away")
-            .withArg("name", String.valueOf((Object) app.get(NAME))).withArg("server", movedToName(app));
-    }
-
-    /** @return the name of the server a record moves or moved to, its identity when no name was kept */
-    public static @NonNull String movedToName(@NonNull Row row) {
-        String name = row.get(MOVE_TO_NAME);
-        return name != null ? name : String.valueOf((Object) row.get(MOVE_TO));
     }
 
     /** @return whether a save of the row writes its forward ({@link #FORWARD_UNTIL}, {@link #FORWARD_TO}) */

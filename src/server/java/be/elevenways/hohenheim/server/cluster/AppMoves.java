@@ -175,11 +175,11 @@ public final class AppMoves {
     }
 
     /**
-     * @return the servers an app can be moved to from this server's panel: itself and every server it manages; empty
-     *         on a server that manages none or has a master of its own (a move is asked from the master's panel)
+     * @return the servers an app can be moved to from this server's panel: itself and every server it manages that the
+     *         person is shown; empty on a server that manages none they are shown, or has a master of its own (a move is asked from the master's panel)
      */
     public static @NonNull List<Destination> destinations() {
-        if (LinkedServers.master() != null || !LinkedServers.managesAny()) {
+        if (LinkedServers.master() != null || ServerSight.managed().isEmpty()) {
             return List.of();
         }
         return AppMoveOrders.choices();
@@ -949,7 +949,8 @@ public final class AppMoves {
                     moved.put("code", this.code);
                     moved.put("sites", this.sentCarry(answered, target));
                     moved.put(CarriedDatabases.DATABASE_SERVER, databaseServer());
-                    moved.put(MovedConnections.CONNECTIONS, this.connections);
+                    moved.put(MovedConnections.CONNECTIONS, MovedConnections.told(this.connections,
+                        Boolean.TRUE.equals(answered.get(AppMoveReceiver.UNNAMED))));
                     // Its source's reach travels as this server gives it (OperatorTrustedWrites.carriedMark).
                     moved.put(InstanceModel.TARGET_TRUSTED.getName(),
                         OperatorTrustedWrites.carriedMark(InstanceModel.class, this.app));
