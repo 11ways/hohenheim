@@ -42,6 +42,7 @@ DRY_RUN="no"
 HELPER_ONLY="no"
 OFFLINE_ONLY="no"
 MOUNT_WAIT_ONLY="no"
+SSH_TRAP=""
 INCUS_POOLS=()
 LAN_BRIDGE_RAW=""
 LAN_BRIDGE_DNS_NAME=""
@@ -253,6 +254,11 @@ Options:
                             commands as the service would (what a deploy asks); needs no --jar or --roles
   --mount-wait-only <unit>  write only the drop-in that starts that service after the mount of its volume root
                             (what a deploy asks); needs --volume-root, no --jar or --roles
+  --ssh-trap <on|off>       install only the SSH trap of a server that runs Hohenheim: a pretend SSH server
+                            that lets guessers in, runs nothing and writes down what they do, as a user of
+                            its own in a sealed unit (hohenheim-trap). on also starts it, now and at every
+                            boot, and only where Hohenheim says this server is a trap
+                            (hohenheim.ssh_trap.enabled); off stops it. Needs no --jar or --roles
   --help                    this text
 
 Root surface: the service user gets NO unrestricted root binary. Every nftables
@@ -355,6 +361,245 @@ OFFLINE
     fi
 }
 
+# --- the SSH trap -----------------------------------------------------------
+
+# The trap (be.elevenways.hohenheim.server.trap.TrapMain) talks to people who guess passwords, so it runs sealed: its
+# own user, in a root that holds the JVM, the jar and its own two folders and no program but the JVM's own, forbidden
+# by the kernel to start another or to connect, and the firewall drops whatever that user begins.
+# AIDEV-NOTE: three files make it, each for one job. The door program (root) asks Hohenheim before EVERY start whether
+# this server is a trap, keeps the answer where the trap reads it and loads the firewall rule; when it fails the trap
+# does not start. The rule's table is named outside Hohenheim's hohenheim_* tables on purpose: the privileged helper
+# can change those for the service user, never this one. SshTrapSealLiveTest runs these files in a real systemd and
+# tries, from inside the unit, everything they forbid.
+TRAP_NAME="hohenheim-trap"
+TRAP_HOME="/var/lib/hohenheim-trap"
+TRAP_LIBEXEC="/usr/local/libexec/hohenheim"
+TRAP_MAIN="be.elevenways.hohenheim.server.trap.TrapMain"
+
+trap_door_program() {
+    cat <<'DOOR'
+#!/bin/sh
+# Asks Hohenheim whether this server is an SSH trap, and prepares the start of hohenheim-trap
+# (tools/install-host.sh writes this file).
+set -eu
+umask 027
+refuse() { echo "hohenheim-trap: $*; the trap does not start" >&2; exit 1; }
+SAID="$(/usr/local/sbin/hohenheim-offline --ssh-trap-door)" || refuse "Hohenheim does not say this server is a trap"
+DOOR="$(printf '%s\n' "$SAID" | sed -n '/^trap-door 1$/,/^end$/p')"
+[ "$(printf '%s\n' "$DOOR" | head -n 1)" = "trap-door 1" ] && [ "$(printf '%s\n' "$DOOR" | tail -n 1)" = "end" ] \
+    || refuse "Hohenheim's answer is not whole"
+STAGED="$(mktemp '@HOME@/.door.XXXXXX')"
+printf '%s\n' "$DOOR" > "$STAGED"
+chown 'root:@NAME@' "$STAGED"
+chmod 0640 "$STAGED"
+mv -f "$STAGED" '@HOME@/door'
+nft -f '@LIBEXEC@/hohenheim-trap.nft' || refuse "the firewall rule could not be loaded"
+nft list chain inet sshtrap begun | grep -q drop || refuse "the firewall rule is not there"
+DOOR
+}
+
+# What the trap's user may send: answers to who connected to it. Anything it begins, on loopback too, is dropped.
+trap_firewall() {
+    cat <<'NFT'
+table inet sshtrap
+delete table inet sshtrap
+table inet sshtrap {
+    chain begun {
+        type filter hook output priority 0; policy accept;
+        meta skuid != "@NAME@" accept
+        ct direction reply ct state established accept
+        counter drop
+    }
+}
+NFT
+}
+
+# The unit, for the JVM $1 (its home $2) and the jar $3; $4 is what the JVM needs of this system, one file a line.
+# AIDEV-NOTE: systemd itself starts the JVM after the call filter is set, so execve cannot be on that filter; what
+# forbids a program is that every path but the JVM's own is mounted noexec, and that none is there to begin with.
+trap_unit() {
+    local java="$1" home="$2" jar="$3" needs="$4" file binds="" runs=""
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        binds+="BindReadOnlyPaths=$file
+"
+        runs+=" +$file"
+    done <<< "$needs"
+    cat <<UNIT
+[Unit]
+Description=SSH trap: a pretend server that runs nothing
+Requires=$TRAP_NAME-door.service
+After=$TRAP_NAME-door.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=1h
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=$TRAP_NAME
+Group=$TRAP_NAME
+ExecStart=$java -Xms32m -Xmx384m -XX:MaxMetaspaceSize=96m -XX:+ExitOnOutOfMemoryError -XX:+UseSerialGC -XX:-UsePerfData -Djava.io.tmpdir=/state -cp /trap.jar $TRAP_MAIN /door /state /spool
+Restart=on-failure
+RestartSec=30
+SuccessExitStatus=143
+RootDirectory=$TRAP_HOME/root
+MountAPIVFS=yes
+WorkingDirectory=/
+BindReadOnlyPaths=$home
+BindReadOnlyPaths=-/etc/java-25-openjdk
+${binds}BindReadOnlyPaths=$jar:/trap.jar
+BindReadOnlyPaths=$TRAP_HOME/door:/door
+BindPaths=$TRAP_HOME/state:/state
+BindPaths=$TRAP_HOME/spool:/spool
+ProtectSystem=strict
+ReadWritePaths=+/state +/spool
+NoExecPaths=+/
+ExecPaths=+$home$runs
+NoExecPaths=-+$home/lib/jspawnhelper
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~connect @privileged @resources @keyring ptrace process_vm_readv process_vm_writev mknod mknodat
+SystemCallErrorNumber=EPERM
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateIPC=yes
+ProtectHome=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+KeyringMode=private
+UMask=0027
+LimitNOFILE=1024
+LimitCORE=0
+TasksMax=256
+MemoryMax=768M
+CPUQuota=50%
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=$TRAP_NAME
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+trap_door_unit() {
+    cat <<UNIT
+[Unit]
+Description=Asks Hohenheim whether this server is an SSH trap
+After=$SERVICE_NAME.service nftables.service
+
+[Service]
+Type=oneshot
+ExecStart=$TRAP_LIBEXEC/hohenheim-trap-door
+TimeoutStartSec=180
+SyslogIdentifier=$TRAP_NAME
+UNIT
+}
+
+# Writes $4 to $1 (mode $2, owner $3) unless it is there already.
+trap_file() {
+    if [ -f "$1" ] && [ "$(cat "$1" 2>/dev/null)" = "$4" ]; then
+        skip "$1 up to date"
+    else
+        write_file "$1" "$2" "$3" "$4
+"
+        TRAP_CHANGED="yes"
+    fi
+}
+
+ssh_trap() {
+    local start java home jar needs body file port
+    case "$SSH_TRAP" in
+        on|off) ;;
+        *) fail "--ssh-trap takes on or off, got '$SSH_TRAP'" ;;
+    esac
+    [ "$DRY_RUN" = "yes" ] || [ "$(id -u)" = "0" ] || fail "--ssh-trap must run as root (or use --dry-run)"
+    step "SSH trap"
+    if [ "$SSH_TRAP" = "off" ] && [ ! -f "/etc/systemd/system/$TRAP_NAME.service" ]; then
+        skip "no SSH trap is installed here"
+        return 0
+    fi
+    if [ "$SSH_TRAP" = "off" ]; then
+        run systemctl disable --now "$TRAP_NAME.service"
+        info "the SSH trap is off; what it wrote stays in $TRAP_HOME/spool"
+        return 0
+    fi
+
+    start="$(systemctl show "$SERVICE_NAME" -p ExecStart --value 2>/dev/null || true)"
+    java="$(printf '%s\n' "$start" | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1)"
+    jar="$(printf '%s\n' "$start" | sed -n 's/.* -jar \([^ ;]*\).*/\1/p' | head -n 1)"
+    [ -n "$java" ] && [ -n "$jar" ] \
+        || fail "the unit $SERVICE_NAME does not say which java and jar it runs; install Hohenheim here first"
+    java="$(readlink -f "$java")"
+    home="$(dirname "$(dirname "$java")")"
+    [ -f "$home/lib/server/libjvm.so" ] || fail "$java is not a JVM this installer knows ($home/lib/server/libjvm.so)"
+    # The libraries the JVM loads, as the loader names them, and the loader itself.
+    needs="$(for file in "$java" "$home/lib/server/libjvm.so" "$home"/lib/*.so; do ldd "$file" 2>/dev/null || true; done \
+        | sed -n -e 's/.*=> \(\/[^ ]*\) .*/\1/p' -e 's/^[[:space:]]*\(\/[^ ]*\) (0x.*/\1/p' \
+        | grep -v -F "$home/" | grep -v -E '/lib(X|x|asound|freetype|fontconfig|png|expat|brotli|bz2|md|bsd)' | sort -u)"
+    [ -n "$needs" ] || fail "the libraries $java needs could not be read"
+
+    write_offline_command
+    if id "$TRAP_NAME" >/dev/null 2>&1; then
+        skip "user $TRAP_NAME exists"
+    else
+        run useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$TRAP_NAME"
+    fi
+    run install -d -o root -g root -m 0755 "$TRAP_HOME" "$TRAP_HOME/root" "$TRAP_LIBEXEC"
+    run install -d -o "$TRAP_NAME" -g "$TRAP_NAME" -m 0700 "$TRAP_HOME/state"
+    # The trap writes the spool, Hohenheim's user reads it: the folder hands its group to each file.
+    run install -d -o "$TRAP_NAME" -g "$SERVICE_USER" -m 2750 "$TRAP_HOME/spool"
+
+    TRAP_CHANGED="no"
+    body="$(trap_door_program)"
+    body="${body//@HOME@/$TRAP_HOME}"; body="${body//@NAME@/$TRAP_NAME}"; body="${body//@LIBEXEC@/$TRAP_LIBEXEC}"
+    trap_file "$TRAP_LIBEXEC/hohenheim-trap-door" 0755 root:root "$body"
+    body="$(trap_firewall)"
+    trap_file "$TRAP_LIBEXEC/hohenheim-trap.nft" 0644 root:root "${body//@NAME@/$TRAP_NAME}"
+    trap_file "/etc/systemd/system/$TRAP_NAME-door.service" 0644 root:root "$(trap_door_unit)"
+    trap_file "/etc/systemd/system/$TRAP_NAME.service" 0644 root:root "$(trap_unit "$java" "$home" "$jar" "$needs")"
+    run systemctl daemon-reload
+
+    # Asked here too, so a server that is no trap says so now and not in a journal.
+    if [ "$DRY_RUN" = "yes" ]; then
+        run "$TRAP_LIBEXEC/hohenheim-trap-door"
+    else
+        "$TRAP_LIBEXEC/hohenheim-trap-door" || fail "the SSH trap is installed and stays off: Hohenheim did not open it"
+        port="$(sed -n 's/^port //p' "$TRAP_HOME/door")"
+        if ! systemctl is-active --quiet "$TRAP_NAME.service" && [ -n "$(ss -Hltn "sport = :$port")" ]; then
+            fail "the SSH trap is installed and stays off: something listens on port $port already. Move this server's own SSH to another port first, and sign in through that one before you close the old"
+        fi
+    fi
+    run systemctl enable "$TRAP_NAME.service"
+    run systemctl restart "$TRAP_NAME.service"
+    [ "$DRY_RUN" = "no" ] || return 0
+    for _ in $(seq 1 20); do
+        if [ -n "$(ss -Hltn "sport = :$port")" ]; then
+            info "the SSH trap listens on port $port; it writes to $TRAP_HOME/spool"
+            return 0
+        fi
+        systemctl is-active --quiet "$TRAP_NAME.service" || break
+        sleep 1
+    done
+    run systemctl disable --now "$TRAP_NAME.service"
+    fail "the SSH trap did not start and is off again; see: journalctl -u $TRAP_NAME -n 40"
+}
+
 # --- argument parsing -------------------------------------------------------
 
 while [ $# -gt 0 ]; do
@@ -384,6 +629,7 @@ while [ $# -gt 0 ]; do
         --helper-only) HELPER_ONLY="yes"; shift ;;
         --offline-command-only) OFFLINE_ONLY="yes"; shift ;;
         --mount-wait-only) MOUNT_WAIT_ONLY="yes"; MOUNT_WAIT_SERVICE="${2:-}"; shift 2 ;;
+        --ssh-trap) SSH_TRAP="${2:-}"; [ -n "$SSH_TRAP" ] || fail "--ssh-trap takes on or off"; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) fail "Unknown option: $1 (--help for usage)" ;;
     esac
@@ -391,6 +637,11 @@ done
 
 if [ "$OFFLINE_ONLY" = "yes" ]; then
     write_offline_command
+    exit 0
+fi
+
+if [ -n "$SSH_TRAP" ]; then
+    ssh_trap
     exit 0
 fi
 

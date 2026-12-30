@@ -139,6 +139,10 @@ silently aborts used to make a run of nothing look green.
   reads the placement itself. See `docs/shared-database-engines.md`.
 - A stored server record (`HostModel`) is never saved whole: several sweeps and people write it at once. A named column
   goes through `ServerRecords.saveSet`, a key of its `capabilities` through `ServerRecords.change`, asking no machine inside it.
+- The SSH trap (`server/trap`) is a decoy in a process of its own, run from this jar as its own user in a sealed unit
+  (`tools/install-host.sh --ssh-trap on|off`), off by default. No class of it may start a program, open a connection
+  or read this machine (`SshTrapJourneyTest` lists what it may name); it shares nothing with the controller but its
+  spool, read through `TrapSpoolReader`. Whether a server is a trap is `SshTrapPlace`'s answer alone.
 - Handlers are long-lived: created when a site loads, updated on config change, destroyed on removal. Not per-request.
 - ClientMain registers nothing by hand: models self-register at class-load (the generated `BlastAutoLoadInit`), and record sources are the server's alone (`HohenheimRecordSources`, `AdminSources`, `ManagePanel`). The one explicit call is `HohenheimChannels.init()`, before `ClientZenitRuntime.main`, because the stats channel must exist before a Stats tag opens a link.
 

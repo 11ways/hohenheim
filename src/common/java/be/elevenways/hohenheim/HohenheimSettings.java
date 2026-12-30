@@ -2596,4 +2596,30 @@ public class HohenheimSettings {
             .description("How many days a computer may exist before it is removed; 0 keeps it until it is removed")
             .build();
     }
+
+    // --- The SSH trap ---
+    // AIDEV-NOTE: ENABLED is Hohenheim's word that this server is a trap; SshTrapPlace alone reads it, and the trap's own
+    // unit asks before each start. Host-only: it opens a port of this host to guessers.
+    public abstract class SshTrap {
+        public static final SettingGroup GROUP = HOHENHEIM.createGroup("ssh_trap")
+            .label(Microcopy.of("settings.hohenheim.ssh_trap.label"))
+            .describe(Microcopy.of("settings.hohenheim.ssh_trap.help"))
+            .icon("shield-halved");
+
+        public static final SettingDefinition<Boolean> ENABLED = GROUP.buildSetting("enabled", Boolean.class)
+            .inputName("ssh_trap_enabled")
+            .hostOnly()
+            .defaultValue(false)
+            .description("Whether this server is a trap: a pretend SSH server for guessers may run here. It starts only "
+                + "once tools/install-host.sh --ssh-trap on was run on this server, and asks this before each start")
+            .build();
+
+        public static final SettingDefinition<Integer> PORT = GROUP.buildSetting("port", Integer.class)
+            .inputName("ssh_trap_port")
+            .hostOnly()
+            .defaultValue(22)
+            .description("TCP port the pretend SSH server listens on, read before each start; this server's own SSH must "
+                + "listen on another one")
+            .build();
+    }
 }

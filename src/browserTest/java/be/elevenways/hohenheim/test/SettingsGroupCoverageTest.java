@@ -81,7 +81,9 @@ class SettingsGroupCoverageTest {
         "dev",
         // An app's task sandboxes and their door (docs/paas-api.md "Task sandboxes"); drifted out of this pin when it
         // landed, caught 2026-12-08.
-        "sandboxes");
+        "sandboxes",
+        // Whether this server is a trap for SSH guessers, and on which port (server/trap).
+        "ssh_trap");
 
     @Test
     void everyDeclaredSettingsGroupIsGuaranteedBeforeValuesLoad() {

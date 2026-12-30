@@ -947,6 +947,30 @@ else
     expect "an --area that is no plain path is named" "$OUT" "must be a plain absolute path"
 fi
 
+# The SSH trap is a run of its own: off touches nothing where none is installed, on needs the controller's unit, and a
+# whole install never mentions it. What it installs is proven in a real systemd (SshTrapSealLiveTest).
+expect "--ssh-trap off without one changes nothing" "$(bash "$SCRIPT" --dry-run --ssh-trap off 2>&1)" "no SSH trap is installed here"
+expect "and plans nothing" "$(bash "$SCRIPT" --dry-run --ssh-trap off 2>&1)" "PLAN" no
+expect "--ssh-trap takes on or off" "$(bash "$SCRIPT" --dry-run --ssh-trap maybe 2>&1 || true)" "takes on or off, got 'maybe'"
+mkdir -p "$WORK/trap-bin"
+cat > "$WORK/trap-bin/systemctl" <<'SHIM'
+#!/bin/sh
+[ "$1" = show ] && [ -n "$TRAP_JAVA" ] && echo "{ path=$TRAP_JAVA ; argv[]=$TRAP_JAVA -jar /opt/h/s.jar ; }"
+exit 0
+SHIM
+chmod +x "$WORK/trap-bin/systemctl"
+expect "without the controller's unit --ssh-trap on refuses" \
+    "$(PATH="$WORK/trap-bin:$PATH" bash "$SCRIPT" --dry-run --ssh-trap on 2>&1 || true)" "install Hohenheim here first"
+if TRAP_JAVA="$(command -v java)" && [ -f "$(dirname "$(dirname "$(readlink -f "$TRAP_JAVA")")")/lib/server/libjvm.so" ]; then
+    TRAP_PLAN="$(TRAP_JAVA="$TRAP_JAVA" PATH="$WORK/trap-bin:$PATH" bash "$SCRIPT" --dry-run --ssh-trap on 2>&1)"
+    expect "the trap gets a user of its own" "$TRAP_PLAN" "--shell /usr/sbin/nologin hohenheim-trap"
+    expect "its unit" "$TRAP_PLAN" "write /etc/systemd/system/hohenheim-trap.service (mode 0644, owner root:root"
+    expect "its firewall rule" "$TRAP_PLAN" "write /usr/local/libexec/hohenheim/hohenheim-trap.nft"
+    expect "Hohenheim is asked before it is switched on" "${TRAP_PLAN%%systemctl enable*}" \
+        "PLAN: /usr/local/libexec/hohenheim/hohenheim-trap-door"
+fi
+expect "an install never mentions the trap" "$(plan_of --roles proxy,dns,firewall)" "hohenheim-trap" no
+
 # 4. The dry run must not have touched the host.
 if [ -e /opt/hohenheim ] && [ ! -d /opt/hohenheim ]; then
     no "dry run created /opt/hohenheim"

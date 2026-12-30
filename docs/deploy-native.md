@@ -765,6 +765,29 @@ Two prerequisites, both handled by the installer:
 The setting is `restartRequired`: the watcher starts at boot, behind the
 firewall role.
 
+### The SSH trap (a decoy for guessers)
+
+`tools/install-host.sh --ssh-trap on` installs `hohenheim-trap`, a pretend SSH server that lets a guesser in at a
+password between the 2nd and 5th try of its address, answers a made-up shell from memory and writes down what it does.
+It runs from the installed jar as a user of its own. Off by default: it starts only where Hohenheim says this server is
+a trap (`hohenheim.ssh_trap.enabled`, asked again before every start with `--ssh-trap-door`), and refuses while
+something else listens on its port (`hohenheim.ssh_trap.port`, 22): move this server's own SSH first.
+`--ssh-trap off` stops it; its spool stays.
+
+What keeps it in, each on its own:
+
+- The code starts no program and opens no connection (`SshTrapJourneyTest` reads every class of it).
+- The unit's root holds the JVM, the jar and the trap's two folders, no other program, and every path but the JVM's own
+  is mounted noexec; the system call that connects is forbidden.
+- The firewall table `inet sshtrap` drops whatever its user begins, on loopback too; it can only answer.
+- Port, agent, screen and tunnel forwarding are refused and noted.
+
+`SshTrapSealLiveTest` installs it in a container with a real systemd and tries all of it from inside the unit.
+What is left: the JVM's own binary may be run again, under the same seal.
+
+`/var/lib/hohenheim-trap/spool` holds one JSON object a line (`"v":1`), at most 1 GiB and 30 days, printable ASCII
+whatever was typed. The passwords tried are in it as typed. Only the trap writes there; the service user reads it.
+
 ## systemd unit (written by the installer; this is the by-hand equivalent)
 
     [Unit]

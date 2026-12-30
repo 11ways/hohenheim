@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.docker.DockerTransport;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusTransport;
 import be.elevenways.hohenheim.server.incus.IncusWebSocket;
+import be.elevenways.hohenheim.server.trap.TrapDoor;
 import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -158,7 +159,8 @@ class OfflineCommandLaneTest {
             .contains(HistorySecretSurveyCommand.FLAG)
             .contains(PurgeHistorySecretsCommand.FLAG)
             .contains(CheckLocalHostCommand.FLAG)
-            .contains(HelperLevelCommand.FLAG);
+            .contains(HelperLevelCommand.FLAG)
+            .contains(SshTrapDoorCommand.FLAG);
 
         // 3. THE recovery path this whole lane exists for: an installation whose only
         //    administrator password is lost, with no HTTP server and no mail lane.
@@ -598,6 +600,34 @@ class OfflineCommandLaneTest {
             .contains("did not pass every check it ran").contains("Local network interface");
     }
 
+    /**
+     * The SSH trap's door asks this lane before every start: refused in words on a server nobody said is a trap, and
+     * with the port and every address of ours on one that is.
+     */
+    @Test
+    void theSshTrapIsOpenedOnlyWhereThisServerIsSaidToBeOne() {
+        List<String> neverBan = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NEVER_BAN);
+        try {
+            // 1. Off by default, and said why.
+            List<String> out = new ArrayList<>();
+            assertThatThrownBy(() -> offline(new String[] {SshTrapDoorCommand.FLAG}, out::add))
+                .as("step 1: this server is no trap").isInstanceOf(OfflineCommandException.class)
+                .hasMessageContaining("hohenheim.ssh_trap.enabled");
+            assertThat(out).as("step 1: and nothing is told").isEmpty();
+
+            // 2. Said to be one: the whole door, with the local networks and the addresses never banned.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.SshTrap.ENABLED, true);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("203.0.113.40"));
+            assertThat(offline(new String[] {SshTrapDoorCommand.FLAG}, out::add)).as("step 2: it answers").isTrue();
+            assertThat(out).as("step 2: the port first").startsWith(TrapDoor.FIRST, "port 22").endsWith(TrapDoor.LAST)
+                .contains("own 127.0.0.0/8", "own 203.0.113.40/32");
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.SshTrap.ENABLED, false);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, neverBan);
+            liveDatasource();
+        }
+    }
+
     /** @return the refusal of {@code --check-local-incus} with {@code args} against {@code incus}, or "passed" */
     private static String localIncusVerdict(String[] args, IncusClient incus, List<String> out) {
         try {
@@ -637,18 +667,18 @@ class OfflineCommandLaneTest {
             "2026-11-12T00:00:00Z", "00", 1, "00", 1, "k1", List.of("k1"), SnapshotFormat.SQLITE_FILE);
         Path keyring = Path.of("/srv/hohenheim/field-encryption.keys");
 
-        // 1. A private keyring: the report names the archive and the next step, nothing else.
+        // 1. A private keyring: the report names the archive, the next step and what a new disk asks, nothing else.
         List<String> quiet = new ArrayList<>();
         RestoreControlPlaneCommand.report(OfflineCommandContext.parse(new String[0], quiet::add),
             new RecoveryArchive.Restored(manifest, true), keyring);
-        assertThat(quiet).as("step 1: no warning for a private keyring").hasSize(2)
+        assertThat(quiet).as("step 1: no warning for a private keyring").hasSize(3)
             .noneMatch(line -> line.startsWith("WARNING"));
 
         // 2. A keyring others can read: one WARNING line, naming the keyring and the remedy.
         List<String> warned = new ArrayList<>();
         RestoreControlPlaneCommand.report(OfflineCommandContext.parse(new String[0], warned::add),
             new RecoveryArchive.Restored(manifest, false), keyring);
-        assertThat(warned).as("step 2: the report gains one line").hasSize(3);
+        assertThat(warned).as("step 2: the report gains one line").hasSize(4);
         assertThat(warned).filteredOn(line -> line.startsWith("WARNING: "))
             .as("step 2: a WARNING naming the keyring and the remedy").singleElement().asString()
             .contains(keyring.toString(), "chmod 600");

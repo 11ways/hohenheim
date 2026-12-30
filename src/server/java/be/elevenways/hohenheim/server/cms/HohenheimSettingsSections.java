@@ -74,10 +74,11 @@ public enum HohenheimSettingsSections {
     BRAND(label -> SettingsPage.frameworkGroup("brand", label, Brands.BRAND), "brand",
         HohenheimMicrocopy.SETTINGS_SECTION.of("section_brand")),
     // The installation's own plumbing: its name among the servers it is linked to, its roles, where it keeps files,
-    // what it logs, how it confines host processes.
+    // what it logs, how it confines host processes, whether it is a trap.
     INSTALLATION("installation", HohenheimMicrocopy.SETTINGS_SECTION.of("section_installation"),
         HohenheimSettings.Cluster.GROUP, HohenheimSettings.Roles.GROUP, HohenheimSettings.Storage.GROUP,
-        HohenheimSettings.Logging.GROUP, HohenheimSettings.Traffic.GROUP, HohenheimSettings.Process.GROUP);
+        HohenheimSettings.Logging.GROUP, HohenheimSettings.Traffic.GROUP, HohenheimSettings.Process.GROUP,
+        HohenheimSettings.SshTrap.GROUP);
 
     private final String key;
     private final Microcopy label;
