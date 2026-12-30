@@ -349,11 +349,20 @@ public final class InstanceService {
      * that could not be built stayed down, their own containers standing beside it. What a site ran a minute ago needs
      * no build, no pull and no source. An application itself is never brought up here: its release is.
      *
+     * AIDEV-NOTE: only this start waits for the app's database servers ({@link DatabaseWaits}), once they were
+     * started: nobody watches it, so an app that exits for a database still recovering stayed down.
+     *
      * @throws Violations naming why it did not come back
      */
     public @NonNull InstanceStatus bringUp(int instanceId) {
-        return operation(instanceId, () -> releaseManaged(instanceId)
-            ? deployNow(instanceId, DeployTrigger.SYSTEM, Bring.START).status() : resumeNow(instanceId));
+        return operation(instanceId, () -> {
+            if (releaseManaged(instanceId)) {
+                return deployNow(instanceId, DeployTrigger.SYSTEM, Bring.START).status();
+            }
+            admitDeploy(instanceId, DeployTrigger.SYSTEM, Bring.RESUME);
+            DatabaseWaits.requireServing(instanceId);
+            return deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null, Halt.NONE, Bring.RESUME);
+        });
     }
 
     /** {@link Bring#RESUME} on the system's trigger, after every gate a start asks; the caller holds the lock. */

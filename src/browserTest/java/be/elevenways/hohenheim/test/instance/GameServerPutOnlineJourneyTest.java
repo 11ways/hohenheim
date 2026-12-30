@@ -773,7 +773,7 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .satisfiesExactly(
                     stored -> assertThat(stored).isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED.id()
                         .getPath()),
-                    detail -> assertThat(detail).contains("container_volumes_not_moved_gone"));
+                    detail -> assertThat(detail).contains("its container is gone"));
             Row inboxItem = Poll.value("the inbox item of the refused restart", Duration.ofSeconds(15),
                 () -> Models.get(NotificationInboxModel.class).find().noCache()
                     .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.DEPLOY_FAILED.token() + ":"

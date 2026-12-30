@@ -243,9 +243,9 @@ public final class InstanceStatusReconciler {
         Pass pass = Pass.sweep();
         // A record another controller finished, or one deleted since, never reaches the sweep again: its count goes.
         this.instances.pruneUnfinishedDestroys();
-        for (Row instance : Models.get(InstanceModel.class).find()
+        for (Row instance : StartNeeds.neededFirst(Models.get(InstanceModel.class).find()
                 .where(swept())
-                .all()) {
+                .all())) {
             Integer id = instance.get(InstanceModel.ID);
             if (id == null) {
                 continue;
@@ -473,7 +473,8 @@ public final class InstanceStatusReconciler {
             // controller exit and make a subsequent operator stop indistinguishable from our own write.
             return new Outcome(instanceId, Verdict.DUE, stored, state);
         }
-        boolean flapping = restart && !startsWithServer && InstanceConsoles.flapExceeded(instanceId);
+        boolean flapping = restart && !startsWithServer && !DatabaseWaits.holds(fresh)
+            && InstanceConsoles.flapExceeded(instanceId);
         if (restart && !flapping) {
             // AIDEV-NOTE: `stopped` is not written before the bring-back, as a restart does not (InstanceService.
             // restart): a controller stopped or killed in the middle of it leaves a record that still claims its
@@ -647,7 +648,10 @@ public final class InstanceStatusReconciler {
         int instanceId = app.get(InstanceModel.ID);
         String stored = InstanceModel.STATUS_ERROR;
         boolean startsWithServer = this.instances.stoppedByItsServer(instanceId);
-        if (!comesBackByItself(app, startsWithServer) || !RefusedRestarts.due(app)) {
+        // One refused while its database server was away is wanted whatever its crash policy says: the wait that would
+        // have started it ended with the process that kept it (DatabaseWaits).
+        boolean wanted = comesBackByItself(app, startsWithServer) || !StartNeeds.of(app).engines().isEmpty();
+        if (!wanted || !RefusedRestarts.due(app)) {
             return new Outcome(instanceId, Verdict.OBSERVED, stored, state);
         }
         if (pass.orders != null) {

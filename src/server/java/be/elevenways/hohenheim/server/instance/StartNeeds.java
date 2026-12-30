@@ -14,6 +14,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -106,6 +107,25 @@ public final class StartNeeds {
             }
         }
         return needs;
+    }
+
+    /**
+     * @return the records in the order a server's apps are brought back beside each other: the database servers others
+     *         need, then the apps others take their image from, then the rest, each part in the order given
+     */
+    public static @NonNull List<Row> neededFirst(@NonNull List<Row> records) {
+        Set<Integer> engines = new LinkedHashSet<>();
+        Set<Integer> imageApps = new LinkedHashSet<>();
+        for (Needs needs : of(records).values()) {
+            engines.addAll(needs.engines());
+            if (needs.imageApp() != null) {
+                imageApps.add(needs.imageApp());
+            }
+        }
+        List<Row> ordered = new ArrayList<>(records);
+        ordered.sort(Comparator.comparingInt(record -> engines.contains(idOf(record)) ? 0
+            : imageApps.contains(ApplicationReleases.linkOwnerOf(record)) ? 1 : 2));
+        return ordered;
     }
 
     private static @Nullable Integer idOf(@NonNull Row instance) {

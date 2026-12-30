@@ -262,7 +262,7 @@ final class InstanceOperationGuard {
         if (recorded) {
             leases.requireFence(serverId);
             stampError(leases, instanceId, serverId, instanceName, HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
-                refused.getMessage());
+                HohenheimViolations.reasonOf(refused));
             PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
         } else if (startFailedByThisRestart(InstanceModel.stoppageCauseOf(row))) {
             // The restart's own start stamped "could not be started", whose words say the app never got to run: it ran
@@ -274,14 +274,22 @@ final class InstanceOperationGuard {
         // Nobody watched this restart: what keeps the workload down must find an operator (R14 U2: it reached none).
         // Sent once the claim is given back, so an operator who reads it and starts the workload is never refused by
         // the restart it is about.
-        String said = OwnedInstances.knownAs(row).said();
-        InstanceOperationLock.of(leases).afterRelease(instanceId, () -> Alerts.trySend(NotificationEvents.DEPLOY_FAILED,
-            Alerts.about(InstanceModel.MODEL_ID, instanceId),
-            HohenheimMicrocopy.ALERT.of("restart_refused_subject").withArg("name", said),
-            HohenheimMicrocopy.ALERT.of("restart_refused_body").withArg("name", said)
-                .withArg("reason", refused instanceof Violations words && !words.all().isEmpty()
-                    ? words.all().getFirst().message() : Microcopy.literal(HohenheimViolations.reasonOf(refused)))));
+        // One that waits for its database server is told by that wait, once it lasts: most are over in seconds.
+        if (!DatabaseWaits.tells(refused)) {
+            InstanceOperationLock.of(leases).afterRelease(instanceId, () -> tellRestartRefused(row,
+                refused instanceof Violations words && !words.all().isEmpty()
+                    ? words.all().getFirst().message() : Microcopy.literal(HohenheimViolations.reasonOf(refused))));
+        }
         return recorded;
+    }
+
+    /** Tells the administrators that an app is down and its automatic restart was refused. */
+    static void tellRestartRefused(@NonNull Row app, @NonNull Microcopy reason) {
+        String said = OwnedInstances.knownAs(app).said();
+        Alerts.trySend(NotificationEvents.DEPLOY_FAILED,
+            Alerts.about(InstanceModel.MODEL_ID, app.get(InstanceModel.ID)),
+            HohenheimMicrocopy.ALERT.of("restart_refused_subject").withArg("name", said),
+            HohenheimMicrocopy.ALERT.of("restart_refused_body").withArg("name", said).withArg("reason", reason));
     }
 
     /** @return whether the record is in error because its automatic restart was refused, which a sweep tries again */

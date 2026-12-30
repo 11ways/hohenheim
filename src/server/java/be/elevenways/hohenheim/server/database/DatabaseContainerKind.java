@@ -327,6 +327,12 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         DatabaseInstances.awaitServing(instanceId);
     }
 
+    /** Asks the engine itself whether it accepts connections (DatabaseInstances.serving). */
+    @Override
+    public @NonNull Serving serving(int instanceId) {
+        return DatabaseInstances.serving(instanceId);
+    }
+
     /**
      * THE persistence decision for a database container: its data directory is a tmpfs
      * (charged to the container's own cgroup) rather than its folder.

@@ -366,6 +366,11 @@ public final class ServerStarts {
         private @Nullable RuntimeException keptDownOf(@NonNull Placed app) {
             for (Placed need : this.needsOf(app)) {
                 Down failed = this.down.get(need.due().instanceId());
+                StartNeeds.Needs of = this.needs.get(app.due().instanceId());
+                if (failed != null && of != null && of.engines().contains(need.due().instanceId())) {
+                    // It starts once the database server answers, however long after this start that is.
+                    return DatabaseWaits.waiting(app.due().record(), need.due().record());
+                }
                 if (failed != null) {
                     return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("start_need_down")
                         .withArg("app", app.due().name()).withArg("need", failed.need())

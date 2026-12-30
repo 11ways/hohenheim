@@ -1359,7 +1359,9 @@ public final class InstanceConsoles {
         }
         // Clean-exit-as-crash: with the restart policy ANY unobserved exit is a
         // crash, exit code 0 included (game servers "finish" cleanly when they die).
-        if (flapExceeded(instanceId)) {
+        // Nor is an exit while its database server does not answer a crash of the app: it is not counted, and the
+        // bring-back below waits for that server.
+        if (!DatabaseWaits.holds(row) && flapExceeded(instanceId)) {
             if (!stampIfAnyRunning(leases, serverId, name, instanceId,
                 InstanceModel.STATUS_ERROR,
                 "crash loop: " + FLAP_THRESHOLD + " consecutive crashes",

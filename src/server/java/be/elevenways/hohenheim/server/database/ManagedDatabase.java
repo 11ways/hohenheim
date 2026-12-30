@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
 import be.elevenways.protoblast.common.Blast;
@@ -2765,14 +2766,23 @@ public class ManagedDatabase {
     private static final long READY_PROBE_TIMEOUT_MS = 15_000;
 
     /**
-     * One look at an engine that runs, never a wait: whether it answers its readiness probe now.
+     * One look at an engine, never a wait: whether it answers its readiness probe now. A container that ended serves
+     * nobody.
      *
-     * @throws IOException when its container took no probe
+     * @throws IOException when a container that is not known to have ended took no probe
      */
-    static boolean answersReady(DockerClient docker, String handle, Engine engine, String user, String password,
-                                String database) throws IOException {
-        return saysReady(engine, docker.exec(handle, engine.readyCommand(user, password, database),
-            engine.readyEnv(password), READY_PROBE_TIMEOUT_MS));
+    static InstanceKindHandler.@NonNull Serving serving(DockerClient docker, String handle, Engine engine, String user,
+                                                        String password, String database) throws IOException {
+        try {
+            return saysReady(engine, docker.exec(handle, engine.readyCommand(user, password, database),
+                engine.readyEnv(password), READY_PROBE_TIMEOUT_MS)) ? InstanceKindHandler.Serving.SERVES
+                : InstanceKindHandler.Serving.AWAY;
+        } catch (IOException unasked) {
+            if (exitOf(docker, handle) != null) {
+                return InstanceKindHandler.Serving.AWAY;
+            }
+            throw unasked;
+        }
     }
 
     /** @return whether what a readiness probe answered says its engine serves */

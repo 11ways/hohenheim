@@ -789,6 +789,17 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     default void awaitServing(int instanceId) throws IOException {
     }
 
+    /** Whether a workload serves what it exists for: its own answer, or none when it could not be asked. */
+    enum Serving { SERVES, AWAY, UNKNOWN }
+
+    /**
+     * One look, never a wait: whether a workload of this kind serves now. The default does not know, so nothing that
+     * needs one is held for it.
+     */
+    default @NonNull Serving serving(int instanceId) {
+        return Serving.UNKNOWN;
+    }
+
     /** The plain words of a restart that returned, its app's name as {@code name}. */
     Microcopy RESTARTED = HohenheimMicrocopy.INSTANCE.of("restarted_toast");
 

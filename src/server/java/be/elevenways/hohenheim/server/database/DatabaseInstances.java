@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
@@ -991,16 +992,26 @@ public final class DatabaseInstances {
 
     /** @return whether the engine this instance runs answers its readiness probe now: one look, never a wait */
     static boolean answers(@NonNull Row instance) {
+        return serving(instance) == InstanceKindHandler.Serving.SERVES;
+    }
+
+    /** @return whether the engine an instance runs accepts connections now, by its own readiness probe: one look */
+    static InstanceKindHandler.@NonNull Serving serving(int instanceId) {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        return instance == null ? InstanceKindHandler.Serving.UNKNOWN : serving(instance);
+    }
+
+    private static InstanceKindHandler.@NonNull Serving serving(@NonNull Row instance) {
         EngineHost host = engineHostOf(instance);
         String handle = handleOf(instance);
         if (host == null || handle == null) {
-            return false;
+            return InstanceKindHandler.Serving.UNKNOWN;
         }
         try {
-            return ManagedDatabase.answersReady(new HostService().clientFor(HostModel.nameOf(host.serverId())), handle,
+            return ManagedDatabase.serving(new HostService().clientFor(HostModel.nameOf(host.serverId())), handle,
                 host.engine(), host.rootUser(), host.rootPassword(), host.initDatabase());
-        } catch (IOException | RuntimeException unanswered) {
-            return false;
+        } catch (IOException | RuntimeException unasked) {
+            return InstanceKindHandler.Serving.UNKNOWN;
         }
     }
 

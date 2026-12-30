@@ -2335,6 +2335,12 @@ public final class FakeNativeDaemons {
             SERVED_AFTER.put(handle, List.copyOf(STARTS));
         }
 
+        /** Serves, unless its handle is in {@link #NEVER_SERVING}. */
+        @Override
+        public @NonNull Serving serving(int instanceId) {
+            return NEVER_SERVING.contains(handleOf(instanceId)) ? Serving.AWAY : Serving.SERVES;
+        }
+
         /**
          * What a fake host lacks of an app of this kind, in the words and work the real kinds answer: a runtime image
          * not built there is built ({@link RuntimeImages#building}), an image its daemon refuses is pulled and fails.

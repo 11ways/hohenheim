@@ -1522,13 +1522,20 @@ class InstanceStatusReconcileTest {
                     .isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED);
                 assertThat((String) keptDown.get(InstanceModel.STOPPAGE_DETAIL))
                     .as("step 8: in the words that name the engine that never answered")
-                    .contains("start_need_down").contains("order-engine-dead-engine").contains("never answered");
+                    .contains("order-uses-dead waits for its database server").contains("order-engine-dead");
                 assertThat(statusOf(idle[1])).as("step 8: the engine nothing ordered needs waits with the unordered")
                     .isEqualTo(InstanceModel.STATUS_RUNNING);
                 awaitTheStartOrderWaiting();
                 Now.setOffset(Duration.ofSeconds(601));
                 assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15)))
                     .as("step 8: the start order ran to its end").isTrue();
+                assertThat(startsOf(needing)).as("step 8: the idle engine last, after the wait")
+                    .last().isEqualTo(FakeNativeDaemons.handleOf(idle[1]));
+                // The two refused ones would be tried again from here, their waits before the stack's turn: their
+                // operator stops them.
+                for (int refused : List.of(usesDead, follower)) {
+                    service.stop(refused);
+                }
             } finally {
                 // A red step leaves no lane waiting behind it.
                 Now.setOffset(Duration.ofSeconds(601));
@@ -1536,15 +1543,6 @@ class InstanceStatusReconcileTest {
                 Now.setOffset(Duration.ZERO);
                 FakeNativeDaemons.NEVER_SERVING.clear();
             }
-            assertThat(startsOf(needing)).as("step 8: the idle engine last, after the wait")
-                .last().isEqualTo(FakeNativeDaemons.handleOf(idle[1]));
-
-            // The two refused ones would be tried again by every sweep from here, their waits before the stack's turn:
-            // their operator stops them.
-            for (int refused : List.of(usesDead, follower)) {
-                service.stop(refused);
-            }
-
             // 9. A stack ordered after them comes back in its own dependency order: its api only once the database
             //    it waits for is healthy, its web after the api runs.
             Row stackRow = Models.get(StackModel.class).createEmptyRow();
@@ -1746,6 +1744,114 @@ class InstanceStatusReconcileTest {
         for (int id : ids) {
             FakeNativeDaemons.daemonOf(hostId).get(FakeNativeDaemons.handleOf(id)).running = false;
         }
+    }
+
+    /**
+     * AIDEV-NOTE: found 2026-12-30 on Gobelijn: after a power cut three apps exited three times within 17 seconds
+     * while PostgreSQL recovered beside them, and the crash loop protection left them down.
+     */
+    @Test
+    void anAppWaitsForItsDatabaseServerAndNoCrashMeanwhileCounts() {
+        Db.run(datasource, () -> {
+            // 1. An app beside the database server it is given: both run.
+            InstanceService service = new InstanceService();
+            int[] engine = engineServer("wait-engine");
+            String engineHandle = FakeNativeDaemons.handleOf(engine[1]);
+            int app = startRecord("wait-app", null, null, InstanceModel.CRASH_RESTART);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(app))
+                .assign(InstanceModel.KIND, FakeNativeDaemons.FakeVolumeSnapshotKind.ID.toString()).updateAll();
+            attached(app, engine[0], "wait-db");
+            service.deploy(app);
+            UUID admin = ApiSupport.user("wait-admin-" + UUID.randomUUID() + "@hohenheim.local", "Wait Admin");
+            GrantService.createDirectGrant(GrantSubjectType.USER, admin, HohenheimSources.ADMIN_ACCESS.value(), true);
+            try {
+                // 2. The machine lost its power: the server's container runs and recovers, the app is found down. It is
+                //    not started into certain failure: it waits, in words, and nobody is told of a wait of seconds.
+                FakeNativeDaemons.NEVER_SERVING.add(engineHandle);
+                FakeNativeDaemons.STARTS.clear();
+                exits(app);
+                RecordStatus.await("step 2: it waits", InstanceModel.class, InstanceModel.STATUS, app,
+                    InstanceModel.STATUS_ERROR, Duration.ofSeconds(15), Poll.DEFAULT_INTERVAL);
+                Row waiting = Models.get(InstanceModel.class).findById(app);
+                assertThat(InstanceModel.stoppageCauseOf(waiting)).as("step 2: as one whose folder is away")
+                    .isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED);
+                assertThat((String) waiting.get(InstanceModel.STOPPAGE_DETAIL)).as("step 2: in words")
+                    .contains("wait-app waits for its database server").contains("wait-engine")
+                    .endsWith("and starts once it accepts connections.");
+                assertThat(startsOf(List.of(app))).as("step 2: THE ASSERTION, no start").isEmpty();
+                assertThat(toldOf(app)).as("step 2: nobody is told yet").isNull();
+
+                // 3. The server accepts connections: the app starts, with no sweep and no person.
+                FakeNativeDaemons.NEVER_SERVING.remove(engineHandle);
+                awaitRunning(app, "step 3: THE ASSERTION, started by itself");
+
+                // 4. The server restarts while the app runs, and the app exits three times over it: each is a wait and
+                //    none a crash of the app.
+                for (int exit = 1; exit <= 3; exit++) {
+                    FakeNativeDaemons.NEVER_SERVING.add(engineHandle);
+                    exits(app);
+                    RecordStatus.await("step 4: exit " + exit + " waits", InstanceModel.class, InstanceModel.STATUS,
+                        app, InstanceModel.STATUS_ERROR, Duration.ofSeconds(15), Poll.DEFAULT_INTERVAL);
+                    assertThat(InstanceModel.stoppageCauseOf(Models.get(InstanceModel.class).findById(app)))
+                        .as("step 4: THE ASSERTION, exit %s is no crash loop", exit)
+                        .isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED);
+                    FakeNativeDaemons.NEVER_SERVING.remove(engineHandle);
+                    awaitRunning(app, "step 4: back after exit " + exit);
+                }
+
+                // 5. With the server answering an exit is a crash, as ever: two are started again, the third is not.
+                for (int crash = 1; crash <= 2; crash++) {
+                    exits(app);
+                    awaitRunning(app, "step 5: back after crash " + crash);
+                }
+                exits(app);
+                RecordStatus.await("step 5: the third is not", InstanceModel.class, InstanceModel.STATUS, app,
+                    InstanceModel.STATUS_ERROR, Duration.ofSeconds(15), Poll.DEFAULT_INTERVAL);
+                assertThat(InstanceModel.stoppageCauseOf(Models.get(InstanceModel.class).findById(app)))
+                    .as("step 5: a crash loop").isEqualTo(HohenheimActivityAction.WORKLOAD_CRASH_LOOPED);
+
+                // 6. A server that never comes: told as any app that is down once it lasts, and a stop ends the wish.
+                service.start(app, DeployTrigger.MANUAL);
+                Models.get(NotificationInboxModel.class).find().delete();
+                FakeNativeDaemons.NEVER_SERVING.add(engineHandle);
+                exits(app);
+                RecordStatus.await("step 6: it waits", InstanceModel.class, InstanceModel.STATUS, app,
+                    InstanceModel.STATUS_ERROR, Duration.ofSeconds(15), Poll.DEFAULT_INTERVAL);
+                assertThat(toldOf(app)).as("step 6: not told at once").isNull();
+                Now.setOffset(Alerts.DOWN_AFTER.plusSeconds(30));
+                Row told = Poll.value("step 6: told", Duration.ofSeconds(15), () -> toldOf(app));
+                assertThat((String) told.get(NotificationInboxModel.BODY)).as("step 6: THE ASSERTION, why")
+                    .contains("waits for its database server");
+                service.stop(app);
+                FakeNativeDaemons.NEVER_SERVING.remove(engineHandle);
+                new InstanceStatusReconciler().sweep();
+                assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 6: settled").isTrue();
+                assertThat(statusOf(app)).as("step 6: stopped stays stopped").isEqualTo(InstanceModel.STATUS_STOPPED);
+            } finally {
+                Now.setOffset(Duration.ZERO);
+                FakeNativeDaemons.NEVER_SERVING.remove(engineHandle);
+            }
+        });
+    }
+
+    /** The app's process ends with nobody asking, and the sweep finds it so. */
+    private static void exits(int app) {
+        FakeNativeDaemons.daemonOf(hostId).get(FakeNativeDaemons.handleOf(app)).running = false;
+        new InstanceStatusReconciler().reconcile(app);
+    }
+
+    private static void awaitRunning(int app, String step) {
+        Poll.until(step, Duration.ofSeconds(15), () -> InstanceModel.STATUS_RUNNING.equals(statusOf(app))
+            && FakeNativeDaemons.daemonOf(hostId).get(FakeNativeDaemons.handleOf(app)).running);
+        // A record that is brought back reads running all along: only once its turn ended is the next exit seen.
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as(step + ": its turn ended").isTrue();
+    }
+
+    /** @return what the administrators' inbox says of the app being down, null for nothing */
+    private static Row toldOf(int app) {
+        return Models.get(NotificationInboxModel.class).find().noCache()
+            .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.DEPLOY_FAILED.token() + ":"
+                + Alerts.about(InstanceModel.MODEL_ID, app))).first();
     }
 
     /**

@@ -229,4 +229,9 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     public void awaitServing(int instanceId) throws IOException {
         this.real.awaitServing(instanceId);
     }
+
+    @Override
+    public @NonNull Serving serving(int instanceId) {
+        return this.real.serving(instanceId);
+    }
 }
