@@ -14454,7 +14454,7 @@
       "scope": "database"
     },
     {
-      "text": "Alleen het geheugen- en CPU-plafond zijn hier aanpasbaar; elk ander veld beschrijft de container die aangemaakt is. Een nieuw plafond bewaren maakt de databaseserver opnieuw aan, dus elke database erop verliest haar verbindingen tot ze terug is.",
+      "text": "Een nieuwe geheugen- of CPU-limiet bewaren maakt de databaseserver opnieuw aan, dus elke database erop verliest haar verbindingen tot de server terug is. Een nieuw aantal verbindingen herstart niets: het wordt gebruikt vanaf de volgende herstart. Wat de aangemaakte container beschrijft, kan hier niet gewijzigd worden.",
       "scope": "database_engine"
     }
   ],
@@ -28790,5 +28790,33 @@
   "memory_promised_apps": {"text": "Het verst boven wat ze reserveerden mogen groeien: {$apps}.", "scope": "server_overview"},
   "memory_promised_app": {"text": "{$app} met {$above :bytes}", "scope": "server_overview"},
   "memory_itself_over": {"text": "De server zelf gebruikt {$itself :bytes}, meer dan de {$reserve :bytes} die voor hem vrij blijft wanneer apps geplaatst worden.", "scope": "server_overview"},
-  "memory_itself_within": {"text": "De server zelf gebruikt {$itself :bytes} van de {$reserve :bytes} die voor hem vrij blijft wanneer apps geplaatst worden.", "scope": "server_overview"}
+  "memory_itself_within": {"text": "De server zelf gebruikt {$itself :bytes} van de {$reserve :bytes} die voor hem vrij blijft wanneer apps geplaatst worden.", "scope": "server_overview"},
+  "connection_limit": [{"text": "Verbindingen", "scope": "hohenheim_field"}, {"text": "Hoeveel verbindingen de server tegelijk aanneemt. Laat leeg om het uit zijn geheugen te laten berekenen. Gebruikt vanaf de volgende herstart van de server; bewaren herstart niets.", "scope": "help"}],
+  "connection_limit_range": {"text": "Deze databaseserver neemt {$least :integer} tot {$most :integer} verbindingen aan", "scope": "violations"},
+  "connection_limit_not_taken": {"text": "Het aantal verbindingen kan enkel op een PostgreSQL-, MySQL- of MariaDB-server ingesteld worden", "scope": "violations"},
+  "connection_limit_no_server": {"text": "Deze databaseserver is nog niet opgezet, dus het aantal verbindingen kan nog niet bewaard worden", "scope": "violations"},
+  "connections": {"text": "Verbindingen", "scope": "database_engine"},
+  "connections_in_use": {"text": "In gebruik", "scope": "database_engine"},
+  "connections_in_use_value": {"text": "{$used :integer} van de {$ordinary :integer} die apps mogen gebruiken", "scope": "database_engine"},
+  "connections_limit": {"text": "De draaiende server neemt aan", "scope": "database_engine"},
+  "connections_limit_value": {"text": "{$limit :integer}", "scope": "database_engine"},
+  "connections_limit_reserved": {"text": "{$limit :integer}, waarvan er {$reserved :integer} voor beheerders vrij blijven", "scope": "database_engine"},
+  "connections_unknown": {"text": "Onbekend: de server heeft nog niet geantwoord, of draait niet", "scope": "database_engine"},
+  "connections_waits": {"text": "Wacht op een herstart", "scope": "database_engine"},
+  "connections_waits_value": {"text": "Ingesteld op {$declared :integer}, gebruikt zodra de server herstart is", "scope": "database_engine"},
+  "connections_memory": {"text": "Geheugen", "scope": "database_engine"},
+  "connections_beyond_memory": {"text": "{$set :integer} is meer dan zijn {$memory :bytes} geheugen aankan: hoogstens {$advised :integer} is aangeraden. Als er veel tegelijk werken, kan de server zonder geheugen vallen en stoppen. Verhoog ook zijn geheugenlimiet.", "scope": "database_engine"},
+  "connections_held": {"text": "{$count :integer} in gebruik", "scope": "database_engine"},
+  "connections_holder": {"text": "{$who} ({$count :integer})", "scope": "database_engine"},
+  "connections_of_database": {"text": "database {$name}, die geen app gebruikt", "scope": "database_engine"},
+  "connections_of_administration": {"text": "het beheer van de server", "scope": "database_engine"},
+  "connections_line": {"text": "in gebruik: {$used}; de draaiende server neemt er {$limit} aan", "scope": "database_engine"},
+  "connections_line_unknown": {"text": "onbekend hoeveel er in gebruik zijn en hoeveel de draaiende server er aanneemt; ingesteld op {$declared :integer}", "scope": "database_engine"},
+  "connections_saved": {"text": "Het nieuwe aantal verbindingen wordt gebruikt zodra de server herstart is; er is nu niets herstart", "scope": "database_engine"},
+  "connections_saved_beyond": {"text": "Het nieuwe aantal verbindingen wordt gebruikt zodra de server herstart is; er is nu niets herstart. {$beyond}", "scope": "database_engine"},
+  "database_connections_short_subject": {"text": "Databaseserver {$name} heeft bijna geen vrije verbindingen meer", "scope": "alert"},
+  "database_connections_short_body": {"text": "{$used :integer} van de {$ordinary :integer} verbindingen die apps mogen gebruiken zijn al minutenlang in gebruik. Zonder vrije verbinding werken apps niet meer en mislukken deploys. De meeste zijn van {$holders}. Wat helpt: stel op de pagina van de server meer verbindingen in, met meer geheugen waar die dat zegt, en herstart de server; of geef de app met de meeste verbindingen een eigen databaseserver.", "scope": "alert"},
+  "database_connections_full_body": {"text": "Databaseserver {$name} heeft al minutenlang bijna geen vrije verbinding; van wie ze zijn is nu niet bekend. Zonder vrije verbinding werken apps niet meer en mislukken deploys. Wat helpt: stel op de pagina van de server meer verbindingen in, met meer geheugen waar die dat zegt, en herstart de server.", "scope": "alert"},
+  "database_connections_short": {"text": "Een databaseserver heeft bijna geen vrije verbindingen meer", "scope": "notification_event"},
+  "database_connections_refused": {"text": "De databaseserver van {$databases} had geen vrije verbinding voor de app. Probeer het over enkele minuten opnieuw; blijft het gebeuren, dan kan een beheerder op de pagina van de databaseserver meer verbindingen instellen en hem herstarten", "scope": "violations"}
 }

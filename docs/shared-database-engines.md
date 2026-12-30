@@ -207,3 +207,20 @@ Deliberately NOT built: deriving the engine ceiling from the records it absorbs
 (the engine's memory is an operator decision the resize action already owns), and
 a "move everything" host action (six confirmations with a site check between
 them is the right shape for something that stops and redeploys every workload).
+
+## Connections
+
+A server refuses an app a connection when none is free, so the number it takes is a setting of the server
+(`connection_limit` on its `database_container` instance, PostgreSQL, MySQL and MariaDB only). It is given on the
+container's start command and used from the next start a person or a deploy makes; saving it touches nothing that
+runs. A container that comes back by itself after a reboot is the one it was, with the number it was made with.
+
+Left blank it is worked out (`ManagedDatabase.ConnectionRules`): the engine's own number (100, or 151 for MySQL and
+MariaDB) up to 1 GiB of memory, then one more per 6 MB (PostgreSQL), 5 MB (MySQL) or 14 MB (MariaDB) above it, what a
+working connection was measured to take. A person may set any number the engine starts with, and is told when it is
+more than that.
+
+`EngineConnections` asks each running server every minute what it takes and who holds it. An alert goes out once when
+fewer connections are free than one busy app opens (24, or a quarter of a small server's) for five minutes in a row:
+a deploy runs its app twice for less than that. An app whose last lines say it was refused one is failed in words
+naming its database; who holds the connections is said to administrators alone.

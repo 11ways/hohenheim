@@ -113,6 +113,16 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
 
     public static final DoubleField CPU_LIMIT = SETTINGS_SCHEMA.addField(InstanceKindFields.cpuLimit());
 
+    /**
+     * How many connections a SHARED server takes at once; null is worked out from its memory
+     * ({@link ManagedDatabase.ConnectionRules#workedOut}). Given on the container's start command, so a changed one is
+     * used from the server's next restart.
+     */
+    public static final IntegerField CONNECTION_LIMIT = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("connection_limit")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("connection_limit"))
+            .help(HohenheimMicrocopy.HELP.of("connection_limit")).build());
+
     /** Size cap for an ephemeral (tmpfs) data mount: 1 GiB -- generous for tests and small
      *  preview databases, while bounding RAM use (tmpfs only consumes RAM for live data). */
     public static final long EPHEMERAL_DATA_SIZE_BYTES = ByteUnit.GIGABYTE.factor();
@@ -122,7 +132,7 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME,
             HohenheimFormSections.limitsNote(),
-            List.of(SHARED.getName(), COMMAND.getName(),
+            List.of(SHARED.getName(), COMMAND.getName(), CONNECTION_LIMIT.getName(),
                 ENVIRONMENT_VARIABLES.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
     }
 
@@ -194,10 +204,44 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         // The engine's own command wins over a "command" an older controller stored in the settings (redis's used to
         // spell its password into the container's Cmd), so a restart of such an instance already runs without it.
         List<String> command = engine.containerCommand();
+        if (command == null) {
+            command = connectionLimitCommand(settings);
+        }
         if (command != null) {
             spec.command(command);
         }
         return spec.build();
+    }
+
+    /** @return the start command giving a server its number; null where the engine keeps its own by itself */
+    private static @Nullable List<String> connectionLimitCommand(@NonNull Map<String, Object> settings) {
+        Integer declared = connections(settings);
+        ManagedDatabase.ConnectionRules rules = connectionRules(settings);
+        if (declared == null || rules == null
+                || declared == rules.own() && settings.get(CONNECTION_LIMIT.getName()) == null) {
+            return null;
+        }
+        return engineOf(settings).connectionLimitCommand(declared);
+    }
+
+    /** @return what a shared server of these settings takes as its number, null where Hohenheim sets none */
+    static ManagedDatabase.@Nullable ConnectionRules connectionRules(@NonNull Map<String, Object> settings) {
+        ManagedDatabase.Engine engine = engineOf(settings);
+        return RawValues.isOn(settings, SHARED)
+            ? engine.connectionRules(engine.imageOf(settings.get(IMAGE.getName()))) : null;
+    }
+
+    /** @return how many connections a server of these settings starts with; null where Hohenheim sets none */
+    static @Nullable Integer connections(@NonNull Map<String, Object> settings) {
+        Integer set = RawValues.parsedInt(settings.get(CONNECTION_LIMIT.getName()));
+        ManagedDatabase.ConnectionRules rules = connectionRules(settings);
+        return rules == null ? null : set != null ? set : Integer.valueOf(rules.workedOut(memoryMb(settings)));
+    }
+
+    /** @return the memory (MB) a server of these settings may use */
+    static int memoryMb(@NonNull Map<String, Object> settings) {
+        Integer limit = RawValues.parsedInt(settings.get(MEMORY_LIMIT_MB.getName()));
+        return limit != null ? limit : new DatabaseContainerKind().defaultFootprintMb(settings);
     }
 
     /** A persistent engine's data directory is a declared folder. */

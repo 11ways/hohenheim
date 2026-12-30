@@ -14,6 +14,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import java.time.Duration;
 import be.elevenways.protoblast.common.util.BlastCollection;
+import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.common.validation.Violations;
@@ -97,6 +98,26 @@ public class ManagedDatabase {
      * @param trusted whether a database's own user, no superuser, may create it (its control file's trusted)
      */
     public record ProvidedExtension(@NonNull String name, boolean trusted) {
+    }
+
+    /**
+     * What an engine takes as its number of connections, and what its memory carries of them.
+     *
+     * @param own    the number the engine takes by itself, told nothing
+     * @param costMb the memory (MB) one connection that works was measured to take
+     * @param least  the smallest number the engine starts with
+     * @param most   the largest number the engine takes
+     */
+    public record ConnectionRules(int own, int costMb, int least, int most) {
+
+        /** The memory (MB) up to which an engine keeps its own number. */
+        static final int CARRIED_BY_MB = 1024;
+
+        /** @return the number a server of this memory gets when nobody sets one: never below the engine's own */
+        public int workedOut(long memoryMb) {
+            long above = Math.max(0, memoryMb - CARRIED_BY_MB) / this.costMb;
+            return (int) Math.min(this.most, this.own + above);
+        }
     }
 
     /**
@@ -722,6 +743,42 @@ public class ManagedDatabase {
          */
         public @Nullable List<String> containerCommand() {
             return this == REDIS ? List.of("sh", "-c", REDIS_START_SCRIPT, "hohenheim-redis") : null;
+        }
+
+        /**
+         * What a shared server of this engine takes as its number of connections.
+         *
+         * AIDEV-NOTE: measured 2026-12-30 with every connection running a heavy query at once in a 1 GiB container:
+         * postgres:17-alpine held 150 at 2.5 MB each (peak 2.9), pgvector pg19 100 at 5.6 MB, mysql:8.0 150 at 4.2 MB
+         * over a base of 355 MB, mariadb:11 50 at 13.4 MB (out of memory at 100). So none carries more than its own
+         * number in 1 GiB, and MariaDB not even that: its own number stays all the same, as a lower one would refuse
+         * apps that work today. PostgreSQL's cost is the dearer image's, as either may run.
+         *
+         * AIDEV-NOTE: PostgreSQL refuses to start unless the number is above the 3 it keeps for administrators, and
+         * before 12 also above max_wal_senders (10).
+         *
+         * @param image the image the server runs, which tells a MariaDB from a MySQL
+         * @return null for an engine whose number Hohenheim does not set
+         */
+        public @Nullable ConnectionRules connectionRules(@NonNull String image) {
+            return switch (this) {
+                case POSTGRES -> {
+                    Integer major = postgresMajor(image);
+                    yield new ConnectionRules(100, 6, major != null && major >= 12 ? 4 : 14, 262_143);
+                }
+                case MYSQL -> repositoryOf(image).contains("mariadb") ? new ConnectionRules(151, 14, 10, 100_000)
+                    : new ConnectionRules(151, 5, 1, 100_000);
+                case MONGO, REDIS -> null;
+            };
+        }
+
+        /** The arguments the image's entrypoint hands its server, so it takes this many connections. */
+        @NonNull List<String> connectionLimitCommand(int connections) {
+            return switch (this) {
+                case POSTGRES -> List.of("-c", "max_connections=" + connections);
+                case MYSQL -> List.of("--max-connections=" + connections);
+                case MONGO, REDIS -> throw new UnsupportedOperationException(this + " takes no number of connections");
+            };
         }
 
         /**
@@ -1454,6 +1511,36 @@ public class ManagedDatabase {
         }
 
         /**
+         * The command printing how many connections the RUNNING server takes and how many of them it keeps for
+         * administrators ({@code 100 3}), then per user the connections it holds now ({@code shop 12}), its own left
+         * out. Runs with {@link #fingerprintEnv}, as root: an administrator still gets in when the apps hold the rest.
+         */
+        public @NonNull List<String> connectionsCommand(@NonNull String rootUser) {
+            return switch (this) {
+                case POSTGRES -> List.of("sh", "-c", POSTGRES_CONNECTIONS_SCRIPT, "hohenheim-connections", rootUser);
+                case MYSQL -> List.of("sh", "-c", MYSQL_CONNECTIONS_SCRIPT, "hohenheim-connections", rootUser);
+                case MONGO, REDIS -> throw new UnsupportedOperationException(this + " is not asked its connections");
+            };
+        }
+
+        /**
+         * Whether a program's own words say this engine refused it a connection because none was free.
+         *
+         * AIDEV-NOTE: the servers' own words, measured 2026-12-30: PostgreSQL's SQLSTATE 53300 also stands for a
+         * limit of one role or database ("too many connections for role"), which more connections would not help, so
+         * the code alone is no sign.
+         */
+        boolean saysNoneFree(@NonNull String printed) {
+            String said = BlastString.lower(printed);
+            return switch (this) {
+                case POSTGRES -> said.contains("sorry, too many clients already")
+                    || said.contains("remaining connection slots are reserved");
+                case MYSQL -> MYSQL_NONE_FREE.matcher(said).find();
+                case MONGO, REDIS -> false;
+            };
+        }
+
+        /**
          * The command printing how many objects of its own one logical database holds, or {@code absent} when it does
          * not exist: relations, routines, types, schemas, large objects, extensions, event triggers, foreign servers
          * and publications (Postgres, never what an extension Hohenheim provides holds: {@link #POSTGRES_OWN_OBJECT}),
@@ -2077,6 +2164,27 @@ public class ManagedDatabase {
         /** sh -c body; $1 root user, $2 database. Prints the database's size in bytes. */
         static final String POSTGRES_SIZE_SCRIPT = "exec psql -v ON_ERROR_STOP=1 -U \"$1\" -d postgres -tAc"
             + " \"SELECT pg_database_size('$2')\"";
+
+        /** Lower case; "too many connections" that is not PostgreSQL's "for role" or "for database". */
+        private static final Pattern MYSQL_NONE_FREE = Pattern.compile("too many connections(?! for (role|database))");
+
+        /** sh -c body; $1 root user. The limit and what is kept for administrators, then each user's connections. */
+        static final String POSTGRES_CONNECTIONS_SCRIPT = "exec psql -v ON_ERROR_STOP=1 -U \"$1\" -d postgres -tA"
+            + " -F ' ' -c \"SELECT current_setting('max_connections')::int,"
+            + " current_setting('superuser_reserved_connections')::int"
+            + " + COALESCE(current_setting('reserved_connections', true), '0')::int\""
+            + " -c \"SELECT usename, COUNT(*) FROM pg_stat_activity WHERE backend_type = 'client backend'"
+            + " AND pid <> pg_backend_pid() GROUP BY usename ORDER BY 2 DESC, 1\"";
+
+        /**
+         * sh -c body; $1 root user, MYSQL_PWD via env. As {@link #POSTGRES_CONNECTIONS_SCRIPT}: the one connection
+         * kept for an administrator comes on top of the limit, so none is taken from it.
+         */
+        static final String MYSQL_CONNECTIONS_SCRIPT = "cli=$(command -v mysql || command -v mariadb) || exit 127;"
+            + " exec \"$cli\" -u \"$1\" -N -B -e \"SELECT CONCAT(@@global.max_connections, ' 0');"
+            + " SELECT CONCAT(USER, ' ', COUNT(*)) FROM information_schema.PROCESSLIST"
+            + " WHERE ID <> CONNECTION_ID() AND COMMAND <> 'Daemon' AND USER NOT IN ('event_scheduler', 'system user')"
+            + " GROUP BY USER ORDER BY COUNT(*) DESC, USER\"";
 
         /** sh -c body; $1 port; REDISCLI_AUTH via env. Prints the server's used memory in bytes. */
         static final String REDIS_SIZE_SCRIPT = "out=$(redis-cli -p \"$1\" --no-auth-warning INFO memory 2>&1)"

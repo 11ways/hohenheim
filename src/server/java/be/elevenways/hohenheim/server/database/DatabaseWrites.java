@@ -303,6 +303,8 @@ public final class DatabaseWrites {
         }
         String image = trimmed(values.get(DatabaseEngineModel.IMAGE.getName()));
         engine.requireDataPathKnown(engine.createdImage(image));
+        Integer connections = connectionLimitAmong(values);
+        EngineConnections.requireTaken(engine, engine.createdImage(image), connections);
         // A new server stores its engine's created memory limit when none is given (Engine#createdLimits).
         ResourceLimits limits = engine.createdLimits(ResourceLimits.of(
             values.get(DatabaseEngineModel.MEMORY_LIMIT_MB.getName()) instanceof Integer mb ? mb : null,
@@ -329,6 +331,9 @@ public final class DatabaseWrites {
         // Books the engine against the host budget through the instance write hook, and refuses here (never on a pool
         // thread minutes later) when it does not fit.
         DatabaseEngines.reserveRow(row, limits);
+        if (connections != null) {
+            DatabaseInstances.storeConnectionLimit(EngineHost.ofEngine(row), connections);
+        }
 
         Integer engineId = row.get(DatabaseEngineModel.ID);
         if (engineId != null) {
@@ -338,15 +343,39 @@ public final class DatabaseWrites {
     }
 
     /**
-     * An engine's resize: the two ceilings, off the merged record, through the lane shared with the databases; refused
-     * in words, naming the move, before anything is written while its engine keeps its data on a named volume.
+     * An engine's change: the two ceilings, off the merged record, through the lane shared with the databases (refused
+     * in words, naming the move, before anything is written while its engine keeps its data on a named volume), and
+     * its number of connections where the write names one.
+     *
+     * AIDEV-NOTE: a new ceiling makes the container anew, a new number of connections alone touches nothing that runs
+     * (ProvisionedRecords.resize returns early on unchanged ceilings). Sent together, the number is stored between the
+     * reservation and that recreate, so the recreate starts with it.
+     *
+     * @param values the entries this write carries
+     * @param merged the stored record's values with the submission over them
      */
-    public static void resizeEngine(@NonNull Row existing, OperationInput.@NonNull Values merged) {
+    public static void changeEngine(@NonNull Row existing, @NonNull Map<String, Object> values,
+                                    OperationInput.@NonNull Values merged) {
+        EngineHost host = EngineHost.ofEngine(existing);
+        Integer asked = connectionLimitAmong(values);
+        EngineConnections.requireTaken(host.engine(), host.resolvedImage(), asked);
+        // A form sends the entry empty for an engine that takes none: nothing to store there.
+        Runnable connections = values.containsKey(DatabaseContainerKind.CONNECTION_LIMIT.getName())
+                && host.engine().connectionRules(host.resolvedImage()) != null
+                && !Objects.equals(asked, EngineConnections.setOn(host))
+            ? () -> DatabaseInstances.storeConnectionLimit(host, asked) : () -> { };
         ProvisionedRecords.resize(Models.get(DatabaseEngineModel.class), existing, merged, ENGINE_CEILINGS,
             (row, limits) -> {
                 ContainerVolumeMoves.requireOwnedMoved(DatabaseEngineModel.MODEL_ID, row.get(DatabaseEngineModel.ID));
                 DatabaseEngines.reserveRow(row, limits);
+                connections.run();
             }, DatabaseEngines::redeployInBackground);
+        connections.run();
+    }
+
+    /** @return the number of connections these values name, null for none */
+    private static @Nullable Integer connectionLimitAmong(@NonNull Map<String, Object> values) {
+        return RawValues.parsedInt(values.get(DatabaseContainerKind.CONNECTION_LIMIT.getName()));
     }
 
     /**

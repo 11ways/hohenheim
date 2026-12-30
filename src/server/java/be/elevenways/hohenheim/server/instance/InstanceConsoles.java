@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.database.EngineConnections;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -674,13 +675,17 @@ public final class InstanceConsoles {
      * {@link #withLastLines(Microcopy, int)} over what was read of its output already.
      *
      * AIDEV-NOTE: redacted here, where the lines enter the words: a refusal is told to its caller before any store that
-     * redacts it.
+     * redacts it. A workload whose lines say its database server had no free connection is failed with that first.
      */
     public static @NonNull Microcopy withLastLines(@NonNull Microcopy failure, int workloadId,
                                                    @NonNull String printed) {
         String lines = lastLines(workloadId, printed);
-        return lines == null ? failure : HohenheimMicrocopy.VIOLATIONS.of("failed_with_last_lines")
-            .withArg("failure", failure).withArg("lines", lines);
+        if (lines == null) {
+            return failure;
+        }
+        Microcopy refused = EngineConnections.refusedWords(workloadId, printed);
+        return HohenheimMicrocopy.VIOLATIONS.of("failed_with_last_lines")
+            .withArg("failure", refused != null ? refused : failure).withArg("lines", lines);
     }
 
     /**

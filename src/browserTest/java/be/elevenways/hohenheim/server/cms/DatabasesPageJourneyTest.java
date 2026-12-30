@@ -18,8 +18,11 @@ import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
+import be.elevenways.hohenheim.server.instance.InstanceConsoles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -57,17 +60,20 @@ import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.test.support.EndpointConduit;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
+import be.elevenways.hohenheim.server.database.EngineConnections;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.DockerReconciler;
 import be.elevenways.hohenheim.server.docker.OrphanActions;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.stack.StackInstances;
@@ -85,6 +91,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1276,6 +1283,183 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
         }
     }
 
+    /**
+     * A shared server's connections: the number it starts with, what its page and read say of the running one, a
+     * changed number that restarts nothing, the one alert before none is free, and an app that was refused one.
+     */
+    @Test
+    void aDatabaseServerSaysAndTellsHowManyConnectionsAreHeld() throws Exception {
+        List<Runnable> cleanup = new ArrayList<>();
+        HostFixtures.LocalHostState localBefore = HostFixtures.captureLocal();
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        try {
+            daemon.install();
+            daemon.installContainerKind();
+            daemon.installDatabaseKind();
+            FakeHostVolumes.install();
+            HostFixtures.makeLocalPlaceable(16L * 1024);
+            HostFixtures.giveLocalVolumeQuota();
+            McpHttpSession admin = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
+                HohenheimMcpModule.SERVER_NAME)), URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+
+            // 1. The number worked out: the engine's own up to 1 GiB, then rising by what a connection costs.
+            ManagedDatabase.ConnectionRules postgres = ManagedDatabase.Engine.POSTGRES.connectionRules("postgres:17");
+            ManagedDatabase.ConnectionRules mysql = ManagedDatabase.Engine.MYSQL.connectionRules("mysql:8.0");
+            ManagedDatabase.ConnectionRules maria = ManagedDatabase.Engine.MYSQL.connectionRules("mariadb:10.11");
+            assertThat(List.of(postgres.workedOut(256), postgres.workedOut(1024), postgres.workedOut(2048),
+                    mysql.workedOut(1024), mysql.workedOut(2048), maria.workedOut(1024), maria.workedOut(2048)))
+                .as("step 1: THE ASSERTION, never below the engine's own").containsExactly(100, 100, 270, 151, 355, 151,
+                    224);
+            assertThat(ManagedDatabase.Engine.MONGO.connectionRules("mongo:8.0")).as("step 1: MongoDB takes none")
+                .isNull();
+
+            // 2. A running server of 1 GiB starts with no number of its own; not asked yet, all of it is unknown.
+            Row server = row(cleanup, Models.get(DatabaseEngineModel.class), Map.of(
+                DatabaseEngineModel.NAME.getName(), PREFIX + "conn-server", DatabaseEngineModel.ENGINE.getName(),
+                DatabaseModel.ENGINE_POSTGRES, DatabaseEngineModel.ROOT_USER.getName(), "postgres",
+                DatabaseEngineModel.ROOT_PASSWORD.getName(), "rootpw", DatabaseEngineModel.HOST_ID.getName(),
+                HostModel.localHostId(), DatabaseEngineModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE));
+            int serverId = server.get(DatabaseEngineModel.ID);
+            cleanup.add(() -> Models.get(HostAlertLatchModel.class).find()
+                .where(HostAlertLatchModel.SUBJECT.eq("database_connections:" + serverId)).delete());
+            String handle = EngineHandles.plantEngine(serverId, PREFIX + "conn-server", DatabaseModel.ENGINE_POSTGRES,
+                InstanceModel.STATUS_STOPPED);
+            Row engine = DatabaseInstances.ownedBy(EngineHost.ofEngine(server));
+            int engineInstance = engine.get(InstanceModel.ID);
+            cleanup.add(() -> EngineHandles.unplantEngine(serverId, engine));
+            new InstanceService().deploy(engineInstance);
+            Row shop = row(cleanup, Models.get(DatabaseModel.class), Map.of(DatabaseModel.NAME.getName(),
+                PREFIX + "conn-shop", DatabaseModel.ENGINE.getName(), DatabaseModel.ENGINE_POSTGRES,
+                DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_SHARED,
+                DatabaseModel.ENGINE_ID.getName(), serverId, DatabaseModel.DB_NAME.getName(), "connshop",
+                DatabaseModel.DB_USER.getName(), "connshop", DatabaseModel.DB_PASSWORD.getName(), "shop-password-1",
+                DatabaseModel.HOST_ID.getName(), HostModel.localHostId(),
+                DatabaseModel.STATUS.getName(), DatabaseModel.STATUS_ACTIVE));
+            Row shopApp = app(cleanup, PREFIX + "conn-shop-app", shop);
+            String serverCode = McpCalls.code(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator());
+            String page = "/admin/" + HohenheimSlugs.DATABASE_ENGINES + "/" + serverId + "/page/overview";
+            assertThat(startCommand(engineInstance)).as("step 2: the engine keeps its own number").isNull();
+            assertThat(admin.call("read", Map.of("codes", List.of(serverCode))).text())
+                .as("step 2: unknown is said to be unknown").contains("unknown how many are in use");
+            assertThat(adminGet(page).body()).as("step 2: on its page too").contains("Unknown: the server has not");
+
+            // 3. The minute's look: the running server's own answer, and the app that holds them by its name.
+            List<String> asked = ManagedDatabase.Engine.POSTGRES.connectionsCommand("postgres");
+            daemon.answerCommand(handle, asked, 0, "100 3\nconnshop 10\npostgres 1\n", "");
+            EngineConnections.sweep();
+            assertThat(admin.call("read", Map.of("codes", List.of(serverCode))).text()).as("step 3: THE ASSERTION")
+                .contains("in use: 11 of the 97 apps may hold; the running server takes 100, of which 3 are kept for"
+                    + " administrators").contains(PREFIX + "conn-shop-app (10)").doesNotContain("used once the server");
+            assertThat(adminGet(page).body()).as("step 3: its page").contains("11 of the 97 apps may hold")
+                .contains(PREFIX + "conn-shop-app").contains("10 in use");
+
+            // 4. A person sets 200: stored, told to wait and to be more than its memory carries; nothing is started,
+            //    stopped or made anew (no operation claimed the server). A number it cannot start with is refused.
+            Object fence = Models.get(InstanceModel.class).findById(engineInstance).get(InstanceModel.CLAIM_FENCE);
+            McpHttpSession.Answer set = admin.call("database_server_set", Map.of("code", serverCode,
+                "connection_limit", 200));
+            assertThat(set.error()).as("step 4: " + set.text()).isFalse();
+            assertThat(set.text()).as("step 4: what it says").contains("used once the server is restarted")
+                .contains("at most 100 is advised");
+            Row after = Models.get(InstanceModel.class).findById(engineInstance);
+            assertThat(Arrays.<Object>asList(after.get(InstanceModel.CLAIM_FENCE), after.get(InstanceModel.STATUS),
+                    Models.get(DatabaseEngineModel.class).findById(serverId).get(DatabaseEngineModel.STATUS)))
+                .as("step 4: THE ASSERTION, nothing that runs was touched")
+                .containsExactly(fence, InstanceModel.STATUS_RUNNING, DatabaseModel.STATUS_ACTIVE);
+            assertThat(startCommand(engineInstance)).as("step 4: its next start").containsExactly("-c",
+                "max_connections=200");
+            assertThat(adminGet(page).body()).as("step 4: its page says it waits")
+                .contains("It is set to 200, used once the server is restarted").contains("Waits for a restart");
+            McpHttpSession.Answer low = admin.call("database_server_set", Map.of("code", serverCode,
+                "connection_limit", 3));
+            assertThat(low.error()).as("step 4: " + low.text()).isTrue();
+            assertThat(low.text()).as("step 4: refused in words").contains("takes 4 to 262");
+
+            // 5. Restarted: what it answered before says nothing now; its new answer is the number set.
+            assertThat(admin.call("power", Map.of("code", serverCode, "action", "restart")).error()).isFalse();
+            assertThat(admin.call("read", Map.of("codes", List.of(serverCode))).text()).as("step 5: unknown again")
+                .contains("unknown how many are in use");
+            daemon.answerCommand(handle, asked, 0, "200 3\nconnshop 10\n", "");
+            EngineConnections.sweep();
+            assertThat(admin.call("read", Map.of("codes", List.of(serverCode))).text()).as("step 5: it waits no more")
+                .contains("the running server takes 200").doesNotContain("used once the server is restarted");
+
+            // 6. A new memory limit keeps the number a person set; taken off, it is worked out from that memory.
+            DatabaseEngines.reserveRow(server, ResourceLimits.of(2048, null));
+            assertThat(startCommand(engineInstance)).as("step 6: kept").containsExactly("-c", "max_connections=200");
+            Map<String, Object> off = new LinkedHashMap<>(Map.of("code", serverCode));
+            off.put("connection_limit", null);
+            McpHttpSession.Answer cleared = admin.call("database_server_set", off);
+            assertThat(cleared.error()).as("step 6: " + cleared.text()).isFalse();
+            assertThat(startCommand(engineInstance)).as("step 6: worked out").containsExactly("-c",
+                "max_connections=270");
+
+            // 7. Short for four looks and roomy again, as in a deploy: nothing is told. Short for five, the last one
+            //    a server that refuses even its administrator: told once, and on the dashboard until it has room.
+            String title = "Database server " + PREFIX + "conn-server is running out of connections";
+            long inbox = Models.get(NotificationInboxModel.class).find().count();
+            looks(daemon, handle, asked, "200 3\nconnshop 180\n", 4);
+            looks(daemon, handle, asked, "200 3\nconnshop 40\n", 1);
+            looks(daemon, handle, asked, "200 3\nconnshop 180\n", 4);
+            assertThat(Models.get(NotificationInboxModel.class).find().count()).as("step 7: a peak is not told")
+                .isEqualTo(inbox);
+            daemon.answerCommand(handle, asked, 2, "", "FATAL:  sorry, too many clients already");
+            EngineConnections.sweep();
+            long told = Models.get(NotificationInboxModel.class).find().count();
+            assertThat(told).as("step 7: THE ASSERTION, five minutes are told").isGreaterThan(inbox);
+            looks(daemon, handle, asked, "200 3\nconnshop 180\n", 6);
+            assertThat(Models.get(NotificationInboxModel.class).find().count()).as("step 7: once").isEqualTo(told);
+            assertThat(AttentionCollector.databases()).as("step 7: on the dashboard, with who holds most")
+                .anySatisfy(item -> assertThat(List.of(say(item.title()), say(item.detail())))
+                    .satisfies(words -> assertThat(words.get(0)).isEqualTo(title),
+                        words -> assertThat(words.get(1)).contains("180 of the 197 connections")
+                            .contains(PREFIX + "conn-shop-app (180)")));
+            looks(daemon, handle, asked, "200 3\nconnshop 40\n", 5);
+            assertThat(AttentionCollector.databases()).as("step 7: gone once it has room")
+                .noneSatisfy(item -> assertThat(say(item.title())).isEqualTo(title));
+
+            // 8. An app whose last lines say no connection was free is failed in those words, naming its database and
+            //    what helps, never the server; a limit of one role is another matter, as are MySQL's words here.
+            int appId = shopApp.get(InstanceModel.ID);
+            String exited = say(DeployFailure.refusal(shopApp, new DeployFailure.Named(DeployFailure.EXITED,
+                "ended", Map.of("exit", 1, "lines", "FATAL: sorry, too many clients already"))).all().getFirst()
+                .message());
+            assertThat(exited).as("step 8: THE ASSERTION, a start that was refused")
+                .contains("The database server of " + PREFIX + "conn-shop had no free connection for the app")
+                .contains("set more connections").contains("sorry, too many clients already")
+                .doesNotContain(PREFIX + "conn-server");
+            assertThat(say(InstanceConsoles.withLastLines(HohenheimMicrocopy.VIOLATIONS
+                    .of("release_pre_deploy_failed").withArg("exit", 1), appId,
+                    "FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute")))
+                .as("step 8: a command before a deploy").contains("had no free connection for the app");
+            assertThat(Arrays.asList(EngineConnections.refusedWords(appId, "too many connections for role \"x\""),
+                EngineConnections.refusedWords(appId, "Too many connections"))).as("step 8: another matter")
+                .containsOnlyNulls();
+        } finally {
+            for (int i = cleanup.size() - 1; i >= 0; i--) {
+                cleanup.get(i).run();
+            }
+            localBefore.restore();
+            FakeHostVolumes.uninstall();
+            FakeDockerDaemon.restore();
+            daemon.close();
+        }
+    }
+
+    /** What the stored settings of a database server start its container with, null for its image's own command. */
+    private static List<String> startCommand(int instanceId) {
+        return new DatabaseContainerKind().specFor(instanceId, InstanceModel.settingsOf(
+            Models.get(InstanceModel.class).findById(instanceId))).command();
+    }
+
+    /** So many looks in a row at a server that answers so. */
+    private static void looks(FakeDockerDaemon daemon, String handle, List<String> asked, String answer, int times) {
+        daemon.answerCommand(handle, asked, 0, answer, "");
+        for (int look = 0; look < times; look++) {
+            EngineConnections.sweep();
+        }
+    }
 
     /** Removes an instance row its owner's tier made, trashed included, with its folder and variable rows. */
     private static void dropInstance(String source, Identifier ownerModel, int ownerId, int instanceId) {

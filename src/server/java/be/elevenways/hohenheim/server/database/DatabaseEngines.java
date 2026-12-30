@@ -310,6 +310,7 @@ public final class DatabaseEngines {
             Row row = require(engineId);
             try {
                 DatabaseInstances.deploy(EngineHost.ofEngine(row));
+                EngineConnections.forget(engineId);
                 setStatus(engineId, DatabaseModel.STATUS_ACTIVE, null);
             } catch (IOException | RuntimeException e) {
                 // Whatever ended it, the failed status says why: a refusal in its own words, read on the server's page.

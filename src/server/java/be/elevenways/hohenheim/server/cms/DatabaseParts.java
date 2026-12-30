@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.HohenheimCounts;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
@@ -43,6 +44,7 @@ import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
+import be.elevenways.hohenheim.server.database.EngineConnections;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
@@ -297,6 +299,10 @@ public final class DatabaseParts {
         .add(DatabaseEngineModel.IMAGE)
         .add(DatabaseEngineModel.MEMORY_LIMIT_MB)
         .add(DatabaseEngineModel.CPU_LIMIT)
+        // Not a column: the server's own setting, used from its next restart (EngineConnections).
+        .add(DatabaseContainerKind.CONNECTION_LIMIT)
+        .showWhen(DatabaseContainerKind.CONNECTION_LIMIT.getName(), DatabaseEngineModel.ENGINE.getName(),
+            DatabaseModel.ENGINE_POSTGRES, DatabaseModel.ENGINE_MYSQL)
         // See InstanceParts: a host is enrolled deliberately, never inline.
         .add(RelationPick.of(DatabaseEngineModel.HOST_ID, HostModel.MODEL_ID).creatable(false).build())
         .add(DatabaseEngineModel.STATUS)
@@ -305,7 +311,8 @@ public final class DatabaseParts {
         .section(FormSection.advanced(
             DatabaseEngineModel.IMAGE.getName(),
             DatabaseEngineModel.MEMORY_LIMIT_MB.getName(),
-            DatabaseEngineModel.CPU_LIMIT.getName()))
+            DatabaseEngineModel.CPU_LIMIT.getName(),
+            DatabaseContainerKind.CONNECTION_LIMIT.getName()))
         .build();
 
     /**
@@ -603,6 +610,7 @@ public final class DatabaseParts {
             if (move != null) said.add(new RecordReadLines.Line(InstanceOperationHandlers.MUST_MOVE,
                 access.text(move)));
             said.addAll(engineLines(engine, access));
+            said.addAll(DatabaseServerConnections.lines(server, access));
             // Whether the dumps of each of its databases share drives with its data, to an operator: the storage on
             // this machine is theirs (AreaStorages, the derivation an app's read says).
             if (HohenheimAccess.isAdmin(access)) {
@@ -1794,10 +1802,12 @@ public final class DatabaseParts {
             .reads(ResourceReads.rows().pageBatch((engines, access) -> {
                 Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofEngines(engines);
                 return (engine, column) -> STATE_COLUMN.equals(column.name()) ? verdicts.apply(engine).cell() : null;
-            }).mapValues(Set.of(DatabaseRecordWrites.ONLY_FOR.getName()), (engine, values) -> {
+            }).mapValues(Set.of(DatabaseRecordWrites.ONLY_FOR.getName(),
+                    DatabaseContainerKind.CONNECTION_LIMIT.getName()), (engine, values) -> {
                 Map<String, Object> mapped = new LinkedHashMap<>(values);
                 Row owner = ProjectAllowances.ownersOf(List.of(engine)).get(engine.get(DatabaseEngineModel.ID));
                 mapped.put(DatabaseRecordWrites.ONLY_FOR.getName(), owner == null ? null : owner.get(ProjectModel.ID));
+                mapped.put(DatabaseContainerKind.CONNECTION_LIMIT.getName(), EngineConnections.setOn(engine));
                 worded(mapped, DatabaseEngineModel.FAILURE_REASON);
                 if (mapped.containsKey(DatabaseEngineModel.IMAGE.getName())) {
                     // The image it runs, also where its row names none (Engine#imageOf).
@@ -1841,7 +1851,7 @@ public final class DatabaseParts {
                 })
                 .update(call -> {
                     Row engine = Objects.requireNonNull(call.record());
-                    DatabaseWrites.resizeEngine(engine, call.merged());
+                    DatabaseWrites.changeEngine(engine, call.values(), call.merged());
                     Boolean forEveryone = (Boolean) call.merged().get(DatabaseEngineModel.FOR_EVERYONE);
                     if (forEveryone != null && !forEveryone.equals(engine.get(DatabaseEngineModel.FOR_EVERYONE))) {
                         Row stored = Objects.requireNonNull(Models.get(DatabaseEngineModel.class)
@@ -1874,7 +1884,7 @@ public final class DatabaseParts {
                     .withArg("name", String.valueOf((Object) engine.get(DatabaseEngineModel.NAME))))))
             .actions(Stream.concat(DatabasePower.serverActions().stream(), Stream.of(forceDelete(FORCE_DELETE_ENGINE,
                 HohenheimMicrocopy.DATABASE_ENGINE, engine -> engine.get(DatabaseEngineModel.NAME)))).toList())
-            .tabs(ResourceTabs.<Row>none().withHistory().withContributions())
+            .tabs(ResourceTabs.<Row>of(List.of(DatabaseServerConnections.tab())).withHistory().withContributions())
             .build();
     }
 

@@ -117,7 +117,7 @@ final class DatabaseOverview {
         String runsOn = runsOn(database).resolve(locales, resolver);
         facts.add(DatabaseModel.isShared(database) && engineId != null
             ? WidgetFact.link(text("runs_on", locales, resolver), runsOn,
-                CmsRoutes.detail(panelSlug, HohenheimSlugs.DATABASE_ENGINES, engineId).toUrl())
+                CmsRoutes.open(panelSlug, HohenheimSlugs.DATABASE_ENGINES, engineId).toUrl())
             : WidgetFact.of(text("runs_on", locales, resolver), runsOn));
         // The name an attached app dials over its link network, at the engine's own port; nothing while none serves.
         Integer id = database.get(DatabaseModel.ID);

@@ -161,7 +161,9 @@ public final class DatabaseRecordWrites {
         .createOnly(List.of(DatabaseEngineModel.NAME, DatabaseEngineModel.ENGINE, DatabaseEngineModel.ROOT_USER,
             DatabaseEngineModel.ROOT_PASSWORD, DatabaseEngineModel.IMAGE))
         .settings(List.of(DatabaseEngineModel.MEMORY_LIMIT_MB, DatabaseEngineModel.CPU_LIMIT,
-            DatabaseEngineModel.FOR_EVERYONE))
+            DatabaseContainerKind.CONNECTION_LIMIT, DatabaseEngineModel.FOR_EVERYONE))
+        .sayingOnCreate(DatabaseServerConnections::saidOnCreate)
+        .sayingOnChange(DatabaseServerConnections::saidOnChange)
         .link(HOST, HohenheimMicrocopy.HELP.of("database_engine_host_code"), DatabaseEngineModel.HOST_ID,
             HostModel.MODEL_ID, true)
         .link(ONLY_FOR.getName(), HohenheimMicrocopy.HELP.of("database_server_only_for_code"), ONLY_FOR,

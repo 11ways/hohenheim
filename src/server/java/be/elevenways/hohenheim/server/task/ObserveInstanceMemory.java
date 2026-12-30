@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.database.EngineConnections;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostReadings.Reading;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -141,6 +142,8 @@ public class ObserveInstanceMemory extends ScheduledTask {
         apps.count(Now.instant());
         AppCounters.retain(running);
         UsageCounting.retain(running, read);
+        // Last: a wedged daemon may hold it, never the readings before it.
+        EngineConnections.sweep();
     }
 
     /** @return the workload's reading now, null when its driver has no stats lane or it would not answer */

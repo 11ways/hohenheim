@@ -63,6 +63,8 @@ public enum NotificationEvents {
      * engine down: that container still runs, holds its port and memory, and keeps a copy.
      */
     DATABASE_MOVE_LEFTOVER("database_move_leftover"),
+    /** EngineConnections raises this ONCE when a shared database server has been short of connections for minutes. */
+    DATABASE_CONNECTIONS_SHORT("database_connections_short"),
     /**
      * A folder move, or the settle of one a restart cut off, could not remove a copy it held of the folder: that copy
      * stays on its storage area and no folder's size counts it.

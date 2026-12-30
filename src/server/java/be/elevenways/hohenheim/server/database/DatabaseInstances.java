@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -694,11 +695,14 @@ public final class DatabaseInstances {
         return OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(), () -> {
             Row instance = ownedOn(host);
             Object kept = null;
+            Object connections = null;
             if (instance == null) {
                 instance = Models.get(InstanceModel.class).createEmptyRow();
                 kept = carriesNamedVolume && !host.ephemeral() ? host.dataVolume() : null;
             } else {
-                kept = InstanceModel.settingsOf(instance).get(DatabaseContainerKind.LEGACY_DATA_VOLUME);
+                Map<String, Object> stored = InstanceModel.settingsOf(instance);
+                kept = stored.get(DatabaseContainerKind.LEGACY_DATA_VOLUME);
+                connections = stored.get(DatabaseContainerKind.CONNECTION_LIMIT.getName());
             }
             instance.set(InstanceModel.NAME, host.instanceName());
             instance.set(InstanceModel.KIND, DatabaseContainerKind.ID.toString());
@@ -711,6 +715,10 @@ public final class DatabaseInstances {
             boolean unmoved = kept instanceof String name && !name.isBlank();
             if (unmoved) {
                 settings.put(DatabaseContainerKind.LEGACY_DATA_VOLUME, kept);
+            }
+            // Set on the server alone (storeConnectionLimit), so no owner's record brings it back.
+            if (connections != null) {
+                settings.put(DatabaseContainerKind.CONNECTION_LIMIT.getName(), connections);
             }
             Integer stored = instance.get(InstanceModel.ID);
             boolean declaresFolder = !host.ephemeral() && !unmoved && (stored == null
@@ -732,6 +740,34 @@ public final class DatabaseInstances {
                     false);
             }
             return instanceId;
+        });
+    }
+
+    /**
+     * Stores how many connections a shared server takes ({@link DatabaseContainerKind#CONNECTION_LIMIT}): used from
+     * its next restart, nothing that runs is touched. Storing what stands already writes nothing.
+     *
+     * @param limit the number, null for the one worked out from its memory
+     * @throws Violations {@code connection_limit_no_server} when the record owns no engine instance to hold it
+     */
+    static void storeConnectionLimit(@NonNull EngineHost host, @Nullable Integer limit) {
+        String name = DatabaseContainerKind.CONNECTION_LIMIT.getName();
+        Row instance = ownedBy(host);
+        if (instance == null) {
+            throw Violations.ofField(name, limit, HohenheimMicrocopy.VIOLATIONS.of("connection_limit_no_server"));
+        }
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(instance));
+        if (Objects.equals(RawValues.parsedInt(settings.get(name)), limit)) {
+            return;
+        }
+        if (limit == null) {
+            settings.remove(name);
+        } else {
+            settings.put(name, limit);
+        }
+        OwnedInstances.inScopeUnchecked(SOURCE, host.ownerModel(), host.ownerId(), () -> {
+            instance.set(InstanceModel.SETTINGS, settings);
+            InstanceModel.saveConfiguration(instance);
         });
     }
 
@@ -970,6 +1006,10 @@ public final class DatabaseInstances {
 
     /** Waits until the engine answers its readiness probe, as a deploy of it does. */
     private static void awaitServing(@NonNull EngineHost host, int instanceId) throws IOException {
+        if (host.shared()) {
+            // What it took and held before this start says nothing of it now.
+            EngineConnections.forget(host.ownerId());
+        }
         ManagedDatabase.awaitReady(new HostService().clientFor(HostModel.nameOf(host.serverId())),
             ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId), host.engine(), host.rootUser(),
             host.rootPassword(), host.initDatabase(), 60_000);

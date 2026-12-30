@@ -14454,7 +14454,7 @@
       "scope": "database"
     },
     {
-      "text": "Only the memory and CPU ceilings can be changed here; every other field describes the container that was provisioned. Saving a new ceiling recreates the database server, so every database on it loses its connections until it is back.",
+      "text": "Saving a new memory or CPU limit recreates the database server, so every database on it loses its connections until it is back. A new number of connections restarts nothing: it is used from the next restart. What describes the container that was made cannot be changed here.",
       "scope": "database_engine"
     }
   ],
@@ -28790,5 +28790,33 @@
   "memory_promised_apps": {"text": "Farthest above what they reserved may grow: {$apps}.", "scope": "server_overview"},
   "memory_promised_app": {"text": "{$app} by {$above :bytes}", "scope": "server_overview"},
   "memory_itself_over": {"text": "The server itself uses {$itself :bytes}, more than the {$reserve :bytes} kept free for it when apps are placed.", "scope": "server_overview"},
-  "memory_itself_within": {"text": "The server itself uses {$itself :bytes} of the {$reserve :bytes} kept free for it when apps are placed.", "scope": "server_overview"}
+  "memory_itself_within": {"text": "The server itself uses {$itself :bytes} of the {$reserve :bytes} kept free for it when apps are placed.", "scope": "server_overview"},
+  "connection_limit": [{"text": "Connections", "scope": "hohenheim_field"}, {"text": "How many connections the server takes at once. Leave blank to have it worked out from its memory. Used from the server's next restart; saving it restarts nothing.", "scope": "help"}],
+  "connection_limit_range": {"text": "This database server takes {$least :integer} to {$most :integer} connections", "scope": "violations"},
+  "connection_limit_not_taken": {"text": "The number of connections can be set on a PostgreSQL, MySQL or MariaDB server only", "scope": "violations"},
+  "connection_limit_no_server": {"text": "This database server has not been set up, so its number of connections cannot be stored yet", "scope": "violations"},
+  "connections": {"text": "Connections", "scope": "database_engine"},
+  "connections_in_use": {"text": "In use", "scope": "database_engine"},
+  "connections_in_use_value": {"text": "{$used :integer} of the {$ordinary :integer} apps may hold", "scope": "database_engine"},
+  "connections_limit": {"text": "The running server takes", "scope": "database_engine"},
+  "connections_limit_value": {"text": "{$limit :integer}", "scope": "database_engine"},
+  "connections_limit_reserved": {"text": "{$limit :integer}, of which {$reserved :integer} are kept for administrators", "scope": "database_engine"},
+  "connections_unknown": {"text": "Unknown: the server has not answered yet, or does not run", "scope": "database_engine"},
+  "connections_waits": {"text": "Waits for a restart", "scope": "database_engine"},
+  "connections_waits_value": {"text": "It is set to {$declared :integer}, used once the server is restarted", "scope": "database_engine"},
+  "connections_memory": {"text": "Memory", "scope": "database_engine"},
+  "connections_beyond_memory": {"text": "{$set :integer} is more than its {$memory :bytes} of memory carries: at most {$advised :integer} is advised. When many of them work at once, the server can run out of memory and stop. Raise its memory limit as well.", "scope": "database_engine"},
+  "connections_held": {"text": "{$count :integer} in use", "scope": "database_engine"},
+  "connections_holder": {"text": "{$who} ({$count :integer})", "scope": "database_engine"},
+  "connections_of_database": {"text": "database {$name}, which no app uses", "scope": "database_engine"},
+  "connections_of_administration": {"text": "the server's administration", "scope": "database_engine"},
+  "connections_line": {"text": "in use: {$used}; the running server takes {$limit}", "scope": "database_engine"},
+  "connections_line_unknown": {"text": "unknown how many are in use and how many the running server takes; it is set to {$declared :integer}", "scope": "database_engine"},
+  "connections_saved": {"text": "The new number of connections is used once the server is restarted; nothing was restarted now", "scope": "database_engine"},
+  "connections_saved_beyond": {"text": "The new number of connections is used once the server is restarted; nothing was restarted now. {$beyond}", "scope": "database_engine"},
+  "database_connections_short_subject": {"text": "Database server {$name} is running out of connections", "scope": "alert"},
+  "database_connections_short_body": {"text": "{$used :integer} of the {$ordinary :integer} connections apps may hold are in use, and have been for minutes. Without a free one, apps stop working and deploys fail. Most are held by {$holders}. What helps: set more connections on the server's page, with more memory where it says so, and restart the server; or give the app that holds most a database server of its own.", "scope": "alert"},
+  "database_connections_full_body": {"text": "Database server {$name} has had almost no free connection for minutes; who holds them is not known now. Without a free one, apps stop working and deploys fail. What helps: set more connections on the server's page, with more memory where it says so, and restart the server.", "scope": "alert"},
+  "database_connections_short": {"text": "A database server is running out of connections", "scope": "notification_event"},
+  "database_connections_refused": {"text": "The database server of {$databases} had no free connection for the app. Try again in a few minutes; if it keeps happening, an administrator can set more connections on the database server's page and restart it", "scope": "violations"}
 }

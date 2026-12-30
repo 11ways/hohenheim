@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.EngineConnections;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
@@ -103,6 +104,7 @@ public final class DatabaseAttention {
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_database")));
         }
         failedDatabaseEngines(items);
+        crowdedDatabaseEngines(items);
     }
 
     /** How long the nightly run is given to reach a database once it is due, before "never backed up" is said. */
@@ -328,6 +330,15 @@ public final class DatabaseAttention {
                     row.get(DatabaseEngineModel.ID)),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_engine")));
         }
+    }
+
+    /** A shared server told to run out of connections (EngineConnections), until it has had room again for minutes. */
+    private static void crowdedDatabaseEngines(List<AttentionItem> items) {
+        EngineConnections.runningShort().forEach((engine, words) -> items.add(item(AttentionSeverity.WARNING, "server",
+            HohenheimMicrocopy.ALERT.of("database_connections_short_subject")
+                .withArg("name", engine.get(DatabaseEngineModel.NAME)),
+            words, CmsRoutes.open(ADMIN, HohenheimSlugs.DATABASE_ENGINES, engine.get(DatabaseEngineModel.ID)),
+            HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_engine"))));
     }
 
     /**

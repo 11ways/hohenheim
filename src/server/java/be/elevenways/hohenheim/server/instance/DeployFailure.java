@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.database.EngineConnections;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
@@ -385,9 +386,30 @@ public enum DeployFailure {
         return words;
     }
 
-    /** @return {@code instance_deploy_failed} for {@code name}, its reason the failure's words */
-    private static @NonNull Microcopy words(@NonNull Object name, @NonNull Throwable failure) {
-        return failed(name, reasonOf(failure));
+    /**
+     * @return {@code instance_deploy_failed} for the instance, its reason the failure's words; a container that ended
+     *         as its database server had no free connection for it says that before its last lines
+     */
+    private static @NonNull Microcopy words(@NonNull Row instance, @NonNull Throwable failure) {
+        Microcopy reason = reasonOf(failure);
+        int instanceId = instance.get(InstanceModel.ID);
+        String lines = exitedLines(failure);
+        boolean refused = lines != null && EngineConnections.refusedWords(instanceId, lines) != null;
+        return failed(instance.get(InstanceModel.NAME),
+            refused ? InstanceConsoles.withLastLines(reason, instanceId, lines) : reason);
+    }
+
+    /** @return the last lines of the container that ended as it started, null when the failure is no such end */
+    private static @Nullable String exitedLines(@NonNull Throwable failure) {
+        for (Throwable link : chainOf(failure)) {
+            if (link instanceof Named named && named.kind == EXITED) {
+                return String.valueOf((Object) named.words.get("lines"));
+            }
+            if (link instanceof DockerClient.ContainerExitedException exited) {
+                return exited.lastLines();
+            }
+        }
+        return null;
     }
 
     /**
@@ -402,7 +424,7 @@ public enum DeployFailure {
         Object name = instance.get(InstanceModel.NAME);
         Blast.log("INSTANCE: deploy of", name, "(#" + instanceId + ") failed,", kind, "-",
             ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, instanceId, failure));
-        Violations refused = Violations.ofForm(words(name, failure));
+        Violations refused = Violations.ofForm(words(instance, failure));
         refused.initCause(failure);
         return refused;
     }
