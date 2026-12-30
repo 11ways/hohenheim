@@ -1017,6 +1017,11 @@
     // mid-name instead of ending it in an ellipsis).
     .cms-resource-list-table .hh-site-hostnames {
         display: inline;
+
+        // Inline words have no gap: the count keeps the one it has beside them everywhere else.
+        > pl-badge {
+            margin-inline-start: var(--pl-space-xs);
+        }
     }
 
     .hh-state-actions {

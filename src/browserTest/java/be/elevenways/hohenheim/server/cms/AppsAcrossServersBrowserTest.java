@@ -45,7 +45,9 @@ import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.instance.WorkspaceKind;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
@@ -181,6 +183,40 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("apps-across-servers.png"))
                 .setFullPage(true));
             shots("v3-apps-list");
+            // 4a. An app with two addresses whose row ends in its fix: the count stands beside the address, and the
+            //     button ends where a data cell's words would, not at the table's edge.
+            Row shop = ownWorkload("robbedoes-shop");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(shop.get(InstanceModel.ID)))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED).bypassBehaviours().updateAll();
+            Row shopSite = ProxyTestSupport.setupInstanceSite("robbedoes-shop", "robbedoes-shop",
+                shop.get(InstanceModel.ID));
+            try {
+                for (String hostname : List.of("shop.robbedoes.test", "www.shop.robbedoes.test")) {
+                    Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
+                    domain.set(SiteDomainModel.SITE_ID, shopSite.get(SiteModel.ID));
+                    domain.set(SiteDomainModel.HOSTNAME, hostname);
+                    domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
+                    Models.get(SiteDomainModel.class).save(domain);
+                }
+                navigateToApp("/admin/" + HohenheimSlugs.APPS);
+                waitForHydration();
+                Locator shopRow = rows.filter(new Locator.FilterOptions().setHasText("robbedoes-shop"));
+                assertThat(shopRow.locator(".hh-site-hostnames").textContent().replaceAll("\\s+", " ").strip())
+                    .as("step 4a: one address and how many more").matches("shop\\.robbedoes\\.test ?\\+1");
+                shots("v3-apps-list-buttons");
+                assertThat(((Number) shopRow.evaluate("row => row.querySelector('.hh-site-hostnames pl-badge')"
+                    + ".getBoundingClientRect().left - row.querySelector('.hh-site-hostnames > span')"
+                    + ".getBoundingClientRect().right")).doubleValue()).as("step 4a: the count beside the address")
+                    .isBetween(3.0, 12.0);
+                assertThat(((Number) shopRow.evaluate("row => row.getBoundingClientRect().right"
+                    + " - row.querySelector('[data-cms-health-fix] pl-button').getBoundingClientRect().right"
+                    + " - parseFloat(getComputedStyle(row.querySelector('pl-table-cell[data-column=made_from]'))"
+                    + ".paddingRight)")).doubleValue()).as("step 4a: THE ASSERTION -- the button's room to the edge")
+                    .isBetween(-1.5, 1.5);
+            } finally {
+                HardDeletes.row(Models.get(SiteModel.class), shopSite);
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(shop.get(InstanceModel.ID))).delete();
+            }
             // 4b. The dashboard's Apps tile counts this server's apps, the list's own share of that count line, and
             //     says so in words while the list holds the linked servers' too: one fact, from the list's one home.
             int ownApps = AppDirectory.read(Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN)),
