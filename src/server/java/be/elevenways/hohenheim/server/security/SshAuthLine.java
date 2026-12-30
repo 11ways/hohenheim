@@ -20,8 +20,12 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  */
 public final class SshAuthLine {
 
-    /** One recognized authentication signal: the core event type plus its source address. */
-    public record Signal(@NonNull String eventType, @NonNull String ip) {}
+    /**
+     * One recognized authentication signal: the core event type plus its source address.
+     *
+     * @param port the client's port, which with the address names the connection
+     */
+    public record Signal(@NonNull String eventType, @NonNull String ip, @NonNull String port) {}
 
     private SshAuthLine() {
     }
@@ -38,8 +42,18 @@ public final class SshAuthLine {
         if (type == null) {
             return null;
         }
-        String ip = extractIp(line);
-        return ip == null ? null : new Signal(type, ip);
+        String[] tokens = line.trim().split("\\s+");
+        int source = sourceIn(tokens);
+        return source < 0 ? null : new Signal(type, clean(tokens[source]), clean(tokens[source + 2]));
+    }
+
+    /**
+     * @return the address a line says somebody signed in from, null for every other line
+     *
+     * AIDEV-NOTE: sshd's own word opens the line; anywhere later it may be a user name somebody typed.
+     */
+    public static @Nullable String acceptedFrom(@Nullable String line) {
+        return line != null && line.startsWith("Accepted ") && line.contains(" for ") ? extractIp(line) : null;
     }
 
     /**
@@ -89,14 +103,20 @@ public final class SshAuthLine {
      */
     static @Nullable String extractIp(@NonNull String line) {
         String[] tokens = line.trim().split("\\s+");
+        int source = sourceIn(tokens);
+        return source < 0 ? null : clean(tokens[source]);
+    }
+
+    /** @return where the source address of {@link #extractIp} stands, -1 for none */
+    private static int sourceIn(@NonNull String[] tokens) {
         for (int i = tokens.length - 3; i >= 0; i--) {
             if (!"port".equals(tokens[i + 1]) || !isPortNumber(clean(tokens[i + 2]))) {
                 continue;
             }
             String candidate = clean(tokens[i]);
-            return candidate.isEmpty() || !IpLiterals.isLiteral(candidate) ? null : candidate;
+            return candidate.isEmpty() || !IpLiterals.isLiteral(candidate) ? -1 : i;
         }
-        return null;
+        return -1;
     }
 
     /** Whether a token is a TCP port number as sshd prints one ("40222" or "40222:"). */

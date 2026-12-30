@@ -19,13 +19,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
  * Bans here, before they come, the addresses the other servers sharing the spam service banned over what only a program
  * does: every {@link #ASK_EVERY} it asks which verdicts were reported since the last answer and bans each from
  * everything, wherever the other server saw it ({@link BanScope#ofVerdict}).
- *
+ * everything, wherever the other server saw it ({@link BanScope#ofVerdict}). What the service added up over every
+ * server's reports ({@link ReportedVerdicts.Kept}) comes with them.
  * AIDEV-NOTE: how far was read is kept in memory only, so the first question after a start or over a new connection
  * goes back as far as the spam service counts reports, and a server that was away catches up. It moves on only past a
  * page that was dealt with whole: a page the hourly budget or a failure cut off is asked again, and what of it is
@@ -37,7 +39,7 @@ import java.util.function.Supplier;
 public final class SharedVerdicts {
 
     public static final SharedVerdicts INSTANCE = new SharedVerdicts(BanService.INSTANCE,
-        () -> SpamserviceConnection.get().client());
+        () -> SpamserviceConnection.get().client(), SshAuthWatcher.INSTANCE::knowsThePast);
 
     /** What {@link SpamserviceHealth} calls these questions. */
     static final String HEALTH_CAPABILITY = "other servers' bans";
@@ -53,6 +55,7 @@ public final class SharedVerdicts {
 
     private final BanService bans;
     private final Supplier<@Nullable SpamserviceClient> connection;
+    private final BooleanSupplier signInsKnown;
     private boolean started;
 
     /** The connection {@link #since} is about: another one was asked nothing yet. */
@@ -63,9 +66,19 @@ public final class SharedVerdicts {
     private long notBefore;
     private int failures;
 
+    /** From where to ask again for what was added up and could not be judged, -1 for nowhere. */
+    private long unjudgedFrom = -1;
+
     SharedVerdicts(@NonNull BanService bans, @NonNull Supplier<@Nullable SpamserviceClient> connection) {
+        this(bans, connection, () -> true);
+    }
+
+    /** @param signInsKnown whether it is known who signed in at this server's SSH before it started watching */
+    SharedVerdicts(@NonNull BanService bans, @NonNull Supplier<@Nullable SpamserviceClient> connection,
+                   @NonNull BooleanSupplier signInsKnown) {
         this.bans = bans;
         this.connection = connection;
+        this.signInsKnown = signInsKnown;
     }
 
     /** Starts asking, once. */
@@ -89,6 +102,7 @@ public final class SharedVerdicts {
             this.since = 0;
             this.notBefore = 0;
             this.failures = 0;
+            this.unjudgedFrom = -1;
         }
         ReputationScore.Settings settings = ReputationBanPolicy.INSTANCE.settings();
         if (Now.millis() < this.notBefore || settings.categories().isEmpty()) {
@@ -97,8 +111,18 @@ public final class SharedVerdicts {
         try {
             boolean more = true;
             while (more) {
+                boolean judges = this.signInsKnown.getAsBoolean();
                 ReportedVerdicts page = client.verdicts(this.since);
-                if (!this.banAll(page, settings)) {
+                judges &= page.exitsKnown();
+                if (judges && this.unjudgedFrom >= 0) {
+                    this.since = Math.min(this.since, this.unjudgedFrom);
+                    this.unjudgedFrom = -1;
+                    continue;
+                }
+                if (!judges && this.unjudgedFrom < 0) {
+                    this.unjudgedFrom = this.since;
+                }
+                if (!this.banAll(page, settings, judges)) {
                     this.wait(ASK_LATER);
                     return;
                 }
@@ -130,8 +154,11 @@ public final class SharedVerdicts {
         this.notBefore = Now.millis() + wait.toMillis();
     }
 
-    /** @return whether the page was dealt with whole: false once the hour's budget is spent */
-    private boolean banAll(@NonNull ReportedVerdicts page, ReputationScore.@NonNull Settings settings) {
+    /**
+     * @param judges whether what was added up may ban now
+     * @return whether the page was dealt with whole: false while something of it is still to be made
+     */
+    private boolean banAll(@NonNull ReportedVerdicts page, ReputationScore.@NonNull Settings settings, boolean judges) {
         // The first question may come before the first sweep resolved the names on the never-ban list and of the linked
         // servers, whose addresses would be banned until then.
         ProtectedVisitors.resolveNames();
@@ -139,6 +166,12 @@ public final class SharedVerdicts {
         Set<String> held = this.bans.heldAmong(addresses);
         Duration counted = Duration.ofDays(page.windowDays());
         for (ReportedVerdicts.Verdict verdict : page.verdicts()) {
+            if (verdict.kept() != null) {
+                if (judges && !this.banKept(verdict, verdict.kept(), counted, settings, held)) {
+                    return false;
+                }
+                continue;
+            }
             // A verdict this build does not know bans nothing: what it was earned over is not known either.
             BanScope seenAt = BanScope.ofVerdict(verdict.type());
             String key = BanService.normalizeBanTarget(verdict.ip());
@@ -153,6 +186,27 @@ public final class SharedVerdicts {
             }
         }
         return true;
+    }
+
+    /**
+     * Bans over what an address kept doing at every server together, probes only from as many on as ban whoever visits.
+     *
+     * @return whether it was dealt with
+     */
+    private boolean banKept(ReportedVerdicts.@NonNull Verdict verdict, ReportedVerdicts.@NonNull Kept kept,
+                            @NonNull Duration counted, ReputationScore.@NonNull Settings settings,
+                            @NonNull Set<String> held) {
+        String key = BanService.normalizeBanTarget(verdict.ip());
+        BanScope seenAt = switch (verdict.type()) {
+            case ReportedVerdicts.KEPT_FAILING -> BanScope.SSH;
+            case ReportedVerdicts.KEPT_PROBING -> kept.count() * ThreatScorer.PROBE_WEIGHT >= settings.threshold()
+                && counts(verdict.type(), settings) ? BanScope.WEB : null;
+            // Nothing this build knows, so nothing it can say a ban over.
+            default -> null;
+        };
+        return seenAt == null || key == null || held.contains(key) || this.bans.keptBan(verdict.ip(), seenAt,
+            new BanService.Reports(counted, Instant.ofEpochMilli(verdict.at())),
+            HohenheimSecurity.keptCause(seenAt, kept));
     }
 
     /** @return whether a verdict bans here: one over sites only while its category feeds reputation bans */

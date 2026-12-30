@@ -4,6 +4,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.EarlierSshBans;
 import be.elevenways.hohenheim.server.security.KnownPeople;
 import be.elevenways.hohenheim.server.security.LinkedServerHostnames;
 import be.elevenways.hohenheim.server.security.ListedNetworks;
@@ -83,6 +84,7 @@ public class SecuritySweep extends ScheduledTask {
         KnownPeople.INSTANCE.forget();
         ListedNetworks.INSTANCE.refresh();
         SharedLifts.INSTANCE.sweep();
+        EarlierSshBans.INSTANCE.tell();
         BanService.INSTANCE.learnUses();
     }
 }

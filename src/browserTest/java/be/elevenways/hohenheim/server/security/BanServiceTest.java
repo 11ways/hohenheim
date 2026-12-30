@@ -751,7 +751,7 @@ class BanServiceTest {
             assertThat(service.blockingNow("2001:db8:90:1::77")).as("step 1: its /64").isEmpty();
             assertThat(asked).as("step 1: nobody else was asked").isEmpty();
             assertThat(HohenheimViolations.textOf(ProtectedVisitors.knownRefusal("192.0.2.90", PERSON)))
-                .as("step 1: said in words").startsWith("somebody signed in to a site from here, last on 20");
+                .as("step 1: said in words").startsWith("somebody signed in to a site or over SFTP from here, last on 20");
 
             // 2. What only a program does bans it all the same, and a person may ban it by hand.
             service.autoBan("192.0.2.90", "proxy.probe", PROGRAM, "scanned");

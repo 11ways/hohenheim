@@ -13,6 +13,7 @@ import be.elevenways.protoblast.common.i18n.MicrocopyFilter;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
+import be.elevenways.spamservice.client.ReportedVerdicts;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.KnownSecurityEvents;
@@ -25,6 +26,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -200,6 +202,7 @@ public final class HohenheimSecurity {
         keys.put(SecurityEventTypes.SITE_LOGIN_ATTEMPT, "site_login_attempt");
         keys.put(SecurityEventTypes.ATTACKER_BANNED, "attacker_banned");
         keys.put(BanScope.SSH_ATTACKER_BANNED, "ssh_attacker_banned");
+        keys.put(BanScope.SSH_SERVER_LOGIN_FAILED, "ssh_server_login_failed");
         keys.put(SecurityEventTypes.AUTH_LOGIN_FAILED, "login_failed");
         keys.put(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, "login_succeeded");
         keys.put(SecurityEventTypes.AUTH_LOCKOUT, "lockout");
@@ -279,6 +282,13 @@ public final class HohenheimSecurity {
         return HohenheimViolations.textOf(cause.withArg("reason", HohenheimViolations.textOf(labelOf(evidence))));
     }
 
+    /** The reason of a ban over what an address kept doing at all our servers together, in words. */
+    static @NonNull String keptCause(@NonNull BanScope seenAt, ReportedVerdicts.@NonNull Kept kept) {
+        return HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of(
+                seenAt == BanScope.SSH ? "kept_failing" : "kept_probing")
+            .withArg("count", kept.count()).withArg("days", kept.days()).withArg("servers", kept.servers()));
+    }
+
     /** @return the event type in words: this application's label, else a description registered for it, else itself */
     private static @NonNull Microcopy labelOf(@Nullable String type) {
         Microcopy own = type == null ? null : EVENT_LABELS.get(type);
@@ -343,6 +353,10 @@ public final class HohenheimSecurity {
             scorer.recordSignIn(event.remoteIp(), site);
             KnownPeople.INSTANCE.signedInAtSite(event.remoteIp());
         }
+        if (SecurityEventTypes.AUTH_LOGIN_SUCCEEDED.equals(event.type()) && event.detail() != null
+                && "sftp".equals(event.detail().get("lane"))) {
+            KnownPeople.INSTANCE.signedInOverSftp(event.remoteIp());
+        }
         // Only literal IPs are scoreable ("local" and friends are never bannable).
         if (!SecurityEventTypes.DOMAIN_MISS.equals(event.type())
                 && !SecurityEventClassification.isPositive(event.type())
@@ -361,6 +375,23 @@ public final class HohenheimSecurity {
     public static void failedAtSsh(@NonNull String type, @NonNull String ip) {
         ReputationBanPolicy.INSTANCE.noteVisitor(ip);
         scoreVisitor(SCORER, ip, type, null);
+    }
+
+    /**
+     * What sshd's journal says of logins: a try that failed is told to the spam service, which adds up every server's
+     * (it was scored here already and weighs nothing more), and who signed in is known from then on.
+     */
+    static final class SshLogins implements SshAuthWatcher.Logins {
+
+        @Override
+        public void failed(@NonNull String ip) {
+            SecurityEvents.report(BanScope.SSH_SERVER_LOGIN_FAILED, ip, null);
+        }
+
+        @Override
+        public void signedIn(@NonNull String ip, @NonNull LocalDate day) {
+            KnownPeople.INSTANCE.signedInAtServer(ip, day);
+        }
     }
 
     /**

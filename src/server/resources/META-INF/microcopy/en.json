@@ -5012,11 +5012,11 @@
     "scope": "ban_cause"
   },
   "ban_refusal_known_panel": {
-    "text": "somebody signed in to this Hohenheim used it from here, last on {$date}",
+    "text": "somebody signed in to this Hohenheim or to the server over SSH from here, last on {$date}",
     "scope": "violations"
   },
   "ban_refusal_known_site": {
-    "text": "somebody signed in to a site from here, last on {$date}",
+    "text": "somebody signed in to a site or over SFTP from here, last on {$date}",
     "scope": "violations"
   },
   "ban_refusal_known_elsewhere": {
@@ -28512,6 +28512,29 @@
     "text": "How often a minute this client may ask about an address, and as often report events, take reports back and ask for other servers' bans, each counted on its own. Leave empty for the default: 6,000 for a trusted client, 120 for another.",
     "scope": "help"
   },
+  "kept_failing": {
+    "text": ".match {$days :integer} {$servers :integer}\none one {{Kept failing to log in: {$count :integer} times, on 1 day, at 1 server}}\none * {{Kept failing to log in: {$count :integer} times, on 1 day, at {$servers :integer} servers}}\n* one {{Kept failing to log in: {$count :integer} times, over {$days :integer} days, at 1 server}}\n* * {{Kept failing to log in: {$count :integer} times, over {$days :integer} days, at {$servers :integer} servers}}",
+    "scope": "ban_cause"
+  },
+  "kept_probing": {
+    "text": ".match {$days :integer} {$servers :integer}\none one {{Kept looking for weak spots: {$count :integer} times, on 1 day, at 1 server}}\none * {{Kept looking for weak spots: {$count :integer} times, on 1 day, at {$servers :integer} servers}}\n* one {{Kept looking for weak spots: {$count :integer} times, over {$days :integer} days, at 1 server}}\n* * {{Kept looking for weak spots: {$count :integer} times, over {$days :integer} days, at {$servers :integer} servers}}",
+    "scope": "ban_cause"
+  },
+  "ssh_server_login_failed": [
+    {
+      "text": "Failed login at the server over SSH",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Failed to log in to the server over SSH once}}\n* {{Failed to log in to the server over SSH {$count :integer} times}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Failed to log in to the server over SSH",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
   "ssh_attacker_banned": [
     {
       "text": "Banned from SSH as an attacker",

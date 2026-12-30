@@ -17,8 +17,10 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.security.ActingPrincipal;
 import be.elevenways.zenit.common.security.Principal;
+import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.server.http.Middleware;
+import be.elevenways.zenit.server.security.SecurityEvents;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -33,8 +35,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * The addresses somebody signed in from within the last {@link #REMEMBERED_DAYS} days: at this Hohenheim's own panel or
- * tools, or at a site it serves. An address is an IPv4 address or an IPv6 address's /64, as a ban names it.
+ * The addresses somebody signed in from within the last {@link #REMEMBERED_DAYS} days: at this Hohenheim's own panel,
+ * its tools or the server's SSH, or at a site it serves or its SFTP. An address is an IPv4 address or an IPv6 address's
+ * /64, as a ban names it. For all but the sites it is vouched for at the shared spam service too ({@link #vouch}).
  *
  * AIDEV-NOTE: a request only reads the memory and queues at most one write per address, way in and day, so noting a
  * sign-in never waits for the database. Whether a ban spares the address is {@link ProtectedVisitors#knownRefusal}'s.
@@ -57,8 +60,8 @@ public final class KnownPeople {
     /**
      * The last days somebody signed in from an address, null for a way in nobody used.
      *
-     * @param panel this Hohenheim's own panel or tools
-     * @param site  a site served here
+     * @param panel this Hohenheim's own panel or tools, or this server's own SSH: people of the house
+     * @param site  a site served here, or SFTP: people the house gave an account
      */
     record Days(@Nullable LocalDate panel, @Nullable LocalDate site) {
 
@@ -83,6 +86,10 @@ public final class KnownPeople {
     private final Set<String> queued = ConcurrentHashMap.newKeySet();
     private final Executor writer = BanService.backgroundWriter(JobRunner.createDaemonSerial("known-people"));
 
+    /** What was vouched for since the start, as an address and a day. */
+    private final Set<String> vouched = ConcurrentHashMap.newKeySet();
+    private volatile @Nullable LocalDate vouchedOn;
+
     private KnownPeople() {
     }
 
@@ -91,11 +98,17 @@ public final class KnownPeople {
         Middleware.installOnce(MIDDLEWARE, HohenheimIds.id("known_people"), MIDDLEWARE_WEIGHT,
             (middlePath, conduit) -> {
                 if (signedIn(conduit)) {
-                    INSTANCE.note(conduit.getRemoteIp(), true);
+                    INSTANCE.note(conduit.getRemoteIp(), true, today(), true);
                 }
                 return null;
             });
-        this.remembered();
+        // The spam service may have come after these signed in, or lost them: they are told again at each start.
+        LocalDate oldest = oldestDay();
+        this.remembered().forEach((address, days) -> {
+            if (days.since(oldest).panel() != null) {
+                this.vouch(address);
+            }
+        });
     }
 
     /** @return whether an account or an API key made the request; a link's bearer or a guest is nobody we know */
@@ -106,17 +119,47 @@ public final class KnownPeople {
 
     /** Notes that somebody got into a site served here from this address: an established sign-in, never an attempt. */
     public void signedInAtSite(@Nullable String ip) {
-        this.note(ip, false);
+        this.note(ip, false, today(), false);
     }
 
-    private void note(@Nullable String ip, boolean atPanel) {
+    /** Notes that somebody signed in at this server's SFTP. */
+    void signedInOverSftp(@Nullable String ip) {
+        this.note(ip, false, today(), true);
+    }
+
+    /** Notes that somebody signed in at this server's own SSH, today or on an earlier day. */
+    void signedInAtServer(@Nullable String ip, @NonNull LocalDate day) {
+        if (!day.isBefore(oldestDay())) {
+            this.note(ip, true, day, true);
+        }
+    }
+
+    /**
+     * Tells the servers sharing the spam service that somebody signed in from an address, once a day: the address and
+     * nothing else, also where this server's reports name nobody ({@link SharedReports}).
+     */
+    private void vouch(@NonNull String address) {
+        LocalDate today = today();
+        if (!today.equals(this.vouchedOn)) {
+            this.vouched.clear();
+            this.vouchedOn = today;
+        }
+        if (this.vouched.add(address)) {
+            SecurityEvents.report(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, BanService.addressOf(address),
+                Map.of(SharedReports.VOUCH_DETAIL, "address"));
+        }
+    }
+
+    private void note(@Nullable String ip, boolean atPanel, @NonNull LocalDate day, boolean vouches) {
         String address = IpLiterals.isLiteral(ip) ? IpLiterals.subnetKey(ip) : null;
         if (address == null || !HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL) || !isStored()) {
             return;
         }
-        LocalDate today = today();
+        if (vouches && !ProtectedVisitors.protects(ip)) {
+            this.vouch(address);
+        }
         Map<String, Days> loaded = this.known.peek(source());
-        if (loaded != null && today.equals(loaded.getOrDefault(address, Days.NONE).at(atPanel))) {
+        if (loaded != null && isNoNews(loaded.getOrDefault(address, Days.NONE).at(atPanel), day)) {
             return;
         }
         // The installation's own addresses are never banned anyway: nothing to remember of them.
@@ -127,7 +170,7 @@ public final class KnownPeople {
         try {
             this.writer.execute(() -> {
                 try {
-                    this.remember(address, atPanel, today);
+                    this.remember(address, atPanel, day);
                 } catch (RuntimeException failure) {
                     Blast.log("SECURITY: a sign-in's address could not be remembered -", failure.getMessage());
                 } finally {
@@ -139,10 +182,14 @@ public final class KnownPeople {
         }
     }
 
+    private static boolean isNoNews(@Nullable LocalDate known, @NonNull LocalDate day) {
+        return known != null && !known.isBefore(day);
+    }
+
     private synchronized void remember(@NonNull String address, boolean atPanel, @NonNull LocalDate day) {
         Map<String, Days> loaded = this.remembered();
         Days days = loaded.getOrDefault(address, Days.NONE);
-        if (day.equals(days.at(atPanel))) {
+        if (isNoNews(days.at(atPanel), day)) {
             return;
         }
         KnownAddressModel model = Models.get(KnownAddressModel.class);

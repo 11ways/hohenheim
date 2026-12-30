@@ -8,19 +8,24 @@ import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.cms.FirewallAttention;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.server.process.RunningProcess;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
+import be.elevenways.zenit.server.security.SecurityEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -386,6 +391,64 @@ class SshAuthWatchTest {
         assertThat(BanScope.fromToken("quic"))
             .as("but an unknown token has no safe superset to guess")
             .isNull();
+    }
+
+    @Test
+    void eachTryIsToldOnceAndASignInIsNoted() {
+        List<String> told = new ArrayList<>();
+        SshAuthWatcher.Logins logins = new SshAuthWatcher.Logins() {
+            @Override
+            public void failed(String ip) {
+                told.add("failed " + ip);
+            }
+
+            @Override
+            public void signedIn(String ip, LocalDate day) {
+                told.add("in " + ip + " " + day);
+            }
+        };
+        List<String> scored = new ArrayList<>();
+        String past = "1764600000.123456 host sshd-session[7]: Accepted publickey for root from 203.0.113.40 port 50 ssh2\\n"
+            + "1764600001.5 host sshd[8]: Invalid user Accepted x for y from 203.0.113.41 port 51\\n-- No entries --\\n";
+        SshAuthWatcher watcher = new SshAuthWatcher(() -> {
+            throw new IOException("not followed here");
+        }, () -> Subprocess.of("printf", past).streamStdout().start(), (type, ip) -> scored.add(ip), logins,
+            Pace.Pause.REAL);
+
+        // 1. The three lines sshd writes of one try are one, two passwords on one connection two; refused keys and
+        //    what is no SSH are none. All are scored as before.
+        for (String line : List.of("Invalid user admin from 203.0.113.5 port 1",
+                "Failed password for invalid user admin from 203.0.113.5 port 1 ssh2",
+                "Connection closed by invalid user admin 203.0.113.5 port 1 [preauth]",
+                "Failed password for root from 203.0.113.6 port 2 ssh2",
+                "Failed password for root from 203.0.113.6 port 2 ssh2",
+                "Connection closed by authenticating user root 203.0.113.6 port 2 [preauth]",
+                "Failed publickey for root from 203.0.113.7 port 3 ssh2: ED25519 SHA256:x",
+                "Invalid user admin from 203.0.113.5 port 4")) {
+            watcher.consume(line);
+        }
+        assertThat(told).as("step 1").containsExactly("failed 203.0.113.5", "failed 203.0.113.6", "failed 203.0.113.6",
+            "failed 203.0.113.5");
+        assertThat(scored).as("step 1").hasSize(8);
+
+        // 2. Of before the start only who got in is read, on the day it was; a name somebody typed is none.
+        told.clear();
+        assertThat(watcher.readPast()).as("step 2").isTrue();
+        assertThat(told).as("step 2").containsExactly("in 203.0.113.40 2025-12-01");
+        assertThat(String.join(" ", SshAuthWatcher.PAST_COMMAND)).as("step 2").contains("-g ^Accepted ");
+
+        // 3. A private server vouches for the address and tells nothing else of its people.
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.REPORTS_NAME_THIS_SERVER, false);
+        try {
+            SecurityEvent vouch = new SecurityEvent(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, "203.0.113.40", 1,
+                Map.of(SharedReports.VOUCH_DETAIL, "address"));
+            assertThat(SharedReports.INSTANCE.leaves(vouch)).as("step 3").isTrue();
+            assertThat(SharedReports.INSTANCE.detailOf(vouch)).as("step 3").isNull();
+            assertThat(SharedReports.INSTANCE.leaves(new SecurityEvent(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED,
+                "203.0.113.40", 1, Map.of("account", "x")))).as("step 3").isFalse();
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.REPORTS_NAME_THIS_SERVER, true);
+        }
     }
 
     private static void assertSignal(String line, String expectedType, String expectedIp) {

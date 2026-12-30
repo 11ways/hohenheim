@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BanModel;
+import be.elevenways.hohenheim.security.AddressUse;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.protoblast.common.time.Now;
@@ -12,16 +13,19 @@ import be.elevenways.spamservice.client.SpamserviceTransport;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -63,6 +67,7 @@ class SharedVerdictsTest {
     void theVocabularyOfVerdictsIsOneOnBothSides() {
         assertThat(Set.copyOf(BanScope.EVERYTHING.verdictTypes()))
             .isEqualTo(ReportedVerdicts.TYPES);
+        assertThat(BanScope.SSH_SERVER_LOGIN_FAILED).isEqualTo(ReportedVerdicts.SERVER_LOGIN_FAILED);
         // What an event speaks of is told apart alike here and at the spam service, which takes back by it.
         assertThat(HohenheimSecurity.EVENT_LABELS.keySet()).allSatisfy(type ->
             assertThat(ReportedVerdicts.over(type)).as(type).isEqualTo(BanScope.verdictTypeOver(type)));
@@ -143,6 +148,91 @@ class SharedVerdictsTest {
         this.verdicts.ask();
         this.verdicts.ask();
         assertThat(this.asked).as("step 5: once").hasSize(8);
+    }
+
+    /** What is known of an address, by its last number: 20 to 29 a visitor, 30 an exit, 31 a delivery network, else nothing. */
+    private static final AddressUses USES = new AddressUses() {
+        @Override
+        public AddressUse known(String address) {
+            return null;
+        }
+
+        @Override
+        public AddressUse ask(String address) {
+            int last = Integer.parseInt(address.substring(address.lastIndexOf('.') + 1));
+            return last == 30 ? AddressUse.SHARED_EXIT : last == 31 ? AddressUse.DELIVERY_NETWORK
+                : last >= 20 && last < 30 ? AddressUse.ONE_VISITOR : null;
+        }
+    };
+
+    @Test
+    void whatWasAddedUpBansWhomNobodyKnows() throws Exception {
+        BanService service = new BanService(new NftService((args, stdin) -> new NftRunner.Result(0, "", ""), () -> true),
+            Now::millis, (event, subject, message) -> { }, Runnable::run, address -> address.endsWith(".24"),
+            (banId, address, scope, alone, at) -> { }, USES);
+        boolean[] signInsKnown = {false};
+        SharedVerdicts asking = new SharedVerdicts(service, () -> this.client, () -> signInsKnown[0]);
+        KnownPeople.INSTANCE.signedInAtServer("198.18.9.21", LocalDate.ofInstant(Now.instant(), OfficeZone.office()).minusDays(29));
+        KnownPeople.INSTANCE.signedInOverSftp("198.18.9.22");
+        KnownPeople.INSTANCE.signedInAtServer("198.18.9.23", LocalDate.ofInstant(Now.instant(), OfficeZone.office()).minusDays(31));
+        KnownPeople.INSTANCE.awaitPendingWrites();
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("198.18.9.25"));
+        List<String> told = new ArrayList<>();
+        for (int last = 20; last <= 31; last++) {
+            told.add(kept("198.18.9." + last, ReportedVerdicts.KEPT_FAILING, 47, 4, 3));
+        }
+        told.add(kept("198.18.8.20", ReportedVerdicts.KEPT_PROBING, 3, 2, 1));
+        told.add(kept("198.18.8.21", ReportedVerdicts.KEPT_PROBING, 2, 2, 2));
+        told.add(kept("198.18.8.22", "mail.kept_failing", 400, 2, 2));
+        String[] all = told.toArray(String[]::new);
+
+        // 1. Who signed in here before is not known yet, then the service cannot tell exits: nobody is banned, a
+        //    server's own verdict still is, and the question goes back once both are known.
+        this.answers.add(page(T + 1, false, all[0], verdict("198.18.7.26", BanScope.SSH, "ssh.invalid_user")));
+        asking.ask();
+        signInsKnown[0] = true;
+        this.answers.add(new SpamserviceTransport.Answer(200, "{\"verdicts\":[" + all[0] + "],\"until\":" + (T + 2)
+            + ",\"more\":false,\"window_days\":7,\"exits_known\":false}"));
+        asking.ask();
+        assertThat(service.isBanned("198.18.9.20")).as("step 1").isFalse();
+        assertThat(service.isBanned("198.18.7.26")).as("step 1").isTrue();
+
+        // 2. Banned from everything: whom nobody knows, and whose sign-in is over a month old. Spared: who signed in
+        //    over SSH or SFTP here, on another server, the never-ban list and a delivery network. An exit is refused
+        //    SSH alone and briefly.
+        this.answers.add(page(T + 3, false));
+        this.answers.add(page(T + 3, false, all));
+        asking.ask();
+        assertThat(this.asked.getLast()).as("step 2: from the start").isEqualTo("since=0");
+        assertThat(IntStream.rangeClosed(20, 31).mapToObj(last -> "198.18.9." + last)
+            .filter(service::isBannedFromEverything).toList()).as("step 2")
+            .containsExactly("198.18.9.20", "198.18.9.23", "198.18.9.26", "198.18.9.27", "198.18.9.28", "198.18.9.29");
+        assertThat(service.blockingNow("198.18.9.30")).as("step 2: an exit").singleElement().satisfies(ban -> {
+            assertThat(ban.get(BanModel.SCOPE)).isEqualTo(BanScope.SSH.token());
+            assertThat(ban.get(BanModel.EXPIRES_AT)).isBefore(Now.instant().plus(Duration.ofDays(2)));
+        });
+        assertThat(service.blockingNow("198.18.9.31")).as("step 2: a delivery network").isEmpty();
+        assertThat(reason("198.18.9.20")).as("step 2")
+            .startsWith("Kept failing to log in: 47 times, over 4 days, at 3 servers");
+
+        // 3. Probes ban from the third on, as at a visit; a kind nobody knows bans nobody.
+        assertThat(service.isBannedFromEverything("198.18.8.20")).as("step 3").isTrue();
+        assertThat(service.isBanned("198.18.8.21")).as("step 3").isFalse();
+        assertThat(service.isBanned("198.18.8.22")).as("step 3").isFalse();
+
+        // 4. Nothing is said of who comes through an address: it waits, and the same question comes again.
+        this.answers.add(page(T + 4, false, kept("198.18.9.40", ReportedVerdicts.KEPT_FAILING, 47, 4, 3)));
+        asking.ask();
+        assertThat(service.isBanned("198.18.9.40")).as("step 4").isFalse();
+        Now.setOffset(SharedVerdicts.ASK_LATER);
+        this.answers.add(page(T + 4, false));
+        asking.ask();
+        assertThat(this.asked.getLast()).as("step 4").isEqualTo("since=" + (T + 3));
+    }
+
+    private static String kept(String ip, String type, int count, int days, int servers) {
+        return "{\"ip\":\"" + ip + "\",\"type\":\"" + type + "\",\"at\":" + Now.millis() + ",\"kept\":{\"count\":" + count
+            + ",\"days\":" + days + ",\"servers\":" + servers + "}}";
     }
 
     private Set<String> held(String... addresses) {

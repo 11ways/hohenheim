@@ -527,11 +527,12 @@ public final class BanService {
      * @param counted over how long the shared database counts it, zero for what this server saw itself
      * @param newest  when the last of it was seen, null for just now or not told
      * @param onlyAttacked whether the address was established to do nothing here but attack
+     * @param kept    whether it was added up over days and servers ({@link #keptBan})
      */
-    record Reports(@NonNull Duration counted, @Nullable Instant newest, boolean onlyAttacked) {
+    record Reports(@NonNull Duration counted, @Nullable Instant newest, boolean onlyAttacked, boolean kept) {
 
         Reports(@NonNull Duration counted, @Nullable Instant newest) {
-            this(counted, newest, false);
+            this(counted, newest, false, false);
         }
 
         /** @return how long a person's lift holds a ban over it off */
@@ -541,7 +542,7 @@ public final class BanService {
     }
 
     private static final Reports OWN_EVIDENCE = new Reports(Duration.ZERO, null);
-    private static final Reports ONLY_ATTACKED = new Reports(Duration.ZERO, null, true);
+    private static final Reports ONLY_ATTACKED = new Reports(Duration.ZERO, null, true, false);
 
     /** @return the budget a ban spends, null for one no budget holds back */
     private @Nullable HourlyBudget budgetOf(@Nullable String eventType, @NonNull Reports reports) {
@@ -567,6 +568,18 @@ public final class BanService {
         }
         return writeAutoBan(ip, bannableTarget(ip), REPUTATION, seenAt, BanLadder.Suspect.PROGRAM, reports,
             reason, false);
+    }
+
+    /**
+     * {@link #verdictBan} over what an address kept doing at all our servers together.
+     *
+     * AIDEV-NOTE: nobody saw a program at work here, only many tries, so every doubt spares the address: a sign-in
+     * anywhere, a site's too, a delivery network's server, and one nobody can say of whether a crowd shares it.
+     *
+     * @return false when it is still to be made: the hour's budget is spent, or who comes through is not known now
+     */
+    boolean keptBan(@NonNull String ip, @NonNull BanScope seenAt, @NonNull Reports reports, @NonNull String reason) {
+        return this.verdictBan(ip, seenAt, new Reports(reports.counted(), reports.newest(), false, true), reason);
     }
 
     /** @return which of the addresses are banned from everything now, as a ban stores them, in one read */
@@ -645,10 +658,13 @@ public final class BanService {
         }
         // Outside the monitor: another server may be asked, and an administrator's ban must not wait for its answer.
         AddressUse use = this.uses.ask(addressOf(normalized));
+        if (reports.kept() && (use == null || use == AddressUse.DELIVERY_NETWORK)) {
+            return use != null;
+        }
         if (findActiveBan(bans, normalized, verdictOn(bans, normalized, eventType, seenAt, suspect, use).scope()) != null) {
             return true;
         }
-        String known = whoIsKnownAt(normalized, suspect);
+        String known = whoIsKnownAt(normalized, reports.kept() ? BanLadder.Suspect.PERHAPS_A_PERSON : suspect);
         if (known != null) {
             logRefusalThrottled(ip, known);
             return true;

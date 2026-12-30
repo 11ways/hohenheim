@@ -148,6 +148,8 @@ public final class ThreatScorer {
         // This server's own verdict, already a ban here: worth nothing more here, everything to the others.
         Map.entry(SecurityEventTypes.ATTACKER_BANNED, new Weighing(0, Doer.PROGRAM)),
         Map.entry(BanScope.SSH_ATTACKER_BANNED, new Weighing(0, Doer.PROGRAM)),
+        // Its lines were scored one by one as sshd wrote them: this one is for the spam service alone.
+        Map.entry(BanScope.SSH_SERVER_LOGIN_FAILED, new Weighing(0, Doer.PERHAPS_A_PERSON)),
         Map.entry(SecurityEventTypes.SSH_INVALID_USER, new Weighing(4, Doer.PROGRAM)),
         Map.entry(SecurityEventTypes.SSH_PASSWORD_FAILED, new Weighing(3, Doer.PERHAPS_A_PERSON)),
         Map.entry(SecurityEventTypes.SSH_PUBLICKEY_FAILED, new Weighing(1, Doer.PERHAPS_A_PERSON)),

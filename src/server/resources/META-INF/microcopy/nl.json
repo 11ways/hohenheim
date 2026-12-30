@@ -5012,11 +5012,11 @@
     "scope": "ban_cause"
   },
   "ban_refusal_known_panel": {
-    "text": "iemand die aangemeld was bij deze Hohenheim gebruikte die hiervandaan, laatst op {$date}",
+    "text": "iemand meldde zich hiervandaan aan bij deze Hohenheim of via SSH bij de server, laatst op {$date}",
     "scope": "violations"
   },
   "ban_refusal_known_site": {
-    "text": "iemand meldde zich hiervandaan aan bij een site, laatst op {$date}",
+    "text": "iemand meldde zich hiervandaan aan bij een site of via SFTP, laatst op {$date}",
     "scope": "violations"
   },
   "ban_refusal_known_elsewhere": {
@@ -28512,6 +28512,29 @@
     "text": "Hoe vaak per minuut deze client naar een adres mag vragen, en even vaak gebeurtenissen mag melden, meldingen mag terugnemen en de blokkades van andere servers mag opvragen, elk apart geteld. Laat leeg voor de standaard: 6.000 voor een vertrouwde client, 120 voor een andere.",
     "scope": "help"
   },
+  "kept_failing": {
+    "text": ".match {$days :integer} {$servers :integer}\none one {{Bleef mislukte aanmeldingen doen: {$count :integer} keer, op 1 dag, op 1 server}}\none * {{Bleef mislukte aanmeldingen doen: {$count :integer} keer, op 1 dag, op {$servers :integer} servers}}\n* one {{Bleef mislukte aanmeldingen doen: {$count :integer} keer, over {$days :integer} dagen, op 1 server}}\n* * {{Bleef mislukte aanmeldingen doen: {$count :integer} keer, over {$days :integer} dagen, op {$servers :integer} servers}}",
+    "scope": "ban_cause"
+  },
+  "kept_probing": {
+    "text": ".match {$days :integer} {$servers :integer}\none one {{Bleef zoeken naar zwakke plekken: {$count :integer} keer, op 1 dag, op 1 server}}\none * {{Bleef zoeken naar zwakke plekken: {$count :integer} keer, op 1 dag, op {$servers :integer} servers}}\n* one {{Bleef zoeken naar zwakke plekken: {$count :integer} keer, over {$days :integer} dagen, op 1 server}}\n* * {{Bleef zoeken naar zwakke plekken: {$count :integer} keer, over {$days :integer} dagen, op {$servers :integer} servers}}",
+    "scope": "ban_cause"
+  },
+  "ssh_server_login_failed": [
+    {
+      "text": "Mislukte aanmelding bij de server via SSH",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Kon zich 1 keer niet aanmelden bij de server via SSH}}\n* {{Kon zich {$count :integer} keer niet aanmelden bij de server via SSH}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Kon zich niet aanmelden bij de server via SSH",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
   "ssh_attacker_banned": [
     {
       "text": "Geblokkeerd voor SSH als aanvaller",

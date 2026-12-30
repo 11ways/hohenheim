@@ -12,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.ToLongFunction;
 
@@ -53,16 +54,16 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
 
         /**
          * AIDEV-NOTE: this score weighs what was seen at sites; a server's verdict on what an address did at its SSH
-         * bans by itself, over everything ({@link ReputationScore#bannedOverSsh}).
+         * bans by itself, over everything ({@link ReputationScore#bannedOverSsh}), and failed tries there are added up
+         * by the spam service, which knows who is vouched for ({@link SharedVerdicts}).
          */
         @NonNull Reported withoutSshVerdicts() {
-            Long verdicts = this.types.get(BanScope.SSH_ATTACKER_BANNED);
-            if (verdicts == null) {
-                return this;
-            }
             Map<String, Long> others = new LinkedHashMap<>(this.types);
-            others.remove(BanScope.SSH_ATTACKER_BANNED);
-            return new Reported(Math.max(0, this.count - verdicts), others);
+            long left = this.count;
+            for (String type : List.of(BanScope.SSH_ATTACKER_BANNED, BanScope.SSH_SERVER_LOGIN_FAILED)) {
+                left -= Objects.requireNonNullElse(others.remove(type), 0L);
+            }
+            return others.size() == this.types.size() ? this : new Reported(Math.max(0, left), others);
         }
 
         /** @return what they weigh together: one each, but for the types {@link ThreatScorer#reportedWeightOf} weighs more */

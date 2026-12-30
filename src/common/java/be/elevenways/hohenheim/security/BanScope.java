@@ -53,6 +53,9 @@ public enum BanScope {
      */
     public static final String SSH_ATTACKER_BANNED = "ssh.attacker_banned";
 
+    /** What a server reports of one failed try at its own SSH server, however many lines sshd wrote of it. */
+    public static final String SSH_SERVER_LOGIN_FAILED = "ssh.server_login_failed";
+
     /**
      * The event types whose crossing means the actor was attacking SSH, derived from core's
      * own constants rather than re-spelled here.
@@ -64,6 +67,7 @@ public enum BanScope {
         SecurityEventTypes.SSH_PREAUTH_ABORT,
         SecurityEventTypes.SSH_MAX_ATTEMPTS,
         SecurityEventTypes.SSH_PROTOCOL_ABUSE,
+        SSH_SERVER_LOGIN_FAILED,
         SSH_ATTACKER_BANNED);
 
     /** What a server reports of an address it banned over what only a program does, by where that was seen. */
