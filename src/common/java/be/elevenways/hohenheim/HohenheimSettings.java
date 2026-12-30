@@ -1168,10 +1168,11 @@ public class HohenheimSettings {
         public static final SettingDefinition<Integer> AUTO_BAN_BUDGET_PER_HOUR =
                 GROUP.buildSetting("auto_ban_budget_per_hour", Integer.class)
             .defaultValue(50)
-            .description("Maximum automatic bans over what this server sees itself in a "
-                + "sliding hour; when exhausted further auto-bans are suppressed and logged "
-                + "loudly, so a runaway trigger becomes a bounded incident instead of a mass "
-                + "ban of all visitors (minimum 1; manual bans are never limited)")
+            .description("Maximum automatic bans in a sliding hour of addresses this server saw misbehave that may "
+                + "still be ordinary visitors; when exhausted further ones are suppressed and logged loudly, so a "
+                + "mistake in a ban rule becomes a bounded incident instead of a mass ban of all visitors (minimum "
+                + "1). An address seen to do nothing but attack the sites is banned regardless, and "
+                + "manual bans are never limited")
             .build();
 
         // A normal hour brings some 17 over seven servers. A server that was away, or starts anew, catches up on a week

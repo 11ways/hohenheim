@@ -605,6 +605,13 @@ class StorageHealthJourneyTest {
                 StorageHealthSources.SMART, listing("sdb=WD-CCC") + ata("sdb", 0, 0, null, null)
                     .replace("\"passed\": true}", "\"passed\": false}").replace("@@exit 0", "@@exit 8"), 0,
                 List.of("WD-CCC failing")),
+            Arguments.of("smart: a Seagate packs three counts in attribute 188 (0x100010001) and two in 197 (0x70000):"
+                    + " one timeout and no sector waiting now", StorageHealthSources.SMART, listing("sdb=ZVT-1")
+                    + seagate("sdb", 4295032833L), 0, List.of("ZVT-1 watch 188=1 197=0")),
+            Arguments.of("smart: the same number from a maker whose packing is not known is shown and judges nothing",
+                StorageHealthSources.SMART, listing("sdb=WD-CCC") + seagate("sdb", 4295032833L)
+                    .replace("ST16000NM001G-2KK103", "WDC WD80EFZZ-68BTXN0").replace("458752", "0"), 0,
+                List.of("WD-CCC healthy 197=0 unclear 188=4295032833")),
             Arguments.of("smart: a drive's temperature and its own limit, recorded from a Samsung SSD 860 EVO: its SCT"
                     + " temperature history's limit states 70", StorageHealthSources.SMART,
                 listing("sda=S3YZNB0K") + parts("sda", 0, SAMSUNG_860), 0, List.of("S3YZNB0K healthy temp=36/70")),
@@ -1143,6 +1150,25 @@ class StorageHealthJourneyTest {
                     HohenheimSlugs.ADMIN)))
                     .as("step 12: the page's read, flat").isEqualTo(fewerPage);
                 assertThat(steady).as("step 12: a steady sweep writes no drive").isZero();
+
+                // 13. The build before this one read a Seagate's three packed counts as one and alerted: the next
+                //     reading takes that back by itself, accepts what it reads, and a count that rises alerts again.
+                Row misread = hosts.findById(id);
+                StorageDevice wrong = StorageDevice.ofSmart(StorageHealthSources.SMART.id(), "ZVT-1", new DriveSmart(
+                    Map.of(DriveCounter.COMMAND_TIMEOUT, 4295032833L), Map.of(DriveCounter.COMMAND_TIMEOUT, 0L),
+                    Now.instant(), null, null, null));
+                HostStorage.record(misread, List.of(wrong), Now.instant());
+                hosts.save(misread);
+                HostAlerts.of(misread).judge(wrong.key(), StorageHealth.REPLACE_SOON, StorageHealth::ofToken, "seed",
+                    null, null);
+                assertThat(latches(id)).as("step 13: alerted").contains("ZVT-1=replace_soon");
+                sweep(DRIVES, null, smart(listing("sda=ZVT-1") + seagate("sda", 4295032833L)));
+                assertThat(latches(id)).as("step 13: taken back").contains("ZVT-1=watch");
+                assertThat(rows(id)).as("step 13: one timeout, read as one").anyMatch(row -> row.startsWith(
+                    "Drive ZVT-1: Watch. Commands that timed out: 1, unchanged since "));
+                sweep(DRIVES, null, smart(listing("sda=ZVT-1") + seagate("sda", 4295098370L)));
+                assertThat(rows(id)).as("step 13: a real rise").anyMatch(row -> row.startsWith(
+                    "Drive ZVT-1: Replace soon. Commands that timed out rose from 1 to 2 since "));
             } finally {
                 Notifications.install(null);
                 FakeTransport.reset();
@@ -1295,6 +1321,14 @@ class StorageHealthJourneyTest {
             }
             """.formatted(longPassed == Boolean.FALSE ? 64 : 0, node, node, status, reallocated, reallocated, pending,
                 pending, longTest) + "@@exit " + (longPassed == Boolean.FALSE ? 64 : 0) + "\n";
+    }
+
+    /** @return what the SMART lines print for a clean Seagate whose attribute 188 reads {@code timeouts} raw */
+    private static String seagate(String node, long timeouts) {
+        return ata(node, 458752, 0, null, null).replace("WDC WD80EFZZ-68BTXN0", "ST16000NM001G-2KK103")
+            .replace("\"Command_Timeout\", \"value\": 100, \"worst\": 100, \"thresh\": 0,\n      \"raw\": {\"value\": 0",
+                "\"Command_Timeout\", \"value\": 100, \"worst\": 100, \"thresh\": 0,\n      \"raw\": {\"value\": "
+                    + timeouts);
     }
 
     /** One sweep of a host: its storage read as {@code parts} print, and the drive inventory as given (null: none). */
@@ -1514,6 +1548,17 @@ class StorageHealthJourneyTest {
                 if (device.tool() != null) {
                     words.append('(').append(device.tool()).append(')');
                 }
+            }
+            DriveSmart smart = device.smart();
+            if (smart != null && (smart.counters().getOrDefault(DriveCounter.COMMAND_TIMEOUT, 0L) > 0
+                    || !smart.unclear().isEmpty())) {
+                for (DriveCounter counter : List.of(DriveCounter.COMMAND_TIMEOUT, DriveCounter.PENDING)) {
+                    if (smart.counters().containsKey(counter)) {
+                        words.append(' ').append(counter.attribute()).append('=').append(smart.counters().get(counter));
+                    }
+                }
+                smart.unclear().forEach((counter, raw) -> words.append(" unclear ").append(counter.attribute())
+                    .append('=').append(raw));
             }
             DriveTemperature heat = device.temperature();
             if (heat != null) {

@@ -88,23 +88,23 @@ class SecurityEventTypeLabelsTest {
     }
 
     /**
-     * A ban's reason is what tipped it in words: "Tried 40 names this server does not serve", never the
+     * A ban's reason is what tipped it in words: "Asked 40 times for names this server does not serve", never the
      * score only the scorer can read; a reason stored before that reads as its event instead.
      */
     @Test
     void aBanReasonSaysWhatTippedIt() {
         ShippedCatalogs catalogs = new ShippedCatalogs();
 
-        // 1. A domain-miss sweep's cause counts the names, singular and plural, in both locales.
+        // 1. A domain-miss sweep's cause counts the requests, singular and plural, in both locales.
         assertThat(HohenheimSecurity.causeOf(SecurityEventTypes.DOMAIN_MISS, 40)
             .resolve(LocaleChain.ofTags("en"), catalogs))
-            .as("step 1: the reason as a sentence").isEqualTo("Tried 40 names this server does not serve");
+            .as("step 1: the reason as a sentence").isEqualTo("Asked 40 times for names this server does not serve");
         assertThat(HohenheimSecurity.causeOf(SecurityEventTypes.DOMAIN_MISS, 1)
             .resolve(LocaleChain.ofTags("en"), catalogs))
-            .as("step 1: one name reads singular").isEqualTo("Tried 1 name this server does not serve");
+            .as("step 1: one request reads singular").isEqualTo("Asked once for a name this server does not serve");
         assertThat(HohenheimSecurity.causeOf(SecurityEventTypes.DOMAIN_MISS, 40)
             .resolve(LocaleChain.ofTags("nl"), catalogs))
-            .as("step 1: and in Dutch").isEqualTo("Vroeg naar 40 namen die deze server niet bedient");
+            .as("step 1: and in Dutch").isEqualTo("Vroeg 40 keer naar namen die deze server niet bedient");
 
         // 2. A type this application describes nowhere still reads as a sentence, naming its own spelling.
         assertThat(HohenheimSecurity.causeOf("ws.something_new", 5).resolve(LocaleChain.ofTags("en"), catalogs))
@@ -116,7 +116,7 @@ class SecurityEventTypeLabelsTest {
         Microcopy legacy = HohenheimSecurity.legacyCause("score 26 over threshold", SecurityEventTypes.DOMAIN_MISS);
         assertThat(legacy).as("step 3: the legacy line is recognised").isNotNull();
         assertThat(legacy.resolve(LocaleChain.ofTags("en"), catalogs))
-            .as("step 3: and read as its event").isEqualTo("Tried names this server does not serve");
+            .as("step 3: and read as its event").isEqualTo("Asked for names this server does not serve");
         assertThat(legacy.resolve(LocaleChain.ofTags("nl"), catalogs))
             .as("step 3: and in Dutch").isEqualTo("Vroeg naar namen die deze server niet bedient");
         assertThat(HohenheimSecurity.legacyCause("score 26 over threshold", "ws.something_new")

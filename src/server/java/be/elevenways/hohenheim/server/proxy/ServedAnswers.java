@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.hohenheim.server.proxy.signal.RequestSignal.Answer;
 import be.elevenways.hohenheim.server.proxy.signal.RequestSignals;
+import be.elevenways.hohenheim.server.security.AnsweredVisitors;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.security.SharedReports;
 import be.elevenways.hohenheim.server.security.ThreatScorer;
@@ -15,6 +16,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What a visitor's request earns once it is answered: a signal it set off is a security event, a good answer the site
@@ -37,6 +39,9 @@ final class ServedAnswers {
 
     /** Set once the request passed every gate and went to the site, so the answer is the site's. */
     private static final AttachmentKey<Boolean> REACHED_SITE = AttachmentKey.create(Boolean.class);
+
+    /** The answers that refuse what was asked, whoever gives them; a 401 only asks the visitor to sign in. */
+    private static final Set<Integer> REFUSALS = Set.of(403, 404, 405, 410);
 
     private ServedAnswers() {
     }
@@ -78,11 +83,18 @@ final class ServedAnswers {
         }
         int status = exchange.getStatusCode();
         boolean bySite = exchange.getAttachment(REACHED_SITE) != null;
+        boolean good = (status >= 200 && status < 300) || status == 304;
+        boolean gaveIt = good && served && bySite && exchange.isResponseComplete() && exchange.getConnection().isOpen();
+        // Before any signal: what it was answered is kept whatever our own rules make of the request.
+        if (gaveIt) {
+            AnsweredVisitors.INSTANCE.served(clientIp);
+        } else if (!served || REFUSALS.contains(status)) {
+            AnsweredVisitors.INSTANCE.refused(clientIp, hostname, asked.canonical());
+        }
         RequestSignals.Judged judged = RequestSignals.judge(method, asked.canonical(),
             new Answer(status, exchange.getResponseHeaders(), !bySite && (status == 401 || status == 403)));
         if (judged == null) {
-            boolean good = (status >= 200 && status < 300) || status == 304;
-            if (good && served && bySite && exchange.isResponseComplete() && exchange.getConnection().isOpen()) {
+            if (gaveIt) {
                 HohenheimSecurity.scorer().recordHit(clientIp);
             }
             return;

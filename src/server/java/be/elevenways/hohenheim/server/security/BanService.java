@@ -170,7 +170,9 @@ public final class BanService {
     // trusted reporter or a spamservice bug must not convert into a mass ban
     // of all visitors: the budget turns that into a bounded incident with a
     // loud log signal. Manual admin bans go through createBan directly and
-    // are deliberately never budget-limited.
+    // are deliberately never budget-limited, and neither is a ban of an address
+    // that was established to do nothing but attack (attackerBan): fifty of
+    // those in an hour are fifty attackers, and the fifty-first is one too.
     //
     // AIDEV-NOTE: two budgets, never one: a busy hour on another server must not use up what this server may ban over
     // what it sees itself, and its own attackers must not hold up what the others found.
@@ -479,7 +481,8 @@ public final class BanService {
      * Automatic-ban entry point of what THIS server saw (threat scorer): create a ban that lasts as {@link BanLadder}
      * says, for the caller's reason, as wide as {@link BanLadder#sentenceOf} says. Idempotent
      * for an actor a ban as wide refuses already, a no-op when bans are disabled, and subject
-     * to the global {@code security.auto_ban_budget_per_hour} budget.
+     * to the global {@code security.auto_ban_budget_per_hour} budget: the visitor may be one a rule of ours is wrong
+     * about.
      *
      * Returns before the ban exists: the lookup, the row and the kernel element are the ban
      * writer's work (see the class note), and {@link #awaitPendingWrites} is the seam for a
@@ -491,6 +494,15 @@ public final class BanService {
     public void autoBan(@NonNull String ip, @Nullable String eventType, BanLadder.@NonNull Suspect suspect,
                         @NonNull String reason) {
         this.queueAutoBan(ip, eventType, BanScope.forEventType(eventType), suspect, OWN_EVIDENCE, reason);
+    }
+
+    /**
+     * {@link #autoBan} of an address that did nothing here but attack ({@link AnsweredVisitors#onlyAttacked}), which
+     * no budget holds back: many attackers at once are no fault of ours.
+     */
+    void attackerBan(@NonNull String ip, @NonNull String eventType, @NonNull String reason) {
+        this.queueAutoBan(ip, eventType, BanScope.forEventType(eventType), BanLadder.Suspect.PROGRAM, ONLY_ATTACKED,
+            reason);
     }
 
     /**
@@ -514,8 +526,13 @@ public final class BanService {
      *
      * @param counted over how long the shared database counts it, zero for what this server saw itself
      * @param newest  when the last of it was seen, null for just now or not told
+     * @param onlyAttacked whether the address was established to do nothing here but attack
      */
-    record Reports(@NonNull Duration counted, @Nullable Instant newest) {
+    record Reports(@NonNull Duration counted, @Nullable Instant newest, boolean onlyAttacked) {
+
+        Reports(@NonNull Duration counted, @Nullable Instant newest) {
+            this(counted, newest, false);
+        }
 
         /** @return how long a person's lift holds a ban over it off */
         private @NonNull Duration heldOffByALift() {
@@ -524,6 +541,12 @@ public final class BanService {
     }
 
     private static final Reports OWN_EVIDENCE = new Reports(Duration.ZERO, null);
+    private static final Reports ONLY_ATTACKED = new Reports(Duration.ZERO, null, true);
+
+    /** @return the budget a ban spends, null for one no budget holds back */
+    private @Nullable HourlyBudget budgetOf(@Nullable String eventType, @NonNull Reports reports) {
+        return reports.onlyAttacked() ? null : REPUTATION.equals(eventType) ? this.shared : this.own;
+    }
 
     /**
      * {@link #reputationBan} over one server's verdict, for an address that never came here ({@link SharedVerdicts});
@@ -616,7 +639,7 @@ public final class BanService {
                               @NonNull String reason, boolean rollbackOnNftFailure) {
         Duration liftHolds = reports.heldOffByALift();
         BanModel bans = Models.get(BanModel.class);
-        HourlyBudget hour = REPUTATION.equals(eventType) ? this.shared : this.own;
+        HourlyBudget hour = budgetOf(eventType, reports);
         if (findActiveBan(bans, normalized, BanScope.EVERYTHING) != null) {
             return true;
         }
@@ -652,9 +675,11 @@ public final class BanService {
             }
 
             long now = this.clock.getAsLong();
-            int budget = hour.allowed();
-            hour.prune(now);
-            if (hour.made.size() >= budget) {
+            int budget = hour == null ? 0 : hour.allowed();
+            if (hour != null) {
+                hour.prune(now);
+            }
+            if (hour != null && hour.made.size() >= budget) {
                 room = false;
                 hour.suppressed++;
                 if (!hour.warned) {
@@ -669,7 +694,9 @@ public final class BanService {
                 try {
                     createBanNormalized(bans, normalized, whyShort(reasonOf(reason, verdict.time()), use),
                         BanModel.SOURCE_AUTO, eventType, verdict.scope(), length, verdict, rollbackOnNftFailure);
-                    hour.made.addLast(now);
+                    if (hour != null) {
+                        hour.made.addLast(now);
+                    }
                     banned = true;
                 } catch (RuntimeException e) {
                     if (!rollbackOnNftFailure) {
@@ -679,7 +706,7 @@ public final class BanService {
                 }
             }
         }
-        if (exhaustedBudget > 0) {
+        if (hour != null && exhaustedBudget > 0) {
             notifyBudgetExhausted(hour.name, exhaustedBudget);
         }
         if (banned) {

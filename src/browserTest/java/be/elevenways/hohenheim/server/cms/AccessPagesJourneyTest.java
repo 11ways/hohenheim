@@ -115,7 +115,7 @@ class AccessPagesJourneyTest extends HohenheimHttpTestBase {
         String legacyRow = now.substring(now.indexOf("203.0.113.43"));
         assertThat(legacyRow.substring(0, Math.min(legacyRow.length(), 1500)))
             .as("step 2: the old score line reads as its event, without a count it never recorded")
-            .contains("Tried names this server does not serve");
+            .contains("Asked for names this server does not serve");
         assertThat(now).as("step 2: the score and the old wording are gone")
             .doesNotContain("score 26 over threshold").doesNotContain("Went over the limit");
         String rendered = now.replaceAll("(?s)<script.*?</script>", "");

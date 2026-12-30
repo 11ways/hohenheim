@@ -5029,7 +5029,7 @@
       "scope": "security_event_type"
     },
     {
-      "text": ".match {$count :integer}\none {{Vroeg naar 1 naam die deze server niet bedient}}\n* {{Vroeg naar {$count :integer} namen die deze server niet bedient}}",
+      "text": ".match {$count :integer}\none {{Vroeg 1 keer naar een naam die deze server niet bedient}}\n* {{Vroeg {$count :integer} keer naar namen die deze server niet bedient}}",
       "scope": "ban_cause"
     },
     {
@@ -16059,7 +16059,7 @@
   "settings.hohenheim.roles.stacks.label": "Stacksrol",
   "settings.hohenheim.roles.stacks.help": "Draait beheerde Docker-stacks en vereist een bereikbare Docker-daemon, die bij het opstarten gecontroleerd wordt.",
   "settings.hohenheim.security.auto_ban_budget_per_hour.label": "Auto-banbudget",
-  "settings.hohenheim.security.auto_ban_budget_per_hour.help": "Maximaal aantal automatische blokkades binnen een schuivend uur over wat deze server zelf ziet, waarna verdere onderdrukt en gelogd worden; minimaal 1. Blokkades over wat de andere servers meldden, hebben een eigen budget, en handmatige blokkades worden nooit beperkt.",
+  "settings.hohenheim.security.auto_ban_budget_per_hour.help": "Maximaal aantal automatische blokkades binnen een schuivend uur van adressen die deze server zag misgaan maar die toch gewone bezoekers kunnen zijn, waarna verdere worden overgeslagen en gelogd; minimaal 1. Zo kan een fout in een regel niet iedereen blokkeren. Een adres dat de sites hier zichtbaar alleen maar aanvalt, wordt geblokkeerd wat dit getal ook zegt, en telt nooit mee. Blokkades over wat de andere servers meldden, hebben een eigen budget, en handmatige blokkades worden nooit beperkt.",
   "settings.hohenheim.security.auto_ban_ttl_hours.label": "Eerste verbanning van een programma",
   "settings.hohenheim.security.auto_ban_ttl_hours.help": "Hoe lang de eerste automatische verbanning van een adres duurt wanneer alleen een programma doet wat het deed: wachtwoordbestanden opvragen, gebruikersnamen proberen, sneller fout aanmelden dan iemand typt.",
   "settings.hohenheim.security.auto_ban_person_hours.label": "Eerste verbanning van wie een persoon kan zijn",
@@ -19371,11 +19371,11 @@
     "scope": "alert"
   },
   "auto_ban_budget_subject": {
-    "text": "Automatische bans zijn gepauzeerd",
+    "text": "Bans van mogelijke bezoekers zijn gepauzeerd",
     "scope": "alert"
   },
   "auto_ban_budget_body": {
-    "text": ".match {$budget :integer}\none {{Er is het voorbije uur 1 automatische ban gemaakt, het maximum, dus nieuwe worden overgeslagen tot die een uur oud is. Een trigger kan op hol geslagen zijn, of zijn gebeurtenissen kunnen vervalst zijn. Handmatige bans werken nog.}}\n* {{Er zijn het voorbije uur {$budget :integer} automatische bans gemaakt, het maximum, dus nieuwe worden overgeslagen tot de oudste een uur oud is. Een trigger kan op hol geslagen zijn, of zijn gebeurtenissen kunnen vervalst zijn. Handmatige bans werken nog.}}",
+    "text": ".match {$budget :integer}\none {{Er is het voorbije uur 1 adres verbannen dat een gewone bezoeker kan zijn, het maximum, dus andere worden overgeslagen tot die ban een uur oud is. Een regel kan zich in hen vergissen. Adressen die zichtbaar niets anders doen dan aanvallen, worden nog altijd verbannen, en handmatige bans werken nog.}}\n* {{Er zijn het voorbije uur {$budget :integer} adressen verbannen die gewone bezoekers kunnen zijn, het maximum, dus andere worden overgeslagen tot de oudste ban een uur oud is. Een regel kan zich in hen vergissen. Adressen die zichtbaar niets anders doen dan aanvallen, worden nog altijd verbannen, en handmatige bans werken nog.}}",
     "scope": "alert"
   },
   "dns_secondaries_stale": {
@@ -23933,6 +23933,7 @@
   "drive_counter_198": {"text": "Sectoren die niet gelezen konden worden", "scope": "storage_health"},
   "drive_counter_rose": {"text": "{$words}. {$counter} stegen van {$from :integer} naar {$to :integer} sinds {$since :date style=numeric}", "scope": "storage_health"},
   "drive_counter_stands": {"text": "{$words}. {$counter}: {$count :integer}, ongewijzigd sinds {$since :date style=numeric}", "scope": "storage_health"},
+  "drive_counter_unclear": {"text": "{$words}. {$counter}: de schijf geeft {$raw :integer}, meerdere cijfers in een die hier niet gelezen kunnen worden, dus het telt niet mee", "scope": "storage_health"},
   "drive_short_test_failed": {"text": "{$words}. De korte zelftest faalde bij {$at :percent}", "scope": "storage_health"},
   "drive_long_test_failed": {"text": "{$words}. De lange zelftest faalde bij {$at :percent}", "scope": "storage_health"},
   "drive_bay_slot": {"text": "{$slot}", "scope": "storage_health"},

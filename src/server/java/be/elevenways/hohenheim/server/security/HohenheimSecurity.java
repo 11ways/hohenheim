@@ -164,8 +164,14 @@ public final class HohenheimSecurity {
             return;   // scoring stays observability; the BAN is enforcement
         }
         String seen = HohenheimViolations.textOf(causeOf(crossing.type(), crossing.events()));
-        BanService.INSTANCE.autoBan(crossing.ip(), crossing.type(), crossing.suspect(), crossing.fast()
-            ? HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of("fast").withArg("cause", seen)) : seen);
+        String reason = crossing.fast()
+            ? HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of("fast").withArg("cause", seen)) : seen;
+        if (crossing.suspect() == BanLadder.Suspect.PROGRAM && AnsweredVisitors.INSTANCE.onlyAttacked(crossing.ip(),
+                Duration.ofSeconds(SCORER.windowSeconds()))) {
+            BanService.INSTANCE.attackerBan(crossing.ip(), crossing.type(), reason);
+        } else {
+            BanService.INSTANCE.autoBan(crossing.ip(), crossing.type(), crossing.suspect(), reason);
+        }
     }
 
     /**
@@ -182,7 +188,7 @@ public final class HohenheimSecurity {
 
     /**
      * What tipped an automatic ban for each type, by the same copy key as its label: a sentence counting the
-     * events ("Tried {$count} names this server does not serve"). Drift-tested beside the labels.
+     * events ("Asked {$count} times for names this server does not serve"). Drift-tested beside the labels.
      */
     static final Map<String, Microcopy> EVENT_CAUSES;
 

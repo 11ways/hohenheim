@@ -33,7 +33,7 @@ public final class FirewallAttention {
     }
 
     /**
-     * Automatic bans are paused: the last hour made as many as its budget allows, so new ones are skipped until the
+     * Bans of possible visitors are paused: the last hour made as many as its budget allows, so more are skipped until the
      * oldest is an hour old. AUTO_BAN_BUDGET_EXHAUSTED's condition, in the alert's own words, for as long as it lasts.
      */
     static @Nullable AttentionItem autoBanBudget(BanService.@NonNull AutoBanBudget budget) {

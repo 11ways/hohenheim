@@ -481,6 +481,9 @@ public final class StorageHealthSources {
 
         private static final Pattern ASLEEP = Pattern.compile("Device is in (STANDBY|SLEEP)( \\S+)? mode");
 
+        /** A Seagate model as the drive names it: "ST8000VN0022-2EL112", "Seagate BarraCuda ...". */
+        private static final Pattern SEAGATE_MODEL = Pattern.compile("^(Seagate\\b|ST\\d{3,}[A-Z]{2})");
+
         private static final int CANNOT_ASK = 1;
 
         private static final int CANNOT_OPEN = 1 << 1;
@@ -721,12 +724,15 @@ public final class StorageHealthSources {
                     : StorageDevice.judged(ID, disk, StorageHealth.HEALTHY, null, null);
             }
             Map<DriveCounter, Long> counters = new EnumMap<>(DriveCounter.class);
+            Map<DriveCounter, Long> unclear = new EnumMap<>(DriveCounter.class);
+            boolean seagate = madeBySeagate(read);
             for (Object entry : table) {
                 if (entry instanceof Map<?, ?> attribute && attribute.get("id") instanceof Number id
                         && attribute.get("raw") instanceof Map<?, ?> raw && raw.get("value") instanceof Number value) {
                     DriveCounter counter = DriveCounter.ofAttribute(id.intValue());
                     if (counter != null) {
-                        counters.put(counter, value.longValue());
+                        Long count = counter.countIn(value.longValue(), seagate);
+                        (count == null ? unclear : counters).put(counter, count == null ? value.longValue() : count);
                     }
                 }
             }
@@ -762,7 +768,13 @@ public final class StorageHealthSources {
                 && status.get("value") instanceof Number value && (value.intValue() >> 4) == 0xf
                 && status.get("remaining_percent") instanceof Number left ? left.intValue() : null;
             return StorageDevice.ofSmart(ID, disk, new DriveSmart(counters, counters, null, shortTest, longTest,
-                running));
+                running, unclear));
+        }
+
+        /** @return whether the drive names itself one of Seagate's: by smartctl's family, else by its model */
+        private static boolean madeBySeagate(@NonNull Map<?, ?> read) {
+            return read.get("model_family") instanceof String family && family.startsWith("Seagate")
+                || read.get("model_name") instanceof String model && SEAGATE_MODEL.matcher(model).find();
         }
 
         /**

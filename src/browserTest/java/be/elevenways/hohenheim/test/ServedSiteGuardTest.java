@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.security.AnsweredVisitors;
 import be.elevenways.hohenheim.server.security.BanLadder;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
@@ -399,6 +400,74 @@ class ServedSiteGuardTest {
             crawler.askTimes(26, "GET", PLAIN, "/xmlrpc.php", 404);
             assertThat(crawler.score()).as("step 4: a crawler").isZero();
         }
+    }
+
+    /**
+     * Many attackers at once are all banned, while what a wrong rule could hold against ordinary visitors stays within
+     * the hourly budget.
+     */
+    @Test
+    void everyAttackerOfABusyHourIsBannedAndPossibleVisitorsAreNot() throws Exception {
+        long hours = Duration.ofHours(2).toMillis();
+        AnsweredVisitors.INSTANCE.resetForTests(Now.millis() - hours);
+        Integer budget = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR);
+        Duration start = Now.offset();
+        try (Visitor reader = new Visitor("203.0.113.80"); Visitor late = new Visitor("203.0.113.81")) {
+            // 1. Two addresses read a page here, and ten minutes later do what a ban rule holds against them, however
+            //    many different things they ask for: the first spends the hour's last ban, the second is left alone.
+            reader.askTimes(1, "GET", PLAIN, "/about", 200);
+            late.askTimes(1, "GET", PLAIN, "/about", 200);
+            Now.setOffset(start.plus(Duration.ofMinutes(10)));
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR,
+                BanService.INSTANCE.autoBanBudget().made() + 1);
+            attack(reader);
+            assertThat(reader.banned()).as("step 1: within the budget").isEqualTo("Asked for 3 files no visitor asks for");
+            attack(late);
+            assertThat(late.banned()).as("step 1: past it").isNull();
+            assertThat(BanService.INSTANCE.autoBanBudget().exhausted()).as("step 1: spent").isTrue();
+
+            // 2. While others are served, two addresses that only attack, one of them loading the front page first:
+            //    both banned all the same.
+            late.askTimes(1, "GET", PLAIN, "/about", 200);
+            for (String ip : List.of("203.0.113.82", "203.0.113.83")) {
+                try (Visitor attacker = new Visitor(ip)) {
+                    if (ip.endsWith("83")) {
+                        attacker.askTimes(1, "GET", PLAIN, "/", 200);
+                    }
+                    attack(attacker);
+                    assertThat(attacker.banned()).as("step 2: %s", ip)
+                        .isEqualTo("Asked for 3 files no visitor asks for");
+                }
+            }
+
+            // 3. Three probes and nothing else say too little: a visitor of a broken site may have asked for them.
+            try (Visitor unsure = new Visitor("203.0.113.84")) {
+                unsure.askTimes(3, "GET", PLAIN, "/.env", 404);
+                assertThat(unsure.banned()).as("step 3: one thing, asked three times").isNull();
+            }
+
+            // 4. A server that just started, and one that serves nobody, cannot tell an attacker from a visitor.
+            AnsweredVisitors.INSTANCE.resetForTests(Now.millis());
+            late.askTimes(1, "GET", PLAIN, "/about", 200);
+            try (Visitor early = new Visitor("203.0.113.85"); Visitor alone = new Visitor("203.0.113.86")) {
+                attack(early);
+                assertThat(early.banned()).as("step 4: just started").isNull();
+                AnsweredVisitors.INSTANCE.resetForTests(Now.millis() - hours);
+                attack(alone);
+                assertThat(alone.banned()).as("step 4: nobody is served").isNull();
+            }
+        } finally {
+            Now.setOffset(start);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.AUTO_BAN_BUDGET_PER_HOUR, budget);
+        }
+    }
+
+    /** Asks for eight paths nothing answers and three files no visitor asks for. */
+    private static void attack(Visitor visitor) throws IOException {
+        for (int path = 1; path <= 8; path++) {
+            visitor.askTimes(1, "GET", PLAIN, "/old-" + path, 404);
+        }
+        visitor.askTimes(3, "GET", PLAIN, "/.env", 404);
     }
 
     @Test

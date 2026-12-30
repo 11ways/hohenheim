@@ -683,9 +683,9 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             //    the alert's words, leading to the blocked addresses; nothing while there is room.
             AttentionItem paused = FirewallAttention.autoBanBudget(new BanService.AutoBanBudget(50, 50, 3));
             assertThat(paused).as("step 3: a spent budget raises an item").isNotNull();
-            assertThat(say(paused.title())).as("step 3: titled as the alert").isEqualTo("Automatic bans are paused");
+            assertThat(say(paused.title())).as("step 3: titled as the alert").isEqualTo("Bans of possible visitors are paused");
             assertThat(say(paused.detail())).as("step 3: saying how many the hour allows")
-                .startsWith("50 automatic bans were made in the last hour");
+                .startsWith("50 addresses that may be ordinary visitors were banned in the last hour");
             assertThat(say(paused.action())).as("step 3: with the way to them").isEqualTo("Open blocked addresses");
             assertThat(paused.target().toUrl()).as("step 3: the blocked addresses").isEqualTo("/admin/bans");
             assertThat(FirewallAttention.autoBanBudget(new BanService.AutoBanBudget(50, 49, 0)))

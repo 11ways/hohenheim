@@ -1012,14 +1012,17 @@ successfully resolved addresses protected, and a resolved IPv6 address protects
 its whole /64. Because v6
 bans cover a /64, a protected address ANYWHERE inside a /64 vetoes banning
 that entire range. Finally, automatic
-bans have a budget per sliding hour, enforced at the ban-service funnel so
-every trigger is covered: `auto_ban_budget_per_hour` (default 50) for what this
+bans of addresses that may be ordinary visitors have a budget per sliding hour, enforced at the ban-service
+funnel so every trigger is covered: `auto_ban_budget_per_hour` (default 50) for what this
 server sees itself, and `shared_ban_budget_per_hour` (default 3000) for what the
-other servers reported, so neither uses up the other's and a compromised trusted
+other servers reported, so neither uses up the other's and a mistake in a ban rule, a compromised trusted
 reporter or a spamservice bug cannot convert into a mass ban of every visitor.
-Bans taken over from the other servers wait for room and are made later; for the
-others, the next applies. Exhausting the budget suppresses
-further automatic bans until the window resets and is logged loudly (slog
+An address that did nothing here but attack (refused at least eight different things within the scoring window, no
+good answer before it and at most half as many good answers inside it, `AnsweredVisitors`) is banned regardless and
+spends nothing; that is only said of an address once the server remembers an hour of answers and served somebody
+else in that window, so a start or an outage falls back to the budget, as does an address seen at SSH alone. Bans taken over from the other servers wait for
+room and are made later; for the others, the next applies. Exhausting the budget suppresses
+further bans of its kind until the window has room again and is logged loudly (slog
 `security.auto_ban_budget_exceeded`, once per window, plus a tally of the
 suppressed attempts) -- and, once per window, notified to the configured
 notification channels (`auto_ban_budget_exhausted`). Manual bans from the

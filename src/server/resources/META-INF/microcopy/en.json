@@ -5029,11 +5029,11 @@
       "scope": "security_event_type"
     },
     {
-      "text": ".match {$count :integer}\none {{Tried 1 name this server does not serve}}\n* {{Tried {$count :integer} names this server does not serve}}",
+      "text": ".match {$count :integer}\none {{Asked once for a name this server does not serve}}\n* {{Asked {$count :integer} times for names this server does not serve}}",
       "scope": "ban_cause"
     },
     {
-      "text": "Tried names this server does not serve",
+      "text": "Asked for names this server does not serve",
       "scope": "ban_cause",
       "target": "uncounted"
     }
@@ -16059,7 +16059,7 @@
   "settings.hohenheim.roles.stacks.label": "Stacks role",
   "settings.hohenheim.roles.stacks.help": "Runs managed Docker stacks and requires a reachable Docker daemon, which is probed at boot.",
   "settings.hohenheim.security.auto_ban_budget_per_hour.label": "Automatic ban budget",
-  "settings.hohenheim.security.auto_ban_budget_per_hour.help": "Maximum automatic bans within a sliding hour over what this server sees itself, after which further ones are suppressed and logged; minimum 1. Bans over what the other servers reported have a budget of their own, and manual bans are never limited.",
+  "settings.hohenheim.security.auto_ban_budget_per_hour.help": "Maximum automatic bans within a sliding hour of addresses this server saw misbehave but that may still be ordinary visitors, after which further ones are skipped and logged; minimum 1. It keeps a mistake in a ban rule from banning everybody. An address seen to do nothing but attack the sites here is banned whatever this number says and never counts, bans over what the other servers reported have a budget of their own, and manual bans are never limited.",
   "settings.hohenheim.security.auto_ban_ttl_hours.label": "First ban of a program",
   "settings.hohenheim.security.auto_ban_ttl_hours.help": "How long the first automatic ban of an address lasts when only a program does what it did: ask for password files, try sign-in names, fail to sign in faster than a person types.",
   "settings.hohenheim.security.auto_ban_person_hours.label": "First ban of what may be a person",
@@ -19371,11 +19371,11 @@
     "scope": "alert"
   },
   "auto_ban_budget_subject": {
-    "text": "Automatic bans are paused",
+    "text": "Bans of possible visitors are paused",
     "scope": "alert"
   },
   "auto_ban_budget_body": {
-    "text": ".match {$budget :integer}\none {{1 automatic ban was made in the last hour, the most allowed, so new ones are skipped until it is an hour old. A trigger may be running away, or its events may be poisoned. Manual bans still work.}}\n* {{{$budget :integer} automatic bans were made in the last hour, the most allowed, so new ones are skipped until the oldest is an hour old. A trigger may be running away, or its events may be poisoned. Manual bans still work.}}",
+    "text": ".match {$budget :integer}\none {{1 address that may be an ordinary visitor was banned in the last hour, the most allowed, so more like it are skipped until that ban is an hour old. A ban rule may be wrong about them. Addresses seen to do nothing but attack are still banned, and manual bans still work.}}\n* {{{$budget :integer} addresses that may be ordinary visitors were banned in the last hour, the most allowed, so more like them are skipped until the oldest ban is an hour old. A ban rule may be wrong about them. Addresses seen to do nothing but attack are still banned, and manual bans still work.}}",
     "scope": "alert"
   },
   "dns_secondaries_stale": {
@@ -23933,6 +23933,7 @@
   "drive_counter_198": {"text": "Sectors that could not be read", "scope": "storage_health"},
   "drive_counter_rose": {"text": "{$words}. {$counter} rose from {$from :integer} to {$to :integer} since {$since :date style=numeric}", "scope": "storage_health"},
   "drive_counter_stands": {"text": "{$words}. {$counter}: {$count :integer}, unchanged since {$since :date style=numeric}", "scope": "storage_health"},
+  "drive_counter_unclear": {"text": "{$words}. {$counter}: the drive gives {$raw :integer}, several figures in one that this does not know how to read, so it is not judged", "scope": "storage_health"},
   "drive_short_test_failed": {"text": "{$words}. The short self-test failed at {$at :percent}", "scope": "storage_health"},
   "drive_long_test_failed": {"text": "{$words}. The long self-test failed at {$at :percent}", "scope": "storage_health"},
   "drive_bay_slot": {"text": "{$slot}", "scope": "storage_health"},
