@@ -195,7 +195,7 @@ on kuifje and robbedoes 2026-11-08, pinned), `M003_CertificateSigningRequests` (
 (`2026_11_24_000001`, all three applied on starfleet, robbedoes and kuifje 2026-11-24, pinned) and
 `M008_StreamPortLists` (`2026_11_25_000001`, applied on starfleet, robbedoes and kuifje 2026-11-25, pinned), then
 M009 to M032, published and pinned (`HohenheimMigration`'s doc says where each was applied);
-`M033_SystemUpdates` is the one open migration, where a schema change goes. The baseline is
+M033 (`M033_SystemUpdates`) is published too, so a schema change starts a new one, `M034_...`. The baseline is
 `src/common/java/be/elevenways/hohenheim/migration/M001_HohenheimBaseline.java`
 (version `2026_10_21_000001`, name `hohenheim_baseline`: the workspace's squash-baseline
 convention), GENERATED on 2026-10-21 by folding
@@ -235,8 +235,8 @@ those citations are history, not files you will find.
   build green. Comments and formatting are outside the digest.
 - A chain has at most ONE migration newer than its last published (live-deployed) version.
   M001 to M032 are published and frozen (`HohenheimMigration`'s doc says where each was applied);
-  `M033_SystemUpdates` is the one open migration, which further changes edit until a live deploy
-  publishes it; after that a schema change is a NEW migration (`M034_...`). A block added to the open migration
+  so is `M033_SystemUpdates` (2026-12-29), so none is open: the next schema change starts `M034_...`, which further
+  changes edit until a live deploy publishes it. A block added to the open migration
   after a deploy applied it must be one the reconcile can judge (an added table or column, never a changed column),
   or the next deploy rehearsal refuses: publish it and start the next migration instead.
   Use the ORM DSL (`alterTable` + `addColumn`/`dropColumn`), never raw SQL.
