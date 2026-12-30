@@ -41,7 +41,7 @@ import java.util.Objects;
  * is counted and listed and appears without ring or tear. The land and the countries' lines are kept on the GPU and
  * written again only when a brightness moved a step or a new second was heard; everything else is a few hundred quads
  * a frame. Under reduced motion nothing flies, beats or tears: the same lines, figures and counts, drawn every
- * {@link #STILL_MS}. What the frames do not carry is not drawn: no kernel mark, no door count.
+ * {@link #STILL_MS}. What the frames do not carry is not drawn.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -92,6 +92,7 @@ public final class WorldMapDriver implements SurfaceDriver {
 
     private static final Microcopy PER_MINUTE = copy("map_per_minute");
     private static final Microcopy BANNED = copy("map_banned");
+    private static final Microcopy REFUSED_THERE = copy("map_refused_country");
     private static final Microcopy PICTURE = copy("map_picture");
     private static final Microcopy PICTURE_COUNTRY = copy("map_picture_country");
     private static final Microcopy PICTURE_ATTACKS = copy("map_picture_attacks");
@@ -391,7 +392,7 @@ public final class WorldMapDriver implements SurfaceDriver {
         };
         float s = this.scale;
         int count = this.decks.size();
-        float head = Math.round((count > 1 ? 30 : 12) * s);
+        float head = Math.round(30 * s);
         float plateHeight = Math.round((this.form == Form.PHONE ? 44 : 62) * s);
         float gap = Math.round(30 * s);
         float above = head + plateHeight + gap;
@@ -542,10 +543,12 @@ public final class WorldMapDriver implements SurfaceDriver {
         String key = from.at + "|own|" + to.at;
         Route known = this.routes.get(key);
         if (known == null) {
-            float across = Math.abs(to.doorX() - from.doorX());
+            // A call from none of the plates loops over the one it reached.
+            float aside = from == to ? to.width * 0.32f : 0f;
+            float across = Math.abs(to.doorX() - from.doorX()) + aside * 2f;
             float lift = Math.min(from.y - 5f * this.scale, (7f + across * 0.035f) * this.scale);
-            known = new Route(from.doorX(), from.y).arc((from.doorX() + to.doorX()) / 2f, from.y - lift * 2f,
-                to.doorX(), to.y, ARC_STEPS, 1f, Route.Pace.GENTLE);
+            known = new Route(from.doorX() - aside, from.y).arc((from.doorX() + to.doorX()) / 2f, from.y - lift * 2f,
+                to.doorX() + aside, to.y, ARC_STEPS, 1f, Route.Pace.GENTLE);
             this.routes.put(key, known);
         }
         return known;
@@ -604,6 +607,13 @@ public final class WorldMapDriver implements SurfaceDriver {
             }
         }
         shines[0] = 0f;
+        boolean[] refused = new boolean[256];
+        for (String country : this.view.refused()) {
+            int number = WorldGrid.numberOf(this.view.places(), country);
+            if (number > 0 && number < refused.length) {
+                refused[number] = true;
+            }
+        }
         this.land.renew();
         float pitch = switch (this.form) {
             case WALL -> 8.4f * s / 1.9f;
@@ -627,6 +637,12 @@ public final class WorldMapDriver implements SurfaceDriver {
                  x += pitch, column++) {
                 int number = this.grid.at((x - this.mapX) / this.mapWidth, (y - this.mapY) / this.mapHeight);
                 if (number == 0) {
+                    continue;
+                }
+                if (refused[number]) {
+                    // Hollow: nothing arrives from there.
+                    this.land.shimmer(0).line(Math.max(0.8f, radius * 0.45f)).mark(MarkShape.RING, x, y, radius * 1.05f,
+                        Rgba.withAlpha(this.ink.muted, 0.6f));
                     continue;
                 }
                 float shine = shines[number];
@@ -836,6 +852,7 @@ public final class WorldMapDriver implements SurfaceDriver {
         });
         this.taken.clear();
         this.taken.add(new float[] {this.hubX - 16f * s, this.hubY - 14f * s, 32f * s, 28f * s});
+        this.paintRefused(style, size);
         int shown = 0;
         for (WorldMapModel.Lane lane : ranked) {
             long ordinary = lane.ordinary.sum(second);
@@ -887,6 +904,30 @@ public final class WorldMapDriver implements SurfaceDriver {
                 this.text.write(this.text.under, at + ".attacks", attacked, style, x + size * 1.35f, baseline,
                     TextAnchor.LEFT, this.ink.attackText);
             }
+        }
+    }
+
+    /** The countries the kernel refuses, by name on their own land. */
+    private void paintRefused(@NonNull TextStyle style, float size) {
+        String why = this.word(REFUSED_THERE);
+        for (String country : this.view.refused()) {
+            WorldMapView.Place place = this.places.get(country);
+            if (place == null || why.isEmpty()) {
+                continue;
+            }
+            String said = (this.form == Form.PHONE ? place.code() : place.name()) + " · " + why;
+            String at = "refused." + country;
+            float wide = this.text.width(at, said, style);
+            float left = clamp(this.placeX(country) - wide / 2f, this.mapX + 4f, this.mapX + this.mapWidth - wide - 4f);
+            float y = this.placeY(country);
+            this.wordsPending |= wide <= 0f;
+            if (wide > 0f) {
+                this.boxes.rect(left - 4f * this.scale, y - size * 0.8f, wide + 8f * this.scale, size * 1.6f, 0f,
+                    Rgba.withAlpha(this.ink.ground, 0.85f));
+                this.taken.add(new float[] {left - 4f, y - size, wide + 8f, size * 2f});
+            }
+            this.text.write(this.text.under, at, said, style, left, y + size * 0.36f, TextAnchor.LEFT,
+                wide > 0f ? this.ink.muted : Rgba.TRANSPARENT);
         }
     }
 
@@ -995,7 +1036,7 @@ public final class WorldMapDriver implements SurfaceDriver {
                 TextAnchor.LEFT, this.ink.attackText);
             x += size * 1.1f + this.text.width(deck.at + ".door", count, style) + 7f * s;
         }
-        Long kernel = deck.plate.server.kernelMinute();
+        Long kernel = deck.plate.kernel;
         if (kernel != null && deck.x + deck.width - x > size * 4.2f) {
             String count = this.number(deck.at + ".kernel", kernel);
             this.marks.line(1f).mark(MarkShape.HATCHED_SQUARE, x + size * 0.4f, baseline - size * 0.38f, size * 0.4f,

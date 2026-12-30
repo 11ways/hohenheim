@@ -77,7 +77,7 @@ public final class WorldMapFunctions {
                 || onFigures == null) {
             return;
         }
-        WorldMapModel model = new WorldMapModel(view.servers());
+        WorldMapModel model = new WorldMapModel(view.servers(), view.before());
         Watch watch = new Watch(context, model, view, surface, onSummary, onFigures);
         WorldMapDriver driver = new WorldMapDriver(model, view, copy -> copy.resolve(context), colours(surface),
             TextStyle.of(owner), TextStyle.of(surface), Boolean.TRUE.equals(wall), watch);

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.hohenheim.server.task.CountKernelStops;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -111,6 +112,7 @@ class HohenheimTaskBootstrapTest {
      * is derived from the declarations, never re-listed.
      */
     private static final List<Class<? extends ScheduledTask>> PINNED = List.of(
+        CountKernelStops.class,
         BackupControlPlane.class,
         BackupDatabases.class,
         CheckDiskPools.class,

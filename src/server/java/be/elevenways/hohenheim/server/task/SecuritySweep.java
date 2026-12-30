@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.task;
 
+import be.elevenways.hohenheim.server.security.VisitorCountries;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimIds;
@@ -85,6 +86,7 @@ public class SecuritySweep extends ScheduledTask {
         KnownPeople.INSTANCE.forget();
         ListedNetworks.INSTANCE.refresh();
         CountryGate.INSTANCE.refresh();
+        VisitorCountries.INSTANCE.refresh();
         SharedLifts.INSTANCE.sweep();
         EarlierSshBans.INSTANCE.tell();
         BanService.INSTANCE.learnUses();

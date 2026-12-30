@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.security.AnsweredVisitors;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.security.SharedReports;
 import be.elevenways.hohenheim.server.security.ThreatScorer;
+import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.server.security.SecurityEvents;
 import be.elevenways.zenit.server.security.SignedPathTokens;
@@ -131,5 +132,6 @@ final class ServedAnswers {
         detail.put("status", String.valueOf(status));
         detail.put(SharedReports.SIGNAL_DETAIL, signal);
         SecurityEvents.report(type, clientIp, detail);
+        StoppedVisitors.atSite(clientIp, exchange.getRequestMethod().toString(), detail.get("path"));
     }
 }

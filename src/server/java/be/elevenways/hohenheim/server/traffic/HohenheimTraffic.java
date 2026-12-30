@@ -62,7 +62,9 @@ public final class HohenheimTraffic {
          */
         ASKS("asks", new TrafficKeeping(2, 31, 25)),
         /** What each server is doing: its levels and its real cards' bytes, and each filesystem's use and size. */
-        SERVERS("servers", null);
+        SERVERS("servers", null),
+        /** Whom and what this server stopped ({@link StoppedVisitors}), none of it in the web's totals. */
+        STOPPED("stopped", null);
 
         private final @NonNull String directory;
         private final @Nullable TrafficKeeping keeping;

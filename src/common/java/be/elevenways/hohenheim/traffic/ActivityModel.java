@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.traffic;
 
+import be.elevenways.hohenheim.traffic.map.StoppedAt;
 import be.elevenways.protoblast.common.http.UserAgentFamily;
 import be.elevenways.protoblast.common.math.Scatter;
 import be.elevenways.hohenheim.traffic.map.HitVerdict;
@@ -192,7 +193,10 @@ public final class ActivityModel {
      * Takes one frame: its counts join its second, a second skipped since the last is marked not heard, and each hit
      * it carries is queued as a dot (at most {@link #MOST_WAITING}; one past it is counted as not drawn).
      */
-    public void accept(@NonNull LiveHits frame) {
+    public void accept(@NonNull LiveHits told) {
+        // What was stopped at the door or at SSH is no request a site answered.
+        LiveHits frame = new LiveHits(told.second(), told.sources().stream()
+            .filter(source -> StoppedAt.ofSource(source.source()) == null).toList());
         long stamp = frame.second();
         if (this.latest != Long.MIN_VALUE && stamp <= this.latest - WINDOW_SECONDS) {
             return;

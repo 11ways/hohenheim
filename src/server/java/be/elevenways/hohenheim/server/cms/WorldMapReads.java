@@ -2,9 +2,12 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.hohenheim.server.security.VisitorFacts;
+import be.elevenways.hohenheim.server.security.CountryGate;
+import be.elevenways.hohenheim.server.security.VisitorCountries;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
+import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
 import be.elevenways.hohenheim.traffic.ActivityAsk;
+import be.elevenways.hohenheim.traffic.map.StoppedAt;
 import be.elevenways.hohenheim.traffic.map.WorldMapView;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.brand.Brands;
@@ -17,6 +20,7 @@ import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
 import be.elevenways.zenit.traffic.server.TrafficStore;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,7 +30,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -73,7 +79,34 @@ final class WorldMapReads {
         }
         places.add(new WorldMapView.Place(WorldMapView.Place.UNKNOWN, UNKNOWN_LATITUDE, UNKNOWN_LONGITUDE,
             reader.text(HohenheimMicrocopy.TRAFFIC_SCREEN.of("map_unknown_country"))));
-        return new WorldMapView(open, List.of(server(conduit, shows)), visitors, places, CELLS);
+        boolean every = shows.kind() == ActivityAsk.Kind.EVERY;
+        // One site's picture hears that site alone; what this server stopped is of every site and of none.
+        return new WorldMapView(open, List.of(server(conduit, shows)), visitors, places,
+            every ? List.copyOf(CountryGate.INSTANCE.refusedNow()) : List.of(), every ? before() : null, CELLS);
+    }
+
+    /** @return what was stopped in each of the last ten minutes by country; null when nothing counts it */
+    private static @Nullable List<WorldMapView.Before> before() {
+        List<WorldMapView.Before> minutes = new ArrayList<>();
+        Instant now = Now.instant().truncatedTo(ChronoUnit.MINUTES);
+        for (int ago = 9; ago >= 0; ago--) {
+            Instant from = now.minus(ago, ChronoUnit.MINUTES);
+            StoppedVisitors.Stopped stopped = StoppedVisitors.between(from, from.plus(1, ChronoUnit.MINUTES),
+                TrafficGranularity.MINUTE);
+            if (stopped == null) {
+                return null;
+            }
+            Map<String, Long> attacks = new HashMap<>();
+            for (StoppedAt place : List.of(StoppedAt.SITE, StoppedAt.SSH, StoppedAt.DOOR)) {
+                stopped.byCountry().getOrDefault(place, Map.of())
+                    .forEach((country, count) -> attacks.merge(country, count, Long::sum));
+            }
+            Map<String, Long> banned = stopped.byCountry().getOrDefault(StoppedAt.BAN, Map.of());
+            banned.keySet().forEach(country -> attacks.putIfAbsent(country, 0L));
+            attacks.forEach((country, count) -> minutes.add(new WorldMapView.Before(from.getEpochSecond(), country,
+                count, banned.getOrDefault(country, 0L))));
+        }
+        return minutes;
     }
 
     /** @return this server's plate: its requests today and in the last whole minute, as the totals counted them */
@@ -91,10 +124,17 @@ final class WorldMapReads {
             new TrafficQuery(sources, minute.minus(1, ChronoUnit.MINUTES), minute, TrafficGranularity.MINUTE))
             .requests();
         Row host = HostModel.localHostRow();
-        VisitorFacts.Facts known = host == null ? null : VisitorFacts.INSTANCE.of(host.get(HostModel.PUBLIC_IPV4));
+        boolean every = shows.kind() == ActivityAsk.Kind.EVERY;
+        StoppedVisitors.Stopped stopped = every
+            ? StoppedVisitors.between(midnight, now.plusSeconds(1), TrafficGranularity.HOUR) : null;
+        StoppedVisitors.Stopped lately = every ? StoppedVisitors.between(minute.minus(1, ChronoUnit.MINUTES), minute,
+            TrafficGranularity.MINUTE) : null;
         return new WorldMapView.Server(String.valueOf(HostModel.localHostId()), Brands.nameOrDefault(conduit),
-            known == null ? null : known.country(), before, null,
-            new WorldMapView.Today(today, null, null, null, null));
+            host == null ? null : VisitorCountries.INSTANCE.of(host.get(HostModel.PUBLIC_IPV4)), before,
+            lately == null ? null : lately.allPackets(),
+            stopped == null ? new WorldMapView.Today(today, null, null, null, null)
+                : new WorldMapView.Today(today, stopped.at(StoppedAt.SITE) + stopped.at(StoppedAt.SSH),
+                    stopped.at(StoppedAt.BAN), stopped.at(StoppedAt.DOOR), stopped.allPackets()));
     }
 
     private static @NonNull List<Point> points() {

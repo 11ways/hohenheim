@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.security.ReputationBanPolicy;
+import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Backoff;
@@ -275,6 +276,7 @@ public final class PublicTcpListener implements AutoCloseable {
             pendingPrologue = false;
             String visitor = originalSource.getAddress().getHostAddress();
             if (bannedIpCheck.test(visitor)) {
+                StoppedVisitors.atDoor(visitor, "", "");
                 return;
             }
             BackendChoice choice = decision.backend();

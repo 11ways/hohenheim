@@ -3,14 +3,18 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hawkeye.testSupport.PristineBrowserContext;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.cms.TrafficTvLinkLevel;
+import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
+import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
 import be.elevenways.hohenheim.traffic.ActivityAsk;
 import be.elevenways.zenit.auth.server.ShareLinks;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.model.Models;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.ReducedMotion;
 import org.junit.jupiter.api.Test;
@@ -38,6 +42,9 @@ class WorldMapJourneyTest extends HohenheimTestBase {
     private static final String VISITOR = "203.0.113.88";
     private static final String STRANGER = "203.0.113.89";
 
+    /** Somebody who only asks for secret files, until the server bans it. */
+    private static final String SCANNER = "198.51.100.77";
+
     @Test
     @PristineBrowserContext
     void anAdministratorSeesWhereRequestsComeFrom() throws Exception {
@@ -58,10 +65,10 @@ class WorldMapJourneyTest extends HohenheimTestBase {
             assertThat(tabs.get(2)).as("step 1: the map after Activity").contains("World map");
             page.waitForSelector("[data-hh-map-rate]", new Page.WaitForSelectorOptions().setTimeout(WAIT.toMillis()));
             assertThat(page.locator("[data-hh-map-legend]").textContent()).as("step 1: the marks in words")
-                .contains("requests of a country").contains("an attack").doesNotContain("kernel")
-                .doesNotContain("at the door").doesNotContain("between our servers");
+                .contains("requests of a country").contains("an attack").contains("stopped at the door")
+                .contains("between our servers").doesNotContain("kernel");
             assertThat(page.locator("[data-hh-map-today] [data-figure]").count())
-                .as("step 1: only the figure something counts").isEqualTo(1);
+                .as("step 1: every figure but the kernel's, which nothing read").isEqualTo(4);
 
             // 2. A visitor from a known country, one from nobody knows where, and the first one's look for a secret
             //    file: the picture names the country and the station, and the attack is told once it landed.
@@ -71,7 +78,7 @@ class WorldMapJourneyTest extends HohenheimTestBase {
             page.waitForSelector("[data-hh-map-latest] .hh-map-line", new Page.WaitForSelectorOptions()
                 .setTimeout(WAIT.toMillis()));
             String told = page.locator("[data-hh-map-latest] .hh-map-line").first().textContent();
-            assertThat(told).as("step 2: who, where and what").contains("US").contains(VISITOR).contains("/.env")
+            assertThat(told).as("step 2: who, where and what").contains("US").contains(VISITOR).contains("GET /.env")
                 .contains("refused");
             assertThat(page.locator("[data-hh-map-attacks] [data-country=US]").textContent())
                 .as("step 2: listed by country, by name").contains("United States").contains("1");
@@ -80,6 +87,41 @@ class WorldMapJourneyTest extends HohenheimTestBase {
                 .contains("Unknown country: 1.");
             assertThat(page.locator("[data-hh-map-today] [data-figure=requests]").textContent())
                 .as("step 2: every request of today").contains("3");
+
+            // 2b. What no site answered: a login that failed, the ban it earned, a stop at the door and what the
+            //     kernel dropped. Each is told in its own words and none is a request.
+            // The ban and the door are a real scanner's: it asks for secret files until it is banned, then once more.
+            Boolean bans = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.BANS_ENABLED);
+            cleanUp.push(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.BANS_ENABLED, bans));
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.BANS_ENABLED, true);
+            cleanUp.push(() -> Models.get(BanModel.class).find().where(BanModel.IP.eq(SCANNER)).all()
+                .forEach(ban -> BanService.INSTANCE.lift(ban, null)));
+            KnownVisitors.living(SCANNER, "PK");
+            String[] scanner = TrafficFixtures.from(cleanUp, SCANNER);
+            for (int probe = 0; probe < 12 && !BanService.INSTANCE.isBanned(SCANNER); probe++) {
+                fixture.requestUnserved("nobody.map.test", "/.env", scanner);
+                BanService.INSTANCE.awaitPendingWrites();
+            }
+            assertThat(BanService.INSTANCE.isBanned(SCANNER)).as("step 2b: the scanner is banned").isTrue();
+            fixture.requestBanned("nobody.map.test", "/wp-login.php", scanner);
+            StoppedVisitors.atSsh(SCANNER, true);
+            StoppedVisitors.inKernel(StoppedVisitors.LISTED, 1_234);
+            StoppedVisitors.tellKernel();
+            page.waitForFunction("() => document.querySelector('[data-hh-map-latest]').textContent.includes('/wp-login.php')",
+                null, new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
+            assertThat(page.locator("[data-hh-map-latest]").textContent()).as("step 2b: each in its own words")
+                .contains("banned for")
+                .contains("GET /wp-login.php").contains("already banned, stopped at the door");
+            page.waitForFunction("() => document.querySelector('[data-figure=kernel]')?.textContent.includes('1,234')",
+                null, new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
+            assertThat(page.locator("[data-hh-map-attacks] [data-country=PK]").textContent())
+                .as("step 2b: the ban under its country").contains("1 banned");
+            page.setViewportSize(1440, 1105);
+            page.waitForTimeout(700);
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-1440.png")));
+
+            // The visitor of the next steps asks for secret files too, and is to stay.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.BANS_ENABLED, false);
 
             // 3. Pause holds the picture; the request sent meanwhile is counted once it moves again.
             click("[data-hh-map-pause]");
@@ -95,7 +137,7 @@ class WorldMapJourneyTest extends HohenheimTestBase {
             page.waitForFunction("() => document.querySelector('" + SURFACE + "').hasAttribute("
                 + "'data-3d-reduced-motion')");
             fixture.requestUnserved("nobody.map.test", "/.git/config", known);
-            page.waitForFunction("() => document.querySelectorAll('[data-hh-map-latest] .hh-map-line').length === 2",
+            page.waitForFunction("() => document.querySelector('[data-hh-map-latest] .hh-map-line').textContent.includes('/.git/config')",
                 null, new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
             assertThat(((Number) page.evaluate("() => document.querySelector('" + SURFACE + "').flyingMarks3d"))
                 .intValue()).as("step 4: nothing flies").isZero();
@@ -119,7 +161,9 @@ class WorldMapJourneyTest extends HohenheimTestBase {
                 .setTimeout(WAIT.toMillis()));
             assertThat(page.locator("[data-hh-map-latest] .hh-map-line").first().textContent())
                 .as("step 5: the country's code").contains("US").contains("/.env");
-            assertThat(page.content()).as("step 5: never an address").doesNotContain(VISITOR);
+            assertThat(page.locator("[data-hh-map-attacks] [data-country=PK]").textContent())
+                .as("step 5: a page opened later knows the ten minutes before it").contains("1 banned");
+            assertThat(page.content()).as("step 5: never an address").doesNotContain(VISITOR).doesNotContain(SCANNER);
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-tv.png")));
 
             // 6. Our own servers are told from visitors though the operator's never-ban list names both: this server's

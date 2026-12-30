@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.hohenheim.server.host.SshPasswords;
 import be.elevenways.protoblast.common.Blast;
@@ -179,6 +180,7 @@ final class LoginTries {
                 this.add(actor, Try.forAnUnknownName(Now.millis(), false));
             }
             SecurityEvents.report(BanScope.SSH_UNKNOWN_NAME, ip, null);
+            StoppedVisitors.atSsh(ip, true);
             this.judge(actor, ip, this.refusedSince());
         }
     }
@@ -257,6 +259,7 @@ final class LoginTries {
                     : tried.isNobodys(refusedSince) ? BanScope.SSH_PASSWORD_TRIED : BanScope.SSH_SERVER_LOGIN_FAILED;
             }
             SecurityEvents.report(type, ip, null);
+            StoppedVisitors.atSsh(ip, BanScope.SSH_UNKNOWN_NAME.equals(type));
         }
         this.judge(actor, ip, refusedSince);
     }

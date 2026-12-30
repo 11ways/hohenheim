@@ -45,10 +45,17 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
     public record Country(@NonNull String code, @NonNull String name, long count, int share, long banned) {
     }
 
-    /** A judged request; its {@code verdict} is the {@link HitVerdict}'s key and its country {@code ?} when unknown. */
+    /**
+     * What landed judged; its {@code verdict} is the {@link HitVerdict}'s key and its country {@code ?} when unknown.
+     *
+     * @param asked    the request, or why an address was banned; empty where neither is told
+     * @param login    for a failed login, {@link StoppedAt#UNKNOWN_NAME} or {@link StoppedAt#SIGN_IN}
+     * @param banHours how long an address was banned when that is under two days, else {@code banDays}
+     */
     @HawkeyeClass
     public record Event(@NonNull String key, @NonNull Instant at, @NonNull String country, @Nullable String visitor,
-                        @NonNull String server, @NonNull String asked, @NonNull String verdict) {
+                        @NonNull String server, @NonNull String asked, @Nullable String login, @NonNull String verdict,
+                        @Nullable Long banHours, @Nullable Long banDays) {
     }
 
     @HawkeyeClass
@@ -78,9 +85,16 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
         }
         List<Event> events = new ArrayList<>();
         for (WorldMapModel.Event event : model.events()) {
-            events.add(new Event(event.at().toEpochMilli() + event.country() + event.asked() + event.visitor(),
+            boolean ban = event.place() == StoppedAt.BAN;
+            long hours = ban ? Long.parseLong(event.method()) : 0;
+            // A ban's reason stands beside its address; a wall screen, shown no address, says the length alone.
+            String asked = ban ? event.visitor() == null ? "" : event.asked()
+                : event.place() == StoppedAt.SSH ? "" : (event.method() + " " + event.asked()).strip();
+            events.add(new Event(event.at().toEpochMilli() + event.country() + event.verdict() + event.asked() + event.visitor(),
                 event.at(), event.country().equals(WorldMapView.Place.UNKNOWN) ? "?" : event.country(),
-                event.visitor(), event.server(), event.asked(), event.verdict().storageKey()));
+                event.visitor(), event.server(), asked,
+                event.place() == StoppedAt.SSH ? event.asked() : null, event.verdict().storageKey(),
+                ban && hours < 48 ? Long.valueOf(hours) : null, ban && hours >= 48 ? Long.valueOf(hours / 24) : null));
         }
         List<Server> servers = new ArrayList<>();
         long minuteAttacks = 0;
@@ -91,7 +105,7 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
                 model.perMinute(plate), stopped));
         }
         return new WorldMapSummary(heard ? Instant.ofEpochSecond(latest) : null,
-            heard && model.heard() < WorldMapModel.ATTACKS_SECONDS ? Instant.ofEpochSecond(model.first()) : null,
+            heard && !model.knowsBefore() && model.heard() < WorldMapModel.ATTACKS_SECONDS ? Instant.ofEpochSecond(model.first()) : null,
             attacks, events, servers, minuteAttacks, picture, ended, heard && latest % SPEAK_EVERY == 0);
     }
 }

@@ -445,7 +445,7 @@ class ActivityModelTest {
         //    script's or a visitor's, their dots leaving from it.
         List<LiveHit> asked = new ArrayList<>();
         for (String agent : List.of("curl", "firefox")) {
-            asked.add(new LiveHit((SECOND + 1) * 1000, "/api/reputation", 200, 100, agent, 8, "203.0.113.5", own));
+            asked.add(new LiveHit((SECOND + 1) * 1000, "GET", "/api/reputation", 200, 100, agent, 8, "203.0.113.5", own));
         }
         model.accept(new LiveHits(SECOND + 1, List.of(source("1", asked, 2))));
         Origin ours = new Origin(OriginKind.OURS, null);
@@ -491,7 +491,7 @@ class ActivityModelTest {
 
     private static LiveHit hit(long at, String path, int status, String agent, String visitor) {
         // A stand-in for the live seam's mark (an HMAC it alone holds): equal for equal visitors, 7 for none named.
-        return new LiveHit(at, path, status, 100, agent, visitor == null ? 7 : visitor.hashCode(), visitor,
+        return new LiveHit(at, "GET", path, status, 100, agent, visitor == null ? 7 : visitor.hashCode(), visitor,
             HitFacts.NONE);
     }
 

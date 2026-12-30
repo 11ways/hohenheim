@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.source.GitWebhookHandler;
 import be.elevenways.hohenheim.server.tls.AcmeService;
 import be.elevenways.hohenheim.server.tls.CertificateStore;
 import be.elevenways.hohenheim.server.tls.SniKeyManager;
+import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.http.DefaultPorts;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -31,6 +32,7 @@ import be.elevenways.zenit.common.session.SessionStore;
 import be.elevenways.zenit.server.http.HostPattern;
 import be.elevenways.zenit.server.http.TrustedProxies;
 import be.elevenways.zenit.server.security.SecurityEvents;
+import be.elevenways.zenit.server.security.SignedPathTokens;
 import io.undertow.server.HttpHandler;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.server.handlers.proxy.ProxyHandler;
@@ -338,6 +340,8 @@ public class SiteDispatcher implements HttpHandler {
         String clientIp = resolveClientIp(exchange);
         TrustedProxies.vouch(exchange, clientIp);
         if (isBanned(clientIp)) {
+            StoppedVisitors.atDoor(clientIp, exchange.getRequestMethod().toString(),
+                SignedPathTokens.redactPath(RequestPath.askedOf(exchange)));
             exchange.setStatusCode(403);
             exchange.endExchange();
             return;

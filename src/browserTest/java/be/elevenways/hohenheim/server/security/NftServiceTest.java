@@ -61,15 +61,15 @@ class NftServiceTest {
             "add set inet " + NftService.table() + " banned_all_v4 { type ipv4_addr ; flags timeout ; }",
             "add set inet " + NftService.table() + " banned_all_v6 { type ipv6_addr ; flags interval, timeout ; }",
             "flush chain inet " + NftService.table() + " banned",
-            "add rule inet " + NftService.table() + " banned tcp dport { 80, 443 } ip saddr @banned_v4 drop",
-            "add rule inet " + NftService.table() + " banned tcp dport { 80, 443 } ip6 saddr @banned_v6 drop",
-            "add rule inet " + NftService.table() + " banned tcp dport { 22 } ip saddr @banned_ssh_v4 drop",
-            "add rule inet " + NftService.table() + " banned tcp dport { 22 } ip6 saddr @banned_ssh_v6 drop",
+            "add rule inet " + NftService.table() + " banned tcp dport { 80, 443 } ip saddr @banned_v4 counter drop",
+            "add rule inet " + NftService.table() + " banned tcp dport { 80, 443 } ip6 saddr @banned_v6 counter drop",
+            "add rule inet " + NftService.table() + " banned tcp dport { 22 } ip saddr @banned_ssh_v4 counter drop",
+            "add rule inet " + NftService.table() + " banned tcp dport { 22 } ip6 saddr @banned_ssh_v6 counter drop",
             "add chain inet " + NftService.table()
             + " banned_all { type filter hook prerouting priority -300 ; policy accept ; }",
             "flush chain inet " + NftService.table() + " banned_all",
-            "add rule inet " + NftService.table() + " banned_all ip saddr @banned_all_v4 drop",
-            "add rule inet " + NftService.table() + " banned_all ip6 saddr @banned_all_v6 drop");
+            "add rule inet " + NftService.table() + " banned_all ip saddr @banned_all_v4 counter drop",
+            "add rule inet " + NftService.table() + " banned_all ip6 saddr @banned_all_v6 counter drop");
     }
 
     /**
@@ -97,8 +97,8 @@ class NftServiceTest {
             "add chain inet " + table
             + " banned_card_enp3s0 { type filter hook ingress device enp3s0 priority -500 ; policy accept ; }",
             "flush chain inet " + table + " banned_card_enp3s0",
-            "add rule inet " + table + " banned_card_enp3s0 ip saddr @banned_all_v4 drop",
-            "add rule inet " + table + " banned_card_enp3s0 ip6 saddr @banned_all_v6 drop");
+            "add rule inet " + table + " banned_card_enp3s0 ip saddr @banned_all_v4 counter drop",
+            "add rule inet " + table + " banned_card_enp3s0 ip6 saddr @banned_all_v6 counter drop");
         nft.addBan(BanScope.EVERYTHING, "203.0.113.9", 60L);
         nft.addBan(BanScope.EVERYTHING, "2001:db8::/64", null);
         assertThat(recorder.commands).as("step 2: its own sets").endsWith(
@@ -122,7 +122,7 @@ class NftServiceTest {
             return new NftRunner.Result(known ? 0 : 1, "", known ? "" : "Operation not supported");
         }, () -> true, () -> List.of("eth0")).setup(List.of(), List.of());
         assertThat(taken).as("step 4").noneMatch(command -> command.contains("banned_card_"))
-            .contains("add rule inet " + table + " banned_all ip saddr @banned_all_v4 drop");
+            .contains("add rule inet " + table + " banned_all ip saddr @banned_all_v4 counter drop");
     }
 
     /**

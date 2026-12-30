@@ -1,7 +1,7 @@
 package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.hohenheim.server.security.ProtectedVisitors;
-import be.elevenways.hohenheim.server.security.VisitorFacts;
+import be.elevenways.hohenheim.server.security.VisitorCountries;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.traffic.map.HitVerdict;
 import be.elevenways.protoblast.common.time.Now;
@@ -73,8 +73,7 @@ final class ProxyTraffic {
         if (ProtectedVisitors.isOurServer(clientIp)) {
             return new HitFacts(null, HitVerdict.OWN.storageKey());
         }
-        VisitorFacts.Facts known = VisitorFacts.INSTANCE.of(clientIp);
-        String country = known == null ? null : known.country();
+        String country = VisitorCountries.INSTANCE.of(clientIp);
         String verdict = ServedAnswers.isAttack(exchange) ? HitVerdict.ATTACK.storageKey() : null;
         return country == null && verdict == null ? HitFacts.NONE : new HitFacts(country, verdict);
     }

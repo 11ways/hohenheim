@@ -574,8 +574,8 @@
                                         <span class="hh-map-code">{{ event.country }}</span>
                                         {% if event.visitor != null %}<span class="hh-map-address">{{ event.visitor }}</span>{% /if %}
                                         <span class="hh-map-to">{{ t("map_to", server: event.server) }}</span>
-                                        <span class="hh-map-asked">{{ event.asked }}</span>
-                                        <span class="hh-map-outcome">{% if event.verdict == "banned" %}{{ t("map_banned") }}{% elseif event.verdict == "door" %}{{ t("map_stopped") }}{% else %}{{ t("map_refused") }}{% /if %}</span>
+                                        <span class="hh-map-asked">{% if event.login == "unknown_name" %}{{ t("map_ssh_unknown") }}{% elseif event.login != null %}{{ t("map_ssh_failed") }}{% else %}{{ event.asked }}{% /if %}</span>
+                                        <span class="hh-map-outcome">{% if event.banDays != null %}{{ t("map_banned_days", count: event.banDays) }}{% elseif event.banHours != null %}{{ t("map_banned_hours", count: event.banHours) }}{% elseif event.verdict == "banned" %}{{ t("map_banned") }}{% elseif event.verdict == "door" %}{{ t("map_stopped") }}{% else %}{{ t("map_refused") }}{% /if %}</span>
                                     </li>
                                     {% /each %}{% /if %}
                                 </ol>
@@ -634,7 +634,7 @@
                         <span><hh-map-mark mark="skull"></hh-map-mark>{{ t("map_mark_skull") }}</span>
                         {% if figures{:} != null && figures{:}.today.door != null %}<span><hh-map-mark mark="door"></hh-map-mark>{{ t("map_mark_door") }}</span>{% /if %}
                         {% if figures{:} != null && figures{:}.today.kernel != null %}<span><hh-map-mark mark="kernel"></hh-map-mark>{{ t("map_mark_kernel") }}</span>{% /if %}
-                        {% if view.servers.size() > 1 %}<span><hh-map-mark mark="own"></hh-map-mark>{{ t("map_mark_own") }}</span>{% /if %}
+                        <span><hh-map-mark mark="own"></hh-map-mark>{{ t("map_mark_own") }}</span>
                     </div>
                 </div>
             </pl-card>

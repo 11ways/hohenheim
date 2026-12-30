@@ -173,13 +173,13 @@ public class NftService {
             "{ type ipv6_addr ; flags interval, timeout ; }"));
         run(List.of("flush", "chain", "inet", table(), CHAIN));
         run(List.of("add", "rule", "inet", table(), CHAIN,
-            "tcp", "dport", portSet, "ip", "saddr", "@" + SET_V4, "drop"));
+            "tcp", "dport", portSet, "ip", "saddr", "@" + SET_V4, "counter", "drop"));
         run(List.of("add", "rule", "inet", table(), CHAIN,
-            "tcp", "dport", portSet, "ip6", "saddr", "@" + SET_V6, "drop"));
+            "tcp", "dport", portSet, "ip6", "saddr", "@" + SET_V6, "counter", "drop"));
         run(List.of("add", "rule", "inet", table(), CHAIN,
-            "tcp", "dport", sshPortSet, "ip", "saddr", "@" + SET_SSH_V4, "drop"));
+            "tcp", "dport", sshPortSet, "ip", "saddr", "@" + SET_SSH_V4, "counter", "drop"));
         run(List.of("add", "rule", "inet", table(), CHAIN,
-            "tcp", "dport", sshPortSet, "ip6", "saddr", "@" + SET_SSH_V6, "drop"));
+            "tcp", "dport", sshPortSet, "ip6", "saddr", "@" + SET_SSH_V6, "counter", "drop"));
         this.dropEverythingAt(CHAIN_ALL, "prerouting priority " + BEFORE_TRACKING);
         for (String card : this.cards.get()) {
             this.dropEverythingAt(CHAIN_CARD + card, "ingress device " + card + " priority " + AT_THE_CARD);
@@ -193,8 +193,8 @@ public class NftService {
             return;
         }
         run(List.of("flush", "chain", "inet", table(), chain));
-        run(List.of("add", "rule", "inet", table(), chain, "ip", "saddr", "@" + SET_ALL_V4, "drop"));
-        run(List.of("add", "rule", "inet", table(), chain, "ip6", "saddr", "@" + SET_ALL_V6, "drop"));
+        run(List.of("add", "rule", "inet", table(), chain, "ip", "saddr", "@" + SET_ALL_V4, "counter", "drop"));
+        run(List.of("add", "rule", "inet", table(), chain, "ip6", "saddr", "@" + SET_ALL_V6, "counter", "drop"));
     }
 
     /**
@@ -388,6 +388,13 @@ public class NftService {
     public synchronized @Nullable Map<String, Long> packetsOfListed() {
         List<String> named = new ArrayList<>(List.of(CHAIN_LISTED));
         this.cards.get().forEach(card -> named.add(CHAIN_LISTED_CARD + card));
+        return this.packetsOf(named);
+    }
+
+    /** @return the same for the addresses banned here, at a card, before routing or at the ports a ban closes */
+    synchronized @Nullable Map<String, Long> packetsOfBanned() {
+        List<String> named = new ArrayList<>(List.of(CHAIN, CHAIN_ALL));
+        this.cards.get().forEach(card -> named.add(CHAIN_CARD + card));
         return this.packetsOf(named);
     }
 

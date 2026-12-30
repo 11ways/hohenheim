@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.security.CountryRules;
 import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
+import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -180,6 +181,11 @@ public final class CountryGate {
     // -----------------------------------------------------------------------
     // What is asked of it
     // -----------------------------------------------------------------------
+
+    /** @return the countries whose connections the kernel refuses now, none while their networks are not known */
+    public @NonNull Set<String> refusedNow() {
+        return this.refused.isEmpty() || this.notTaken || !this.nft.isEnabled() ? Set.of() : Set.copyOf(namedBy(CountryRules.Rule.REFUSED));
+    }
 
     /** @return whether a country refused entirely has the address; memory only, for every request at the proxy */
     boolean refuses(@NonNull String ip) {
@@ -514,6 +520,11 @@ public final class CountryGate {
         return IpRangeSet.union(sets);
     }
 
+    /** Counts what the kernel stopped until now, between two rounds. */
+    public synchronized void countNow() {
+        this.count();
+    }
+
     /** Adds what the kernel stopped since the last count; rules something else took away are put back next round. */
     private void count() {
         if (!this.nft.isEnabled()) {
@@ -531,8 +542,10 @@ public final class CountryGate {
                 this.inTheKernel = null;
                 return;
             }
-            StoppedPackets after = StoppedPackets.after(this.stopped.get(rule), readings);
+            StoppedPackets before = this.stopped.get(rule);
+            StoppedPackets after = StoppedPackets.after(before, readings);
             this.stopped.put(rule, after);
+            StoppedVisitors.inKernel(StoppedVisitors.COUNTRIES, before == null ? 0 : after.packets() - before.packets());
             try {
                 after.keep(this.stoppedFile(rule));
             } catch (IOException notKept) {

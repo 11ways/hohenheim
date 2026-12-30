@@ -19,18 +19,23 @@ import java.util.Objects;
  * @param servers  the servers of the deck, in its order
  * @param visitors whether the page shows visitors' addresses (the frames then carry them)
  * @param places   each country's point and name, in the order the cells number them from 1, the unknown one last
+ * @param refused  the countries whose connections the kernel of this server refuses
+ * @param before   what was stopped in the ten minutes before the page opened, oldest first; null when nothing counted it
  * @param cells    the grid's cells: pairs of bytes, a country's number (0 sea) and how many cells it runs on, in base64
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 @HawkeyeClass
 public record WorldMapView(@NonNull String open, @NonNull List<Server> servers, boolean visitors,
-                           @NonNull List<Place> places, @NonNull String cells) {
+                           @NonNull List<Place> places, @NonNull List<String> refused,
+                           @Nullable List<Before> before, @NonNull String cells) {
 
     public WorldMapView {
         Objects.requireNonNull(open, "open cannot be null");
         servers = List.copyOf(servers);
         places = List.copyOf(places);
+        refused = List.copyOf(refused);
+        before = before == null ? null : List.copyOf(before);
         Objects.requireNonNull(cells, "cells cannot be null");
         if (servers.isEmpty()) {
             throw new IllegalArgumentException("A world map draws at least one server");
@@ -60,6 +65,11 @@ public record WorldMapView(@NonNull String open, @NonNull List<Server> servers, 
     @HawkeyeClass
     public record Today(@Nullable Long requests, @Nullable Long attacks, @Nullable Long banned, @Nullable Long door,
                         @Nullable Long kernel) {
+    }
+
+    /** What came from a country and was stopped in one minute, which began at {@code second}. */
+    @HawkeyeClass
+    public record Before(long second, @NonNull String country, long attacks, long banned) {
     }
 
     /** A country: its code, where its lines start and its name in the reader's language. */

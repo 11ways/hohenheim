@@ -40,6 +40,7 @@ class WorldMapTest {
 
     private static final long SECOND = 1_800_000_000L;
     private static final HitFacts BELGIUM = new HitFacts("BE", null);
+    private static final HitFacts OWN = new HitFacts(null, "own");
     private static final HitFacts ATTACK = new HitFacts("US", "attack");
 
     private final List<Integer> flown = new ArrayList<>();
@@ -112,7 +113,7 @@ class WorldMapTest {
         assertEquals(1, summary.minuteAttacks(), "step 3: counted where it landed");
         assertEquals(List.of("US"), summary.attacks().stream().map(WorldMapSummary.Country::code).toList(),
             "step 3: listed by its country");
-        assertEquals("/.env", summary.events().getFirst().asked(), "step 3: told by what it asked");
+        assertEquals("GET /.env", summary.events().getFirst().asked(), "step 3: told by what it asked");
         assertEquals("attack", summary.events().getFirst().verdict(), "step 3: and what it was judged");
         assertTrue(this.said.contains("wmap_picture"), "step 3: the picture is put in words: " + this.said);
 
@@ -131,10 +132,71 @@ class WorldMapTest {
         assertEquals(8, this.summary().minuteAttacks(), "step 5: all seven counted");
         assertEquals(1_613L, Math.round(this.model.today().requests()), "step 5: the hidden server's in no total");
 
+        // 5b. A call of one of our own servers that has no plate loops over the one it reached, and is a request too.
+        this.draw(8_500);
+        this.driver.offer("a", frame(SECOND + 8, 1, List.of(hit(SECOND + 8, 1, "/", OWN)), new LiveTally(OWN, 1)));
+        this.draw(8_510);
+        this.draw(8_700);
+        assertEquals(1, this.last(), "step 5b: it flies");
+        assertEquals(8, this.summary().minuteAttacks(), "step 5b: and is no attack");
+
         // 6. A minute later a quiet country's line and its attacks of the minute are gone, the ten minutes' are not.
         this.driver.offer("a", frame(SECOND + 70, 0, List.of()));
         assertEquals(0, this.summary().minuteAttacks(), "step 6: the minute is the last one only");
         assertEquals(8, this.summary().attacks().getFirst().count(), "step 6: the ten minutes keep them");
+    }
+
+    @Test
+    void whatIsNoRequestOfASiteIsToldBesideTheRequestsAndCountedInNoneOfThem() {
+        WorldMapView view = view();
+        WorldMapModel model = new WorldMapModel(view.servers(), view.before());
+        HitFacts door = new HitFacts("US", "door");
+        HitFacts banned = new HitFacts("US", "banned");
+
+        // 1. A failed login, a stop at the door, a ban and the kernel's minute arrive as sources of their own.
+        model.accept("a", new LiveHits(SECOND, List.of(
+            told("ssh", 0, new LiveHit(SECOND * 1_000, "", "unknown_name", 403, 0, "", 1, "203.0.113.7", ATTACK)),
+            told("door", 0, new LiveHit(SECOND * 1_000 + 1, "GET", "/x", 403, 0, "", 1, "203.0.113.8", door)),
+            told("ban", 0, new LiveHit(SECOND * 1_000 + 2, "24", "Tried 3 names", 403, 0, "", 1, "203.0.113.7", banned)),
+            told("kernel", 90, new LiveHit(SECOND * 1_000, "", "", 403, 90, "", 1, "", HitFacts.NONE)))));
+        // Nothing is drawn, so what flies lands as on a page that is paused.
+        this.land(model);
+        WorldMapView.Today today = model.today();
+        assertEquals(1_000L, today.requests(), "step 1: none of them is a request");
+        assertEquals(1L, today.attacks(), "step 1: the login is an attack, the ban it earned is not one more");
+        assertEquals(90L, today.kernel(), "step 1: packets, from the first reading on");
+
+        // 2. The ticker tells each in its own words, the ban by its reason and its length.
+        List<WorldMapSummary.Event> events = model.summary().events();
+        assertEquals("Tried 3 names", events.get(0).asked(), "step 2: why");
+        assertEquals(24L, events.get(0).banHours(), "step 2: for how long");
+        assertEquals("GET /x", events.get(1).asked(), "step 2: what the door refused");
+        assertEquals("unknown_name", events.get(2).login(), "step 2: a login asked nothing of a site");
+
+        // 3. The list holds the ten minutes of before the page opened too.
+        WorldMapSummary.Country before = model.summary().attacks().getFirst();
+        assertEquals("BE 5 1", before.code() + " " + before.count() + " " + before.banned(), "step 3: counted before");
+        assertNull(model.summary().attacksSince(), "step 3: so it is the whole ten minutes");
+    }
+
+    private void land(WorldMapModel model) {
+        WorldMapDriver paused = new WorldMapDriver(model, view(), WorldMapTest::worded, new WorldMapDriver.Colours(
+            0, 0, 0, 0, 0, 0, 0, 0), TextStyle.DEFAULT, TextStyle.DEFAULT, false, new WorldMapDriver.Shown() {
+                @Override public void minute(String picture) { }
+                @Override public void figures(WorldMapFigures rolled) { }
+                @Override public void flying(int marks) { }
+                @Override public void fits(float heightPx) { }
+            });
+        paused.pause(true);
+    }
+
+    private static LiveSource told(String source, long bytes, LiveHit hit) {
+        List<Long> classes = new ArrayList<>();
+        for (StatusClass statusClass : StatusClass.values()) {
+            classes.add(statusClass == StatusClass.CLIENT_ERROR ? 1L : 0L);
+        }
+        return new LiveSource(source, 1, bytes, classes, List.of(hit), List.of(), 0,
+            hit.facts().equals(HitFacts.NONE) ? List.of() : List.of(new LiveTally(hit.facts(), 1)));
     }
 
     @Test
@@ -181,11 +243,12 @@ class WorldMapTest {
             true, List.of(new WorldMapView.Place("BE", 50.8f, 4.4f, "Belgium"),
                 new WorldMapView.Place("US", 38f, -97f, "United States"),
                 new WorldMapView.Place("??", -38f, -128f, "Unknown country")),
+            List.of("US"), List.of(new WorldMapView.Before(SECOND - 120, "BE", 5, 1)),
             Base64.getEncoder().encodeToString(new byte[] {1, 120, 0, 120, 2, 120}));
     }
 
     private static LiveHit hit(long second, long offset, String path, HitFacts facts) {
-        return new LiveHit(second * 1_000 + offset, path, 404, 10, "curl", 7, "203.0.113.7", facts);
+        return new LiveHit(second * 1_000 + offset, "GET", path, 404, 10, "curl", 7, "203.0.113.7", facts);
     }
 
     private static LiveHits frame(long second, long requests, List<LiveHit> hits, LiveTally... tallies) {

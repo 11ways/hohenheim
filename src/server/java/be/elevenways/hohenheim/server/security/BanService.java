@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
+import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -249,6 +250,9 @@ public final class BanService {
             (banId, address, scope, alone, at) -> SharedLifts.INSTANCE.lifted(banId, address, scope, alone, at),
             AddressUses.PUBLISHED);
     }
+
+    /** What the kernel dropped of banned addresses since this program first read it, under this object's monitor. */
+    private @Nullable StoppedPackets dropped;
 
     /** Test constructor: inject the clock the auto-ban budget window uses; writes run inline. */
     BanService(@NonNull NftService nft, @NonNull LongSupplier clock) {
@@ -507,6 +511,22 @@ public final class BanService {
     // -----------------------------------------------------------------------
     // Mutations
     // -----------------------------------------------------------------------
+
+    /** Tells what the kernel dropped of banned addresses since the last reading; a server that bans nobody has none. */
+    public void countDropped() {
+        // Read outside the monitor: a ban must not wait for the kernel's answer.
+        Map<String, Long> readings = this.nft.isEnabled() ? this.nft.packetsOfBanned() : null;
+        if (readings == null) {
+            return;
+        }
+        long more;
+        synchronized (this) {
+            StoppedPackets before = this.dropped;
+            this.dropped = StoppedPackets.after(before, readings);
+            more = before == null ? 0 : this.dropped.packets() - before.packets();
+        }
+        StoppedVisitors.inKernel(StoppedVisitors.BANNED, more);
+    }
 
     /**
      * Automatic-ban entry point of what THIS server saw (threat scorer): create a ban that lasts as {@link BanLadder}
@@ -892,12 +912,15 @@ public final class BanService {
                 }
             } else {
                 try {
-                    createBanNormalized(bans, normalized, whyShort(reasonOf(reason, verdict.time()), use),
-                        BanModel.SOURCE_AUTO, eventType, verdict.scope(), length, verdict, rollbackOnNftFailure);
+                    String why = whyShort(reasonOf(reason, verdict.time()), use);
+                    createBanNormalized(bans, normalized, why, BanModel.SOURCE_AUTO, eventType, verdict.scope(), length, verdict, rollbackOnNftFailure);
                     if (hour != null) {
                         hour.made.addLast(now);
                     }
                     banned = true;
+                    if (!REPUTATION.equals(eventType)) {
+                        StoppedVisitors.banned(addressOf(normalized), why, length);
+                    }
                 } catch (RuntimeException e) {
                     if (!rollbackOnNftFailure) {
                         throw e;

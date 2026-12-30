@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -364,6 +365,11 @@ public final class ListedNetworks {
         return apart;
     }
 
+    /** Counts what the kernel stopped until now, between two rounds. */
+    public synchronized void countNow() {
+        this.count();
+    }
+
     /** Adds what the kernel stopped since the last count; rules that are gone are put back by the same round. */
     private void count() {
         if (!this.nft.isEnabled() || this.inForce.networks().isEmpty()) {
@@ -379,6 +385,7 @@ public final class ListedNetworks {
         StoppedPackets before = this.stopped;
         StoppedPackets after = StoppedPackets.after(before, readings);
         this.stopped = after;
+        StoppedVisitors.inKernel(StoppedVisitors.LISTED, before == null ? 0 : after.packets() - before.packets());
         try {
             after.keep(this.stoppedFile());
         } catch (IOException notKept) {
