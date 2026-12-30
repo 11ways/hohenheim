@@ -60,9 +60,9 @@ public class SharedFolderModel extends Model {
 
     public static final Schema SCHEMA = new Schema();
 
-    /** THE short code a shared folder is named by in an assistant's tools: "SF1". */
+    /** THE short code a shared folder is named by in an assistant's tools: "SF1"; its folder over SFTP from the start. */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
-        RecordCodeBehaviour.allocated(MODEL_ID, "SF"));
+        RecordCodeBehaviour.allocated(MODEL_ID, "SF").requiredAtBirth(folder -> true));
 
     public static final IntegerField ID = SCHEMA.addField(IntegerField.builder().name("id").build());
 

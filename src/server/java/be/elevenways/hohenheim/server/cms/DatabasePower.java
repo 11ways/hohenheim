@@ -257,7 +257,7 @@ public final class DatabasePower {
         Integer engineId = database.get(DatabaseModel.ENGINE_ID);
         if (DatabaseModel.isShared(database) && engineId != null) {
             Row engine = Models.get(DatabaseEngineModel.class).findById(engineId);
-            String serverCode = RecordCodes.codeUnjudged(DatabaseEngineModel.MODEL_ID, String.valueOf(engineId));
+            String serverCode = RecordCodes.nameUnjudged(DatabaseEngineModel.MODEL_ID, String.valueOf(engineId));
             return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "database " + code
                 + " is shared, powered through its server " + serverCode,
                 HohenheimMicrocopy.DATABASE.of("power_shared_database").withArg("code", code)

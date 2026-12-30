@@ -536,9 +536,19 @@ their transaction ends, so no creation ever straddles a join or a leave.
   code (core `CodeBlocks.renumberedAtJoining`): every coded thing, exactly.
 - **More numbers**: a prefix with fewer than half a block left asks one more block: after every creation on a
   managed server the numbers left are compared with that mark in the background, and the minute check that reaches
-  the master asks too. With none left and the
-  master silent, a creation is refused in words ("No numbers are left for new apps; this server gets more from its
-  master when that answers.") and writes nothing.
+  the master asks too. A block is 100 numbers, 1,000 for a delivery (ND) and a reconcile finding (RF), and 50,000 for
+  a task run (TR), of which a busy server makes some 36,000 a day: half a block of runs lasts more than half a day.
+- **None left and the master silent**: a record is written at once without its code and gets one when a block
+  arrives (core `CodeBlocks.hold` fills them, the next start too): an alert and its mail, an inbox item, a run, a
+  backup, a snapshot, a dump, a certificate, a deploy with its release, whoever asked for it. Until then words name it
+  "#" and its key (core `RecordCodes.nameUnjudged`). A kind whose code others keep as a name from its first moment
+  declares that instead (`RecordCodeBehaviour.Allocated.requiredAtBirth`), and its creation is refused in words ("No
+  numbers are left for new apps; this server gets more from its master when that answers.") and writes nothing:
+  - an app a person makes or a sandbox takes as its computer (AP: its folder over SFTP, its archives, its name on
+    other apps' links), never one Hohenheim generates, as a release or a preview;
+  - a site (S) and a shared folder (SF): their folder over SFTP;
+  - a database (DB): its dumps' archives;
+  - a git connection (G): the name of every server's copy of it.
 - **A link without blocks** (made before codes were cluster-wide; no such link exists): it keeps its own sequence
   and is never renumbered unannounced; it takes part once it is joined again.
 - **Leaving**: when the link ends on the managed server, it goes back to its own sequence, raised above every number

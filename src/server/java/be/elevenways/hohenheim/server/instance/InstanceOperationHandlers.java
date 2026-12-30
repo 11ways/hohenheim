@@ -446,7 +446,7 @@ public final class InstanceOperationHandlers {
                 for (String key : keys) {
                     lines.put(key, new ArrayList<>(List.of(new RecordReadLines.Line("variables", "list kind="
                         + AssistantNoun.of(InstanceVariableModel.MODEL_ID) + " of="
-                        + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, key)))));
+                        + RecordCodes.nameUnjudged(InstanceModel.MODEL_ID, key)))));
                 }
             }
             // How files get in (SFTP, or that it is off and who turns it on), to whoever may read the app's files.
@@ -634,7 +634,7 @@ public final class InstanceOperationHandlers {
         // The default is one storage for them all: resolved once, whatever the number of apps.
         InstanceBackups.Target fallback = following.isEmpty() ? null : InstanceBackups.targetOf(following.getFirst());
         if (fallback == null) return lines;
-        String target = RecordCodes.codeUnjudged(BackupTargetModel.MODEL_ID, String.valueOf(fallback.id())) + " "
+        String target = RecordCodes.nameUnjudged(BackupTargetModel.MODEL_ID, String.valueOf(fallback.id())) + " "
             + fallback.name();
         RecordReadLines.Line line = new RecordReadLines.Line("backups go to", access.text(
             HohenheimMicrocopy.INSTANCE.of("backup_target_default").withArg("target", target)));
@@ -674,7 +674,7 @@ public final class InstanceOperationHandlers {
             said.add(new RecordReadLines.Line("backups taken", access.text(BackupWhileRunning.howTaken(app, handler,
                 declared, volumes.get(id), host))));
             for (Row volume : volumes.get(id)) {
-                said.add(InstanceVolumes.readLine(volume, RecordCodes.codeUnjudged(InstanceVolumeModel.MODEL_ID,
+                said.add(InstanceVolumes.readLine(volume, RecordCodes.nameUnjudged(InstanceVolumeModel.MODEL_ID,
                     String.valueOf((Object) volume.get(InstanceVolumeModel.ID))), handler.volumesOverwrittenInPlace(),
                     host, access));
             }
@@ -716,7 +716,7 @@ public final class InstanceOperationHandlers {
             } else if (stop.templates()) {
                 said = HohenheimMicrocopy.INSTANCE_STARTUP.of("startup_stop_template")
                     .withArg("command", stop.command()).withArg("template",
-                        RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(templateId)));
+                        RecordCodes.nameUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(templateId)));
             } else {
                 said = HohenheimMicrocopy.INSTANCE_STARTUP.of("startup_stop_own").withArg("command", stop.command());
             }
@@ -803,7 +803,7 @@ public final class InstanceOperationHandlers {
         if (!authored(instance)) {
             return new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "instance " + id + " is generated");
         }
-        String app = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+        String app = RecordCodes.nameUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
             + instance.get(InstanceModel.NAME);
         boolean kind = capturable(instance);
         return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "instance " + id
@@ -827,7 +827,7 @@ public final class InstanceOperationHandlers {
         if (!authored(instance)) {
             return new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "instance " + id + " is generated");
         }
-        String app = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+        String app = RecordCodes.nameUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
             + instance.get(InstanceModel.NAME);
         return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "instance " + id + ": " + said,
             HohenheimMicrocopy.INSTANCE_DEVICE.of(said).withArg("app", app));

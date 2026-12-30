@@ -225,7 +225,7 @@ final class MovedSites {
 
     private static final MoveWork.Coded RULE_CODES = new MoveWork.Coded(AccessRuleModel.CODE,
         Models.get(AccessRuleModel.class), rule -> false, rule -> HohenheimMicrocopy.INSTANCE_MIGRATE
-            .of("move_server_holder_access_rule").withArg("name", RecordCodes.codeUnjudged(AccessRuleModel.MODEL_ID,
+            .of("move_server_holder_access_rule").withArg("name", RecordCodes.nameUnjudged(AccessRuleModel.MODEL_ID,
                 String.valueOf((Object) rule.get(AccessRuleModel.ID)))));
 
     private MovedSites() {

@@ -105,7 +105,7 @@ final class HohenheimCatalogTools {
     /** A preview builds in the background: its code, read to follow it. */
     private static @NonNull McpResponse previewQueued(@NonNull McpToolContext context, @Nullable Integer preview) {
         String code = preview == null ? null
-            : RecordCodes.codeUnjudged(PreviewDeploymentModel.MODEL_ID, String.valueOf(preview));
+            : RecordCodes.nameUnjudged(PreviewDeploymentModel.MODEL_ID, String.valueOf(preview));
         return McpResponse.create().line(code == null ? "queued" : "preview: " + code + "; read " + code
             + " to follow its build");
     }
@@ -113,7 +113,7 @@ final class HohenheimCatalogTools {
     /** A template a capture or an import made: never approved yet. */
     private static @NonNull McpResponse template(@NonNull McpToolContext context, @Nullable Integer template) {
         String code = template == null ? null
-            : RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(template));
+            : RecordCodes.nameUnjudged(InstanceTemplateModel.MODEL_ID, String.valueOf(template));
         return McpResponse.create().line(code == null ? "done" : "template: " + code + ", not approved");
     }
 

@@ -17,7 +17,6 @@ import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.util.PortProbe;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
-import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
 import be.elevenways.zenit.common.orm.datasource.DataSourceException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -669,49 +668,45 @@ public final class DockerReconciler {
      * and its code, a new one gets a row, one that is gone loses it.
      *
      * AIDEV-NOTE: never delete and insert the lot. Every sweep then gave every resource a new RF number, so a linked
-     * server spent its granted block of 100 within hours, and no RF code outlived the hour. A sweep that finds more
-     * new resources than there are numbers held stores them uncoded (mayWaitForCode); the next block codes them.
+     * server spent its granted block within hours, and no RF code outlived the hour.
      */
     public static void store(@NonNull String serverName, @NonNull List<Finding> findings) {
         ReconcileFindingModel model = Models.get(ReconcileFindingModel.class);
-        RecordCodeBehaviour.mayWaitForCode(() -> {
-            model.getResolvedDatasource().withTransaction(transaction -> {
-                // A daemon may hold two networks of one name, so a name answers its rows one by one.
-                Map<List<Object>, Deque<Row>> known = new HashMap<>();
-                for (Row row : model.find().noCache().where(ReconcileFindingModel.SERVER_NAME.eq(serverName))
-                        .orderBy(ReconcileFindingModel.ID, SortOrder.ASC).all()) {
-                    known.computeIfAbsent(Arrays.asList(row.get(ReconcileFindingModel.KIND),
-                        row.get(ReconcileFindingModel.RESOURCE_NAME)), any -> new ArrayDeque<>()).add(row);
+        model.getResolvedDatasource().withTransaction(transaction -> {
+            // A daemon may hold two networks of one name, so a name answers its rows one by one.
+            Map<List<Object>, Deque<Row>> known = new HashMap<>();
+            for (Row row : model.find().noCache().where(ReconcileFindingModel.SERVER_NAME.eq(serverName))
+                    .orderBy(ReconcileFindingModel.ID, SortOrder.ASC).all()) {
+                known.computeIfAbsent(Arrays.asList(row.get(ReconcileFindingModel.KIND),
+                    row.get(ReconcileFindingModel.RESOURCE_NAME)), any -> new ArrayDeque<>()).add(row);
+            }
+            for (Finding finding : findings) {
+                Deque<Row> rows = known.get(Arrays.<Object>asList(finding.kind(), finding.name()));
+                Row row = rows == null ? null : rows.poll();
+                boolean added = row == null;
+                if (added) {
+                    row = model.createEmptyRow();
+                    row.set(ReconcileFindingModel.SERVER_NAME, serverName);
+                    row.set(ReconcileFindingModel.KIND, finding.kind());
+                    row.set(ReconcileFindingModel.RESOURCE_NAME, finding.name());
                 }
-                for (Finding finding : findings) {
-                    Deque<Row> rows = known.get(Arrays.<Object>asList(finding.kind(), finding.name()));
-                    Row row = rows == null ? null : rows.poll();
-                    boolean added = row == null;
-                    if (added) {
-                        row = model.createEmptyRow();
-                        row.set(ReconcileFindingModel.SERVER_NAME, serverName);
-                        row.set(ReconcileFindingModel.KIND, finding.kind());
-                        row.set(ReconcileFindingModel.RESOURCE_NAME, finding.name());
-                    }
-                    boolean changed = put(row, ReconcileFindingModel.BUCKET, finding.bucket().token);
-                    changed |= put(row, ReconcileFindingModel.EVIDENCE,
-                        finding.evidence().name().toLowerCase(Locale.ROOT));
-                    changed |= put(row, ReconcileFindingModel.OWNER_MODEL,
-                        finding.owner() == null ? null : finding.owner().model().toString());
-                    changed |= put(row, ReconcileFindingModel.OWNER_ID,
-                        finding.owner() == null ? null : finding.owner().id());
-                    changed |= put(row, ReconcileFindingModel.DETAIL, finding.detail());
-                    if (added || changed) {
-                        model.save(row);
-                    }
+                boolean changed = put(row, ReconcileFindingModel.BUCKET, finding.bucket().token);
+                changed |= put(row, ReconcileFindingModel.EVIDENCE,
+                    finding.evidence().name().toLowerCase(Locale.ROOT));
+                changed |= put(row, ReconcileFindingModel.OWNER_MODEL,
+                    finding.owner() == null ? null : finding.owner().model().toString());
+                changed |= put(row, ReconcileFindingModel.OWNER_ID,
+                    finding.owner() == null ? null : finding.owner().id());
+                changed |= put(row, ReconcileFindingModel.DETAIL, finding.detail());
+                if (added || changed) {
+                    model.save(row);
                 }
-                List<Integer> gone = new ArrayList<>();
-                known.values().forEach(rows -> rows.forEach(row -> gone.add(row.get(ReconcileFindingModel.ID))));
-                if (!gone.isEmpty()) {
-                    model.find().where(ReconcileFindingModel.ID.in(gone)).delete();
-                }
-            });
-            return null;
+            }
+            List<Integer> gone = new ArrayList<>();
+            known.values().forEach(rows -> rows.forEach(row -> gone.add(row.get(ReconcileFindingModel.ID))));
+            if (!gone.isEmpty()) {
+                model.find().where(ReconcileFindingModel.ID.in(gone)).delete();
+            }
         });
     }
 

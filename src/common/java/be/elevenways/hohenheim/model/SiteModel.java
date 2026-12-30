@@ -47,9 +47,9 @@ public class SiteModel extends Model {
     public static final SharedWithPeersBehaviour KEPT_BY_MASTER =
         SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID));
 
-    /** THE short code a site is named by in an assistant's tools: "S12". */
+    /** THE short code a site is named by in an assistant's tools: "S12"; its folder over SFTP from the start. */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
-        RecordCodeBehaviour.allocated(MODEL_ID, "S"));
+        RecordCodeBehaviour.allocated(MODEL_ID, "S").requiredAtBirth(site -> true));
 
     static {
         // An assistant calls a site an address (board FO137); tools and kinds named site before keep answering.

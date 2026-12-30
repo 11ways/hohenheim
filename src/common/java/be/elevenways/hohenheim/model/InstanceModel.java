@@ -76,9 +76,17 @@ public class InstanceModel extends Model {
     public static final SharedWithPeersBehaviour KEPT_BY_MASTER =
         SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID));
 
-    /** THE short code an app is named by in an assistant's tools: "AP12". */
+    /**
+     * THE short code an app is named by in an assistant's tools: "AP12".
+     *
+     * AIDEV-NOTE: an app a person makes, or a sandbox's key asks as its computer, is refused while no number is left:
+     * its code is its folder over SFTP, its name in its archives and on other apps' links ("ap12"), so one that came
+     * later would change names already handed out. An app Hohenheim generates (a release, a preview, a database's own)
+     * waits for its code: a deploy never needs the master.
+     */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
-        RecordCodeBehaviour.allocated(MODEL_ID, "AP"));
+        RecordCodeBehaviour.allocated(MODEL_ID, "AP").requiredAtBirth(app ->
+            app.get(InstanceModel.GENERATED_BY) == null));
 
     static {
         // Users call it an app, never an instance: the word every assistant tool over it is named by.

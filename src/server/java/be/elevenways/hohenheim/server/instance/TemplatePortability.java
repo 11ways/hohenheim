@@ -422,7 +422,7 @@ public final class TemplatePortability {
             .where(InstanceTemplateModel.NAME.eq(name)).first() : null;
         if (namesake != null) {
             throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("template_import_name_taken")
-                .withArg("name", name).withArg("template", RecordCodes.codeUnjudged(InstanceTemplateModel.MODEL_ID,
+                .withArg("name", name).withArg("template", RecordCodes.nameUnjudged(InstanceTemplateModel.MODEL_ID,
                     String.valueOf((Object) namesake.get(InstanceTemplateModel.ID)))));
         }
         String kind = trimmed(body.get("kind"));

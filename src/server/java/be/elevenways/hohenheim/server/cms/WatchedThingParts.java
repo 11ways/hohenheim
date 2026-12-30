@@ -577,7 +577,7 @@ public final class WatchedThingParts {
     /** Mints a report-in thing's token and parks it once for the caller's account, beside the thing's code. */
     private static void park(@NonNull AccessContext caller, @NonNull UUID thing) {
         String token = ReportIns.mint(thing);
-        String code = RecordCodes.codeUnjudged(WatchedThingModel.MODEL_ID, String.valueOf(thing));
+        String code = RecordCodes.nameUnjudged(WatchedThingModel.MODEL_ID, String.valueOf(thing));
         TokenDisclosures.REPORT_INS.replace(caller, thing, code + ": " + token);
     }
 

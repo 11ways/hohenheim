@@ -35,9 +35,9 @@ public class ReconcileFindingModel extends Model {
 
     public static final Schema SCHEMA = new Schema();
 
-    /** THE short code a reconcile finding is named by in an assistant's tools: "RF12". */
+    /** THE short code a reconcile finding is named by in an assistant's tools: "RF12"; one sweep may find hundreds. */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
-        RecordCodeBehaviour.allocated(MODEL_ID, "RF"));
+        RecordCodeBehaviour.allocated(MODEL_ID, "RF").grantedInBlocksOf(1_000));
 
     /** {@link #BUCKET}: owner resolves to a live record. */
     public static final String BUCKET_OWNED = "owned";

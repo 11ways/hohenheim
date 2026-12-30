@@ -403,7 +403,7 @@ public final class AccessWrites {
             Models.get(AccessRuleModel.class).save(rule);
             return null;
         }, RULE_NAMED);
-        return KindSettingsWrites.changedLine(RecordCodes.codeUnjudged(AccessRuleModel.MODEL_ID,
+        return KindSettingsWrites.changedLine(RecordCodes.nameUnjudged(AccessRuleModel.MODEL_ID,
             String.valueOf((Object) rule.get(AccessRuleModel.ID))), String.join(", ", sent));
     }
 
@@ -474,7 +474,7 @@ public final class AccessWrites {
             PanelRecordWrites.updateThrough(HohenheimSlugs.AUTH_PROVIDERS, key, provider, written, caller);
             return null;
         }, PROVIDER_NAMED);
-        return KindSettingsWrites.changedLine(RecordCodes.codeUnjudged(SiteAuthProviderModel.MODEL_ID,
+        return KindSettingsWrites.changedLine(RecordCodes.nameUnjudged(SiteAuthProviderModel.MODEL_ID,
             String.valueOf(key)), String.join(", ", sent));
     }
 

@@ -319,12 +319,11 @@ public final class InstanceBackupOperationHandlers {
         Microcopy beforeTitle = taken != null ? InstanceBackupModel.title(taken) : Microcopy.literal("#" + before);
         if (!restored.kept().isEmpty()) {
             Integer wayBack = restored.wayBack();
-            String code = wayBack == null ? null
-                : RecordCodes.codeUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(wayBack));
             call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place_kept")
                 .withArg("at", InstanceBackupModel.title(backup)).withArg("before", beforeTitle)
                 .withArg("folders", String.join(", ", restored.kept()))
-                .withArg("way_back", code != null ? code : "#" + wayBack));
+                .withArg("way_back", RecordCodes.nameUnjudged(InstanceSnapshotModel.MODEL_ID,
+                    String.valueOf(wayBack))));
         }
         SandboxFolders.PutBackFolders folders = restored.folders();
         if (folders == null && !restored.kept().isEmpty()) {
@@ -396,7 +395,7 @@ public final class InstanceBackupOperationHandlers {
         if (!InstanceOperationHandlers.authored(instance)) {
             return new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "instance " + id + " is generated");
         }
-        String app = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
+        String app = RecordCodes.nameUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
             + instance.get(InstanceModel.NAME);
         return new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "instance " + id
             + " is of a kind no copy is made of", HohenheimMicrocopy.VIOLATIONS.of("instance_copy_unsupported")

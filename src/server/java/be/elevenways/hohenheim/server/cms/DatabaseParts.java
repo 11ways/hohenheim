@@ -509,8 +509,8 @@ public final class DatabaseParts {
                 // The dump it made, by its code and size: one way to name a record in every tool's answer.
                 call.reportStepDone(HohenheimMicrocopy.DATABASE.of("back_up_now_done")
                     .withArg("name", TenantDatabases.shownName(call.subject()))
-                    .withArg("dump", Objects.requireNonNull(RecordCodes.codeUnjudged(DatabaseDumpModel.MODEL_ID,
-                        String.valueOf((Object) dump.get(DatabaseDumpModel.ID)))))
+                    .withArg("dump", RecordCodes.nameUnjudged(DatabaseDumpModel.MODEL_ID,
+                        String.valueOf((Object) dump.get(DatabaseDumpModel.ID))))
                     .withArg("size", Objects.requireNonNullElse(dump.get(DatabaseDumpModel.SIZE_BYTES), 0L)));
                 return dump.get(DatabaseDumpModel.ID);
             });

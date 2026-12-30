@@ -278,8 +278,7 @@ public class CheckBackupsDue extends ScheduledTask {
     /** @return an app as an alert names it: its name with its code */
     private static @NonNull String appWords(@NonNull Row app) {
         Integer id = app.get(InstanceModel.ID);
-        String code = Objects.requireNonNullElse(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)),
-            "#" + id);
+        String code = RecordCodes.nameUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
         String name = app.get(InstanceModel.NAME);
         return name == null || name.isBlank() ? code : name + " (" + code + ")";
     }

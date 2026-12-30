@@ -383,7 +383,7 @@ public final class KindSettingsWrites {
             sent.remove(CHANGE_KIND);
             boolean turned = checkKind(kind, record, input);
             String written = this.changer.change(kind, record, input, sent, turned, caller);
-            return changedLine(RecordCodes.codeUnjudged(this.model, String.valueOf(record.get(this.idField
+            return changedLine(RecordCodes.nameUnjudged(this.model, String.valueOf(record.get(this.idField
                 .getName()))), written);
         }
 
@@ -413,7 +413,7 @@ public final class KindSettingsWrites {
                                           OperationInput.@NonNull Values input, @Nullable Set<String> patched,
                                           @NonNull AccessContext caller) {
             Templates templates = Objects.requireNonNull(this.templates);
-            String code = RecordCodes.codeUnjudged(templates.model(), String.valueOf(template.get(templates.idField()
+            String code = RecordCodes.nameUnjudged(templates.model(), String.valueOf(template.get(templates.idField()
                 .getName())));
             if (!kind.makes(template)) {
                 Kind own = this.kinds.stream().filter(each -> each.makes(template)).findFirst().orElse(null);
@@ -427,7 +427,7 @@ public final class KindSettingsWrites {
         /** @return the refusal of a record of another kind, naming the tool of its own kind where one exists */
         private @NonNull Violations otherKind(@NonNull Row record) {
             String stored = String.valueOf(record.get(this.kindField.getName()));
-            return otherKind(this.noun + "_kind_other", RecordCodes.codeUnjudged(this.model,
+            return otherKind(this.noun + "_kind_other", RecordCodes.nameUnjudged(this.model,
                     String.valueOf(record.get(this.idField.getName()))), stored,
                 this.kinds.stream().filter(each -> each.id().toString().equals(stored)).findFirst().orElse(null));
         }

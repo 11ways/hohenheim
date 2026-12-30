@@ -1209,9 +1209,9 @@ public final class ReleaseEngine {
             Integer recorded = ReleaseCopies.record(applicationId, serverName, op.get(ReleaseOperationModel.ID),
                 snapshots);
             String code = recorded == null ? null
-                : RecordCodes.codeUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(recorded));
+                : RecordCodes.nameUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(recorded));
             step(op, recorded == null ? "WARNING: the snapshot could not be recorded; it goes by its name and place"
-                : "kept as snapshot " + (code == null ? "#" + recorded : code) + " for at most "
+                : "kept as snapshot " + code + " for at most "
                     + ReleaseCopies.KEPT_FOR.toDays() + " days, and only while among the "
                     + ReleaseCopies.KEPT_NEWEST + " newest releases' copies");
         }

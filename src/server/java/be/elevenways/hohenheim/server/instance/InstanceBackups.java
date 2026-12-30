@@ -5938,7 +5938,7 @@ public final class InstanceBackups {
     /** @return an app an export writes, in words: its name and its code */
     public static @NonNull Microcopy exportSubject(@NonNull Row app) {
         return HohenheimMicrocopy.INSTANCE.of("export_subject_app").withArg("name", InstanceModel.nameOf(app))
-            .withArg("code", RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(
+            .withArg("code", RecordCodes.nameUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(
                 InstanceModel.ID))));
     }
 
@@ -6251,9 +6251,8 @@ public final class InstanceBackups {
         if (held != null) {
             said.add(held);
         }
-        said.add(HohenheimMicrocopy.INSTANCE.of("back_up_run_code").withArg("backup", Objects.requireNonNullElse(
-            RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf((Object) backup.get(
-                InstanceBackupModel.ID))), String.valueOf((Object) backup.get(InstanceBackupModel.ID)))));
+        said.add(HohenheimMicrocopy.INSTANCE.of("back_up_run_code").withArg("backup", RecordCodes.nameUnjudged(
+            InstanceBackupModel.MODEL_ID, String.valueOf((Object) backup.get(InstanceBackupModel.ID)))));
         return Microcopy.sentences(said);
     }
 }

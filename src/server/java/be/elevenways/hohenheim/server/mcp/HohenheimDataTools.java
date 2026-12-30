@@ -209,7 +209,7 @@ public final class HohenheimDataTools {
     /** The snapshot a call took or changed, by its code. */
     private static @NonNull McpResponse snapshot(@NonNull McpToolContext context, @Nullable Integer snapshot) {
         String code = snapshot == null ? null
-            : RecordCodes.codeUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(snapshot));
+            : RecordCodes.nameUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(snapshot));
         return McpResponse.create().line(code == null ? "done" : "snapshot: " + code);
     }
 

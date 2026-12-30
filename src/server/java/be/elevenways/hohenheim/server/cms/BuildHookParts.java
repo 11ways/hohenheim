@@ -286,7 +286,7 @@ public final class BuildHookParts {
     /** Parks a made URL, named by its hook, for the caller's account on the app's Build hooks tab. */
     private static void park(@NonNull AccessContext caller, int instanceId, @NonNull SecretResult<UUID> made) {
         Row hook = Objects.requireNonNull(Models.get(BuildHookModel.class).findById(made.key()), "the hook made");
-        String code = RecordCodes.codeUnjudged(BuildHookModel.MODEL_ID, String.valueOf(made.key()));
+        String code = RecordCodes.nameUnjudged(BuildHookModel.MODEL_ID, String.valueOf(made.key()));
         Objects.requireNonNull(TokenDisclosures.BUILD_HOOKS.park(caller, instanceId, code + " "
             + hook.get(BuildHookModel.NAME) + ": " + made.secret().reveal()), "an account stands behind the caller");
     }

@@ -195,8 +195,8 @@ final class SnapshotInstant {
         return HohenheimMicrocopy.VIOLATIONS.of("snapshot_folder_full")
             .withArg("name", String.valueOf((Object) owner.get(InstanceModel.NAME)))
             .withArg("volume", String.valueOf((Object) full.volume().get(InstanceVolumeModel.NAME)))
-            .withArg("code", String.valueOf(RecordCodes.codeUnjudged(InstanceVolumeModel.MODEL_ID,
-                String.valueOf((Object) full.volume().get(InstanceVolumeModel.ID)))))
+            .withArg("code", RecordCodes.nameUnjudged(InstanceVolumeModel.MODEL_ID,
+                String.valueOf((Object) full.volume().get(InstanceVolumeModel.ID))))
             .withArg("used", full.used()).withArg("limit", full.limit());
     }
 

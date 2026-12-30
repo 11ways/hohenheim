@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.CertificateHandOverOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
@@ -26,6 +27,8 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.test.AlertMails;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.FakeNetbird;
 import be.elevenways.hohenheim.test.PrivateNamesWorld;
@@ -41,6 +44,7 @@ import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
@@ -86,6 +90,7 @@ import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -93,6 +98,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.server.process.RunningProcess;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
@@ -106,6 +112,7 @@ import be.elevenways.constateur.ReferenceTable;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunModel;
+import be.elevenways.zenit.common.operation.Operations;
 import be.elevenways.zenit.common.operation.SecretResult;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -136,6 +143,12 @@ import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
 import be.elevenways.zenit.common.task.orm.SystemTaskModel;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.delivery.DeliveryChannel;
+import be.elevenways.zenit.delivery.envelope.MailEnvelope;
+import be.elevenways.zenit.delivery.server.transport.DsnOrigin;
+import be.elevenways.zenit.delivery.server.transport.OutgoingMessage;
+import be.elevenways.zenit.delivery.server.transport.TransportTypes;
+import be.elevenways.zenit.delivery.test.support.FakeTransport;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.http.SessionCookies;
 import be.elevenways.zenit.server.http.ZenitHttpServer;
@@ -150,6 +163,7 @@ import be.elevenways.zenit.server.peer.SharedStates;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.security.SecurityEvents;
 import be.elevenways.zenit.server.setting.ServerSettings;
+import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.server.task.TaskRuntime;
 import be.elevenways.zenit.server.task.TaskSchedule;
 import be.elevenways.zenit.server.task.TaskService;
@@ -933,17 +947,112 @@ public final class ForkedHohenheim implements AutoCloseable {
                 // "uncoded MODEL": "uncoded <rows of the model here with no code> of <rows>", the rows and their codes
                 // read at one moment: a task run that found nothing to do goes with its code between two reads.
                 case "uncoded" -> {
-                    Identifier kind = model(words[1]);
-                    Model model = Objects.requireNonNull(Models.get(kind), "a model of this server");
-                    List<String> keys = new ArrayList<>();
-                    int[] coded = {0};
-                    model.getResolvedDatasource().withTransaction(transaction -> {
-                        for (Row row : model.find().noCache().withTrashed().all()) {
-                            keys.add(String.valueOf((Object) row.get(model.getPrimaryKeyField().getName())));
+                    int[] uncoded = uncodedOf(Objects.requireNonNull(Models.get(model(words[1])),
+                        "a model of this server"));
+                    yield "uncoded " + uncoded[0] + " of " + uncoded[1];
+                }
+                // "waiting": "waiting <model>=<rows without a code>;..." of every allocated kind this server numbers,
+                // "waiting -" when every row has its code; no codes call is on its way by then.
+                case "waiting" -> {
+                    if (!ClusterCodes.awaitIdle(Duration.ofSeconds(50))) {
+                        yield "waiting on the master still";
+                    }
+                    Datasource numbered = Models.get(LinkedServerModel.class).getResolvedDatasource();
+                    List<String> waiting = new ArrayList<>();
+                    for (RecordCodeBehaviour.Allocated kind : RecordCodeKinds.allocated()) {
+                        Model model = Models.get(kind.modelId());
+                        if (model == null || kind.isGivenWhenShown() || !model.resolvesDatasource()
+                                || model.getResolvedDatasource() != numbered) {
+                            continue;
                         }
-                        coded[0] = RecordCodes.codesUnjudged(kind, keys).size();
-                    });
-                    yield "uncoded " + (keys.size() - coded[0]) + " of " + keys.size();
+                        int uncoded = uncodedOf(model)[0];
+                        if (uncoded > 0) {
+                            waiting.add(kind.modelId() + "=" + uncoded);
+                        }
+                    }
+                    yield "waiting " + (waiting.isEmpty() ? "-" : String.join(";", waiting));
+                }
+                // "no-numbers", after "cut": the blocks of numbers held here are used up: "no-numbers <blocks>".
+                case "no-numbers" -> {
+                    if (!ClusterCodes.awaitIdle(Duration.ofSeconds(50))) {
+                        yield "a codes call is on its way still";
+                    }
+                    CodeBlockModel blocks = new CodeBlockModel(Models.get(LinkedServerModel.class)
+                        .getResolvedDatasource());
+                    yield "no-numbers " + blocks.find().where(CodeBlockModel.NEXT.isNotNull())
+                        .assign(CodeBlockModel.NEXT, null).updateAll();
+                }
+                // "newest MODEL": "newest <key> <its code, or none>" of the row of the highest key here.
+                case "newest" -> {
+                    Model model = Objects.requireNonNull(Models.get(model(words[1])), "a model of this server");
+                    Row newest = model.find().noCache().orderBy(model.getPrimaryKeyField(), SortOrder.DESC).first();
+                    String key = newest == null ? null
+                        : String.valueOf((Object) newest.get(model.getPrimaryKeyField().getName()));
+                    yield key == null ? "newest none" : "newest " + key + " " + Objects.requireNonNullElse(
+                        RecordCodes.codeUnjudged(model.getModelId(), key), "none");
+                }
+                // "mail-ready ADDRESS": an administrator reads this server's inbox, its alerts are mailed to ADDRESS,
+                // and mail goes out inline: "ok".
+                case "mail-ready" -> {
+                    UUID admin = ApiSupport.user("mail-admin@hohenheim.local", "Mail Admin");
+                    GrantService.createDirectGrant(GrantSubjectType.USER, admin, HohenheimSources.ADMIN_ACCESS.value(),
+                        true);
+                    FakeTransport.install();
+                    Notifications.install(new NotificationDispatcher(Map.of(DeliveryChannel.MAIL,
+                        List.of(TransportTypes.create("fake://ok", DsnOrigin.OPERATOR))), 1, true));
+                    Row channel = Models.get(NotificationChannelModel.class).createEmptyRow();
+                    channel.set(NotificationChannelModel.NAME, "mail-ready");
+                    channel.set(NotificationChannelModel.KIND, NotificationChannelModel.KIND_MAIL);
+                    channel.set(NotificationChannelModel.ADDRESS, words[1]);
+                    channel.set(NotificationChannelModel.LOCALE, "en");
+                    Models.get(NotificationChannelModel.class).save(channel);
+                    yield "ok";
+                }
+                // "alert SUBJECT": an alert that a server cannot be reached, about SUBJECT: "alert <the inbox items it
+                // wrote> mailed <the subjects it mailed>".
+                case "alert" -> {
+                    FakeTransport.reset();
+                    Alerts.send(NotificationEvents.HOST_UNREACHABLE, words[1], Microcopy.literal(words[1]), null);
+                    long items = Models.get(NotificationInboxModel.class).find().noCache()
+                        .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.HOST_UNREACHABLE.token() + ":"
+                            + words[1])).count();
+                    List<String> mailed = new ArrayList<>();
+                    for (OutgoingMessage sent : FakeTransport.sent()) {
+                        mailed.add(AlertMails.subject(sent.messageAs(MailEnvelope.class)));
+                    }
+                    yield "alert " + items + " mailed " + String.join(",", mailed);
+                }
+                // "store-in ID FOLDER": app ID's backups go to a storage in that folder here: "ok".
+                case "store-in" -> {
+                    Row storage = Models.get(BackupTargetModel.class).createEmptyRow();
+                    storage.set(BackupTargetModel.NAME, "storage-of-" + words[1]);
+                    storage.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
+                    storage.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(), words[2]));
+                    Models.get(BackupTargetModel.class).save(storage);
+                    Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(Integer.parseInt(words[1])))
+                        .assign(InstanceModel.BACKUP_TARGET_ID, storage.get(BackupTargetModel.ID)).updateAll();
+                    yield "ok";
+                }
+                // "image-app NAME DATA": an app of releases on this server's own fake Docker daemon, never deployed,
+                // the data folder DATA: "app <id> <code>".
+                case "image-app" -> {
+                    try {
+                        FakeApps.install((SqlDatasource) Models.get(InstanceModel.class).getResolvedDatasource());
+                    } catch (Exception failed) {
+                        throw new IllegalStateException(failed);
+                    }
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, words[2]);
+                    int id = FakeApps.application(words[1], "v1");
+                    yield "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
+                }
+                // "press OPERATION ID": the operator presses that background operation of app ID, and its run ends:
+                // "pressed <its status, steps and outcome>" (MovingApps.runOf).
+                case "press" -> {
+                    UUID invocation = Uuids.v7();
+                    OperationPipeline.invoke(OperationRequest.of(Operations.require(model(words[1])),
+                            CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                        .subjectKeys(List.of(words[2])).invocation(invocation));
+                    yield "pressed " + MovingApps.runOf(invocation.toString());
                 }
                 // "tasks": "tasks <whether its task runtime runs>".
                 case "tasks" -> "tasks " + TaskRuntime.isRunning();
@@ -2055,6 +2164,20 @@ public final class ForkedHohenheim implements AutoCloseable {
             return VpnConnections.save(FakeNetbird.ADDRESS, Secret.of(FakeNetbird.TOKEN), null, null)
                 .tryResolve(LocaleChain.ofTags("en"), MessageResolvers.getDefault());
         }
+
+        /** @return how many rows of the model here have no code, and how many it holds, read at one moment */
+        private static int @NonNull [] uncodedOf(@NonNull Model model) {
+            List<String> keys = new ArrayList<>();
+            int[] coded = {0};
+            model.getResolvedDatasource().withTransaction(transaction -> {
+                for (Row row : model.find().noCache().withTrashed().all()) {
+                    keys.add(String.valueOf((Object) row.get(model.getPrimaryKeyField().getName())));
+                }
+                coded[0] = RecordCodes.codesUnjudged(model.getModelId(), keys).size();
+            });
+            return new int[] {keys.size() - coded[0], keys.size()};
+        }
+
         /** @return whether the condition held within ten seconds */
         private static boolean waited(@NonNull BooleanSupplier condition) {
             try {

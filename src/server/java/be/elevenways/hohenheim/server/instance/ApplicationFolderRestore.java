@@ -614,20 +614,19 @@ public final class ApplicationFolderRestore {
 
     /** @return a dump's short code, or its number where it has none */
     static @NonNull String dumpCode(@NonNull Row dump) {
-        String code = RecordCodes.codeUnjudged(DatabaseDumpModel.MODEL_ID,
+        return RecordCodes.nameUnjudged(DatabaseDumpModel.MODEL_ID,
             String.valueOf((Object) dump.get(DatabaseDumpModel.ID)));
-        return code == null ? "#" + dump.get(DatabaseDumpModel.ID) : code;
     }
 
     /** Says what the restore read back: the folders, the way back, each folder's bytes, and whether the app runs. */
     static void tellRestored(@NonNull Row app, @Nullable Instant taken, @NonNull Set<String> folders,
                              @NonNull PutBack done) {
         String name = String.valueOf((Object) app.get(InstanceModel.NAME));
-        String code = RecordCodes.codeUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(done.wayBack()));
+        String code = RecordCodes.nameUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(done.wayBack()));
         OperationTold.tell(HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restored")
             .withArg("folders", String.join(", ", folders)).withArg("name", name)
             .withArg("when", taken == null ? Instant.EPOCH : taken)
-            .withArg("way_back", code == null ? "#" + done.wayBack() : code));
+            .withArg("way_back", code));
         for (InstanceVolumes.FolderRead folder : done.read()) {
             OperationTold.tell(folder.words());
         }

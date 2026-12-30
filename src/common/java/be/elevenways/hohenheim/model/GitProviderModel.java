@@ -49,9 +49,9 @@ public class GitProviderModel extends Model {
     public static final SharedWithPeersBehaviour KEPT_BY_MASTER =
         SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID).heldWhereUsed(GitProviderModel::own));
 
-    /** THE short code a git connection is named by in an assistant's tools: "G12". */
+    /** THE short code a git connection is named by in an assistant's tools: "G12"; every server's copy of it is too. */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
-        RecordCodeBehaviour.allocated(MODEL_ID, "G"));
+        RecordCodeBehaviour.allocated(MODEL_ID, "G").requiredAtBirth(connection -> true));
 
     static {
         AssistantNoun.declare(MODEL_ID, GitProviderModel.class, "git_connection");

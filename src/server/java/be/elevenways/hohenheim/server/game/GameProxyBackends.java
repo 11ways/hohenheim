@@ -364,8 +364,8 @@ public final class GameProxyBackends {
                         .findById(mapping.get(GameDomainModel.SITE_DOMAIN_ID));
                     throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("proxy_backend_routed")
                         .withArg("name", name)
-                        .withArg("address", String.valueOf(RecordCodes.codeUnjudged(GameDomainModel.MODEL_ID,
-                            String.valueOf((Object) mapping.get(GameDomainModel.ID)))))
+                        .withArg("address", RecordCodes.nameUnjudged(GameDomainModel.MODEL_ID,
+                            String.valueOf((Object) mapping.get(GameDomainModel.ID))))
                         .withArg("hostname", domain == null ? "" : String.valueOf((Object) domain.get(
                             SiteDomainModel.HOSTNAME))));
                 }

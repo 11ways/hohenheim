@@ -1877,7 +1877,7 @@ public final class InstanceSnapshots {
             if (!moved.isEmpty()) {
                 said.add(new RecordReadLines.Line(MOVED_VOLUME, access.text(HohenheimMicrocopy.INSTANCE_BACKUP
                     .of("volumes_move_left").withArg("left", String.join(", ", leftNames(moved)))
-                    .withArg("code", RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
+                    .withArg("code", RecordCodes.nameUnjudged(InstanceModel.MODEL_ID,
                         String.valueOf((Object) app.get(InstanceModel.ID)))))));
             }
             lines.put(String.valueOf((Object) app.get(InstanceModel.ID)), said);
@@ -1908,7 +1908,7 @@ public final class InstanceSnapshots {
             words.add("its folders' way back is the rollback snapshot of each, kept: " + folders);
         }
         if (backupBefore != null) {
-            words.add("the backup taken just before the restore is " + RecordCodes.codeUnjudged(
+            words.add("the backup taken just before the restore is " + RecordCodes.nameUnjudged(
                 InstanceBackupModel.MODEL_ID, String.valueOf(backupBefore)));
         }
         return String.join("; ", words);

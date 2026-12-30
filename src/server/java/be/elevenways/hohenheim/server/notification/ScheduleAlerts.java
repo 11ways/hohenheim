@@ -121,8 +121,7 @@ public final class ScheduleAlerts {
     /** @return a schedule's name with its code ("mirror replication (SC1)"), its code alone when it has no name */
     public static @NonNull String scheduleWords(@NonNull Row schedule) {
         Integer id = schedule.get(RecordScheduleModel.ID);
-        String code = Objects.requireNonNullElse(
-            RecordCodes.codeUnjudged(RecordScheduleModel.MODEL_ID, String.valueOf(id)), "#" + id);
+        String code = RecordCodes.nameUnjudged(RecordScheduleModel.MODEL_ID, String.valueOf(id));
         String name = schedule.get(RecordScheduleModel.NAME);
         return name == null || name.isBlank() ? code : name + " (" + code + ")";
     }
@@ -161,8 +160,7 @@ public final class ScheduleAlerts {
         }
         Subject subject = subjectsOf(List.of(schedule)).get(scheduleId);
         List<RecordScheduleRuns.Step> steps = RecordScheduleRuns.steps(run);
-        String runCode = Objects.requireNonNullElse(
-            RecordCodes.codeUnjudged(RecordScheduleRunModel.MODEL_ID, String.valueOf(runId)), "#" + runId);
+        String runCode = RecordCodes.nameUnjudged(RecordScheduleRunModel.MODEL_ID, String.valueOf(runId));
         String named = scheduleWords(schedule);
         Alerts.trySend(failing ? NotificationEvents.SCHEDULE_FAILING : NotificationEvents.SCHEDULE_WORKS_AGAIN,
             failing ? heardAs(steps) : Set.of(), Alerts.about(RecordScheduleModel.MODEL_ID, scheduleId),

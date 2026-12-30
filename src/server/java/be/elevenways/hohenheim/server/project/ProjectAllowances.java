@@ -705,8 +705,8 @@ public final class ProjectAllowances {
             HohenheimMicrocopy.VIOLATIONS.of("database_server_for_project")
                 .withArg("server", String.valueOf((Object) server.get(DatabaseEngineModel.NAME)))
                 .withArg("project", nameOf(owner))
-                .withArg("code", String.valueOf(RecordCodes.codeUnjudged(ProjectModel.MODEL_ID,
-                    String.valueOf((Object) owner.get(ProjectModel.ID))))));
+                .withArg("code", RecordCodes.nameUnjudged(ProjectModel.MODEL_ID,
+                    String.valueOf((Object) owner.get(ProjectModel.ID)))));
     }
 
     private static void write(@NonNull AccessContext actor, @NonNull OwnedGrants writer, @NonNull Identifier model,

@@ -53,9 +53,9 @@ public class DatabaseModel extends Model implements GeneratedRowsHoldNoData {
     public static final SharedWithPeersBehaviour KEPT_BY_MASTER =
         SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID));
 
-    /** THE short code a database is named by in an assistant's tools: "DB12". */
+    /** THE short code a database is named by in an assistant's tools: "DB12"; its dumps' archives are named by it. */
     public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
-        RecordCodeBehaviour.allocated(MODEL_ID, "DB"));
+        RecordCodeBehaviour.allocated(MODEL_ID, "DB").requiredAtBirth(database -> true));
 
     /** {@link #STATUS} value while the container is being provisioned. */
     public static final String STATUS_PROVISIONING = "provisioning";

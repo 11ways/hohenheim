@@ -217,18 +217,18 @@ final class HohenheimSetupTools {
     private static @NonNull McpResponse hookParked(@NonNull McpToolContext context, @Nullable UUID hook) {
         Row row = hook == null ? null : Models.get(BuildHookModel.class).findById(hook);
         if (row == null) return McpResponse.create().line("done");
-        String code = RecordCodes.codeUnjudged(BuildHookModel.MODEL_ID, String.valueOf(hook));
-        String app = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
+        String code = RecordCodes.nameUnjudged(BuildHookModel.MODEL_ID, String.valueOf(hook));
+        String app = RecordCodes.nameUnjudged(InstanceModel.MODEL_ID,
             String.valueOf((Object) row.get(BuildHookModel.INSTANCE_ID)));
         return McpResponse.create().line(context.access().text(HohenheimTools.words("mcp_build_hook_parked")
-            .withArg("hook", String.valueOf(code)).withArg("app", String.valueOf(app))));
+            .withArg("hook", code).withArg("app", app)));
     }
 
     /** A certificate a signing request ordered, by its code: issued with its expiry, or waiting with the reason. */
     private static @NonNull McpResponse signed(@NonNull McpToolContext context, @Nullable Integer certificate) {
         Row row = certificate == null ? null : Models.get(CertificateModel.class).findById(certificate);
         if (row == null) return McpResponse.create().line("done");
-        String code = RecordCodes.codeUnjudged(CertificateModel.MODEL_ID, String.valueOf(certificate));
+        String code = RecordCodes.nameUnjudged(CertificateModel.MODEL_ID, String.valueOf(certificate));
         Instant expires = row.get(CertificateModel.EXPIRES_ON);
         if (CertificateModel.STATUS_ACTIVE.equals(row.get(CertificateModel.STATUS)) && expires != null) {
             return McpResponse.create().line("certificate " + code + ": issued, expires "

@@ -153,8 +153,8 @@ public final class RuntimeImageParts {
                 new HostService().clientFor(serverName));
             words = HohenheimMicrocopy.RUNTIME_IMAGE.of("runtime_image_built").withArg("name", name)
                 .withArg("server", serverName)
-                .withArg("reference", built.reference()).withArg("build", Objects.toString(RecordCodes.codeUnjudged(
-                    BuildOperationModel.MODEL_ID, String.valueOf(built.buildId())), ""));
+                .withArg("reference", built.reference()).withArg("build", RecordCodes.nameUnjudged(
+                    BuildOperationModel.MODEL_ID, String.valueOf(built.buildId())));
         } catch (Violations failed) {
             words = HohenheimMicrocopy.RUNTIME_IMAGE.of("runtime_image_not_built").withArg("name", name)
                 .withArg("server", serverName).withArg("reason", HohenheimViolations.reasonOf(failed));

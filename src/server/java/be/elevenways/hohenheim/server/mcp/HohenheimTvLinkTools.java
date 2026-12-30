@@ -44,8 +44,8 @@ final class HohenheimTvLinkTools {
 
     /** A link made, by its code: its address waits for the caller's account on the Activity tab, shown once. */
     private static @NonNull McpResponse parked(@NonNull McpToolContext context, @Nullable UUID link) {
-        String code = link == null ? null : RecordCodes.codeUnjudged(ShareLinkModel.MODEL_ID, link.toString());
+        String code = link == null ? "" : RecordCodes.nameUnjudged(ShareLinkModel.MODEL_ID, link.toString());
         return McpResponse.create().line(context.access().text(HohenheimTools.words("mcp_tv_link_parked")
-            .withArg("link", String.valueOf(code))));
+            .withArg("link", code)));
     }
 }

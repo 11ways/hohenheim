@@ -134,7 +134,7 @@ public final class ContainerVolumeMoves {
             return HohenheimMicrocopy.VIOLATIONS.of(server ? "database_server_volumes_not_moved"
                     : "database_volumes_not_moved")
                 .withArg("name", known.name())
-                .withArg("code", String.valueOf(RecordCodes.codeUnjudged(known.model(), String.valueOf(known.id()))))
+                .withArg("code", RecordCodes.nameUnjudged(known.model(), String.valueOf(known.id())))
                 .withArg("operation", operation);
         }
         return HohenheimMicrocopy.VIOLATIONS.of("container_volumes_not_moved")
@@ -155,7 +155,7 @@ public final class ContainerVolumeMoves {
     /** @return the refusal of a committed move whose end did not finish, naming the call that removes what it left */
     private static @NonNull Violations unfinished(@NonNull Row app, @NonNull Throwable cause) {
         return refusal(HohenheimMicrocopy.VIOLATIONS.of("container_volumes_move_unfinished").withArg("code",
-            RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(InstanceModel.ID)))),
+            RecordCodes.nameUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(InstanceModel.ID)))),
             app, cause);
     }
 
@@ -190,7 +190,7 @@ public final class ContainerVolumeMoves {
         if (named.isEmpty()) {
             return null;
         }
-        String code = String.valueOf(RecordCodes.codeUnjudged(ownerModel, String.valueOf(ownerId)));
+        String code = RecordCodes.nameUnjudged(ownerModel, String.valueOf(ownerId));
         return (InstanceModel.MODEL_ID.equals(ownerModel)
                 ? HohenheimMicrocopy.INSTANCE.of("volumes_to_move").withArg("volumes", String.join(", ",
                     named.keySet()))
