@@ -156,6 +156,8 @@ public enum NotificationEvents {
     RESTART_NEEDED("restart_needed"),
     /** SystemAlerts raises this when it was restarted. */
     RESTART_DONE("restart_done"),
+    /** MachineStops raises this ONCE for a start of a server that had not been shut down before it. */
+    SERVER_CUT_OFF("server_cut_off"),
     /** MachineServices raises this ONCE for a unit that failed at a server's start and did not before it. */
     SERVICE_FAILED("service_failed"),
     /** MachineServices raises this when it no longer fails. */

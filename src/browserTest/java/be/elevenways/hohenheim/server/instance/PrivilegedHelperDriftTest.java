@@ -122,7 +122,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("81 8d301ae939c468b7254879833ea00f42450861941f2b78e45a802d30de4848f8");
+            .isEqualTo("82 67c00dbe19e46bac0a0638e9151a78a406da9b3e90f65bf46a811d04129f5fbf");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -1109,5 +1109,17 @@ class PrivilegedHelperDriftTest {
                 renumber.contains("[ \"$from\" -lt \"$MIN_OWNER_UID\" ]")))
             .as("step 55: since 77, asked of no other server, both numbers above the floor")
             .containsExactly(77, true, true, true);
+
+        // 56. (2026-12-30) Helper 82: reset-reason only reads, through a mapping that cannot write and never on a
+        //     virtual machine or another maker's processor; a boost held off is held from the machine's start on.
+        String reset = body.substring(body.indexOf("    reset-reason)\n"), body.indexOf("    area-look)\n"));
+        assertThat(List.of(PrivilegedHelper.Verb.RESET_REASON.since(), PrivilegedHelper.needed() < 82,
+                reset.contains("sysopen(my $m, \"/dev/mem\", O_RDONLY)"),
+                reset.contains("syscall(9, 0, 4096, 1, 1, fileno($m), 0xFED80000)"),
+                !reset.contains("O_RDWR") && !reset.contains("syswrite"),
+                reset.contains(": AuthenticAMD$'") && reset.contains(" hypervisor'")
+                    && reset.contains("! systemd-detect-virt --quiet"),
+                body.contains("\n        boost_at_start \"$2\" \"$3\" || refuse ")))
+            .as("step 56: read only, on the machine itself").containsExactly(82, true, true, true, true, true, true);
     }
 }

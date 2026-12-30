@@ -75,11 +75,25 @@ public final class SystemStarts {
         if (boot == null) {
             return;
         }
+        String unordered;
+        String before;
+        boolean started;
         synchronized (SystemUpdates.class) {
             Row stored = SystemUpdates.stored(ServerMachines.keyOf(server));
-            if (stored == null || boot.equals(stored.get(ServerSystemModel.SEEN_BOOT))) {
-                return;
+            started = stored != null && !boot.equals(stored.get(ServerSystemModel.SEEN_BOOT));
+        }
+        if (!started) {
+            // What the register holds in a start seen already is what the next one is compared with.
+            ResetReason.keep(server, boot, false, null);
+            return;
+        }
+        synchronized (SystemUpdates.class) {
+            Row stored = Objects.requireNonNull(SystemUpdates.stored(ServerMachines.keyOf(server)));
+            before = stored.get(ServerSystemModel.SEEN_BOOT);
+            if (boot.equals(before)) {
+                return; // Another look took it in meanwhile, and tells it.
             }
+            unordered = Objects.equals(before, stored.get(ServerSystemModel.RESTART_BOOT)) ? null : before;
             stored.set(ServerSystemModel.SEEN_BOOT, boot);
             stored.set(ServerSystemModel.RESTART_BOOT, null);
             stored.set(ServerSystemModel.RESTART_AT, null);
@@ -91,6 +105,11 @@ public final class SystemStarts {
             Models.get(ServerSystemModel.class).save(stored);
         }
         SystemUpdates.sumUp(server);
+        // Written down first, so each is asked and told once per start.
+        ResetReason.keep(server, boot, true, before);
+        if (unordered != null) {
+            MachineStops.judge(server, unordered, ResetReason.words(server, boot));
+        }
     }
 
     /**

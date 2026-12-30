@@ -2116,7 +2116,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=81
+HELPER_VERSION=82
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3684,6 +3684,7 @@ usage() {
     printf '       hohenheim-helper ssh-penalties write <range>[,<range>...]\n' >&2
     printf '       hohenheim-helper memory-guard write on|off <after> < apps | state <after>\n' >&2
     printf '       hohenheim-helper area-look <root> [<volume>...]\n' >&2
+    printf '       hohenheim-helper reset-reason\n' >&2
     printf '       hohenheim-helper backups-own <area root>\n' >&2
     printf '       hohenheim-helper card-speed set <pci address> <vendor>:<device> auto|low\n' >&2
     printf '       hohenheim-helper machine-firmware <machine>\n' >&2
@@ -3706,6 +3707,33 @@ usage() {
 # (ProcessorBoost.WAYS, bound by PrivilegedHelperDriftTest).
 BOOST_CPU=/sys/devices/system/cpu
 BOOST_WAYS='global:cpufreq/boost:1 policy:cpufreq/policy*/boost:1 no_turbo:intel_pstate/no_turbo:0'
+
+# What sets a boost held off from the machine's start on (since 82): until Hohenheim's first minute it came back on, two
+# minutes at 97 degrees on Gobelijn (2026-12-30). A held one that is given back has no unit.
+BOOST_UNIT_HOME=/etc/systemd/system
+BOOST_UNIT=hohenheim-boost.service
+
+# Keeps way $1's boost off at every start for $2 off, and lets it be for on. The link is what enabling makes, so
+# systemd needs not be asked: it reads both at the next start.
+boost_at_start() {
+    local unit="$BOOST_UNIT_HOME/$BOOST_UNIT" wants="$BOOST_UNIT_HOME/multi-user.target.wants"
+    if [ "$2" = on ]; then
+        rm -f -- "$wants/$BOOST_UNIT" "$unit"
+        return
+    fi
+    case "$0" in /*) ;; *) return 1 ;; esac
+    devices_file "$unit" 0644 "$(printf '%s\n' \
+        '# Written by hohenheim-helper processor-boost; do not edit: the processor boost Hohenheim holds off.' \
+        '[Unit]' \
+        'Description=Hohenheim: the processor boost it holds off' \
+        'After=systemd-modules-load.service' \
+        'Before=docker.service incus.service hohenheim.service' \
+        '[Service]' \
+        'Type=oneshot' \
+        "ExecStart=$0 processor-boost set $1 off" \
+        '[Install]' \
+        'WantedBy=multi-user.target')" && mkdir -p "$wants" && ln -sfn "../$BOOST_UNIT" "$wants/$BOOST_UNIT"
+}
 
 # Sets BOOST_ON to the value of way $1 while the processor boosts and BOOST_FILES to that way's files on this machine,
 # one per line, empty for none; refuses a way that is none of BOOST_WAYS.
@@ -10115,7 +10143,8 @@ case "$verb" in
     processor-boost)
         # A machine's processor boost (since 53): set writes, to every file of one way of BOOST_WAYS, that way's value
         # for on or off, reads each back and prints "boost <way> on|off" as the files say it after. Nothing else is
-        # written. The kernel forgets it at every start; the controller settles it each minute.
+        # written. The kernel forgets it at every start: a unit of the helper's sets one held off again (since 82), and
+        # the controller settles it each minute.
         [ $# -eq 3 ] && [ "$1" = set ] || usage
         case "$3" in
             on|off) ;;
@@ -10135,6 +10164,7 @@ case "$verb" in
             IFS= read -r now < "$file" || true
             [ "$now" = "$value" ] || refuse "$file says ${now:-nothing} after $value was written"
         done <<< "$BOOST_FILES"
+        boost_at_start "$2" "$3" || refuse "the boost is $3 now, but the machine's next start was not told"
         printf 'boost %s %s\n' "$2" "$3"
         ;;
     ssh-penalties)
@@ -10841,6 +10871,33 @@ case "$verb" in
                 ;;
             *) usage ;;
         esac
+        ;;
+    reset-reason)
+        # Read only (since 82): why the processor of this machine last reset, as "kernel <value>" where its kernel says
+        # it (6.16 and later, which then clears it), else "register <value>" as an AMD processor's chipset keeps it
+        # (S5_RESET_STATUS at 0xFED803C0; arch/x86/kernel/cpu/amd.c), else "unknown".
+        # AIDEV-NOTE: the register is only ever READ, through a mapping that cannot write. Some of its bits stay until
+        # software clears them, so a value read here may hold the reason of an earlier reset (ResetReason says so).
+        [ $# -eq 0 ] || usage
+        said="$({ dmesg; journalctl -q -k -b --no-pager; } 2>/dev/null \
+            | sed -n 's/.*x86\/amd: Previous system reset reason \[\(0x[0-9a-f]\{8\}\)\].*/\1/p' | sort -u | tail -n 1 || true)"
+        if [ -n "$said" ]; then
+            printf 'kernel %s\n' "$said"
+            exit 0
+        fi
+        family="$(sed -n 's/^cpu family[[:space:]]*: \([0-9]*\)$/\1/p' /proc/cpuinfo | sort -u | tail -n 1)"
+        if [ "$(uname -m)" = x86_64 ] && grep -q '^vendor_id[[:space:]]*: AuthenticAMD$' /proc/cpuinfo \
+                && [ "${family:-0}" -ge 23 ] && ! grep -q '^flags.* hypervisor' /proc/cpuinfo \
+                && ! systemd-detect-virt --quiet; then
+            said="$(perl -e 'use strict; use Fcntl; sysopen(my $m, "/dev/mem", O_RDONLY) or exit 1;
+                my $at = syscall(9, 0, 4096, 1, 1, fileno($m), 0xFED80000); exit 1 if $at == -1;
+                printf "0x%08x", unpack("V", unpack("P4", pack("J", $at + 0x3C0)));' 2>/dev/null || true)"
+            case "$said" in
+                ''|0xffffffff) ;;
+                *) printf 'register %s\n' "$said"; exit 0 ;;
+            esac
+        fi
+        echo unknown
         ;;
     area-look)
         # Read only (since 81): the file system at the root of a storage area or a mounted pool, and which of the

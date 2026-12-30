@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host.system;
 
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -13,12 +14,16 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerRestart;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.host.StandInShells;
 import be.elevenways.hohenheim.test.host.StandInUpdates;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.lease.Lease;
@@ -26,6 +31,7 @@ import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -40,6 +46,7 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -528,6 +535,50 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             servicesSeen();
             assertThat(SystemHeld.of(server()).failed()).as("step 18: later is no start's").isEmpty();
             assertThat(latch("failed:unbound.service")).as("step 18: over").isEqualTo("fine");
+
+            // 19. How the start before ended is asked of the machine's journal, once per start and not for a restart
+            //     ordered here. One that was shut down says so in its last lines, and a journal that says nothing
+            //     establishes nothing: neither is told. One that was cut off is, with its last sign of life.
+            assertThat(helper.endsAsked).as("step 19: the ordered restart of step 17 was not asked about")
+                .isNotEmpty().doesNotContain("00000000000000000000000000000003");
+            UUID admin = ApiSupport.user("cut-admin-" + UUID.randomUUID() + "@hohenheim.local", "Cut Admin");
+            GrantService.createDirectGrant(GrantSubjectType.USER, admin, HohenheimSources.ADMIN_ACCESS.value(), true);
+            String cut = "one 1798585674.421055 gobelijn systemd[1]: hohenheim-fans.service: Deactivated successfully.\n"
+                + "last 1798585674.421333 gobelijn systemd[1]: Finished hohenheim-fans.service.\nup 1798585712\n";
+            helper.boot = "00000000-0000-0000-0000-000000000005";
+            SystemStarts.lookHere();
+            helper.ended = "one 1797390672.404365 gobelijn systemd[1]: Reached target reboot.target - System Reboot.\n"
+                + "one 1797390672.404374 gobelijn systemd[1]: Shutting down.\n"
+                + "last 1797390672.573757 gobelijn systemd-journald[477]: Journal stopped\nup 1797390731\n";
+            helper.boot = "00000000-0000-0000-0000-000000000006";
+            SystemStarts.lookHere();
+            assertThat(cutOffs()).as("step 19: neither is told").isEmpty();
+            helper.ended = cut;
+            helper.boot = "00000000-0000-0000-0000-000000000007";
+            SystemStarts.lookHere();
+            SystemStarts.lookHere();
+            assertThat(helper.endsAsked).as("step 19: once per start").endsWith("00000000000000000000000000000004",
+                "00000000000000000000000000000005", "00000000000000000000000000000006");
+            assertThat(cutOffs()).as("step 19: THE ASSERTION, told once").singleElement().asString()
+                .contains("went down without being shut down").contains("00:07").contains("00:08")
+                .endsWith("The machine does not say why.");
+
+            // 20. Why its processor reset is told with it, where the machine keeps it. Its kernel leaves the register
+            //     as it is, so what the start before held already may be of an earlier reset; a new bit is of this one.
+            String error = "a hardware error the processor could not correct made it reset; this names no part";
+            for (String[] start : new String[][] {
+                    {"8", "register 0x08000800", "which may be of an earlier reset as its system does not clear it: "
+                        + error + "."},
+                    {"9", "register 0x08080800", "What the machine keeps as the reason: software asked for a reset (0x6 to"
+                        + " 0xCF9)."},
+                    {"a", "kernel 0x0a000000", "What the machine keeps as the reason: the hardware watchdog found it"
+                        + " hanging; " + error + "."}}) {
+                Models.get(NotificationInboxModel.class).find().delete();
+                helper.reset = start[1] + "\n";
+                helper.boot = "00000000-0000-0000-0000-00000000000" + start[0];
+                SystemStarts.lookHere();
+                assertThat(cutOffs()).as("step 20: %s", start[1]).singleElement().asString().endsWith(start[2]);
+            }
         } finally {
             HostPreflight.storeCheck(server(), PrivilegedHelperCheck.NAME, null);
             letGo.countDown();
@@ -545,6 +596,16 @@ class SystemUpdatesJourneyTest extends HohenheimHttpTestBase {
             shells.restore();
             Now.setOffset(Duration.ZERO);
         }
+    }
+
+    /** @return what the administrators were told, once each, of servers that were cut off */
+    private static @NonNull List<String> cutOffs() {
+        return Models.get(NotificationInboxModel.class).find().noCache().all().stream()
+            .filter(row -> String.valueOf((Object) row.get(NotificationInboxModel.REPEAT_KEY))
+                .startsWith(NotificationEvents.SERVER_CUT_OFF.token() + ":"))
+            .filter(row -> row.get(NotificationInboxModel.REPEATS) == 1)
+            .map(row -> row.get(NotificationInboxModel.TITLE) + " " + row.get(NotificationInboxModel.BODY))
+            .distinct().toList();
     }
 
     @Test

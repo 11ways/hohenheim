@@ -170,6 +170,12 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             assertThat(held.error()).as("step 5: held: " + held.text()).isFalse();
             assertThat(box.take()).as("step 5: set off at once").containsExactly("set " + row + " off");
             assertThat(box.values(read)).as("step 5: every file of the way off").containsOnly(way.offValue());
+            Path unit = box.units().resolve("hohenheim-boost.service");
+            Path wanted = box.units().resolve("multi-user.target.wants/hohenheim-boost.service");
+            assertThat(Files.readString(unit)).as("step 5: THE ASSERTION, and from the machine's start on")
+                .contains("\nExecStart=" + box.helper + " processor-boost set " + row + " off\n")
+                .contains("Before=docker.service incus.service hohenheim.service");
+            assertThat(Files.isSameFile(wanted, unit)).as("step 5: as enabling it makes it").isTrue();
             assertThat(held.text()).as("step 5: the answer says it").contains("Processor boost: off, held off by");
             assertThat(boostLine(id, operator)).as("step 5: off since the call, by whom, in the house form")
                 .singleElement().asString()
@@ -208,6 +214,8 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             box.take();
             ProcessorBoost.Boost on = ProcessorBoost.switchTo(CoolingWorld.server(id), ProcessorBoost.HELD_ON);
             assertThat(box.take()).as("step 8: set on at once").containsExactly("set " + row + " on");
+            assertThat(box.units().resolve("hohenheim-boost.service")).as("step 8: nor from its start on")
+                .doesNotExist();
             assertThat(on.on()).as("step 8: what the machine says now").isTrue();
             assertThat(on.chosen().choice()).as("step 8: the choice").isEqualTo(ProcessorBoost.HELD_ON);
             assertThat(box.values(read)).as("step 8: on").containsOnly(way.onValue());
@@ -743,8 +751,14 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
         void helperVersion(int version) throws IOException {
             Files.writeString(this.helper, HostFixtures.helperFor(this.helper.getParent().resolve("volumes")
                 .toString()).replace("\nHELPER_VERSION=" + PrivilegedHelper.VERSION + "\n",
-                "\nHELPER_VERSION=" + version + "\n"));
+                "\nHELPER_VERSION=" + version + "\n").replace("\nBOOST_UNIT_HOME=/etc/systemd/system\n",
+                "\nBOOST_UNIT_HOME=" + this.units() + "\n"));
             assertThat(this.helper.toFile().setExecutable(true)).isTrue();
+        }
+
+        /** @return where the helper writes its units on this machine */
+        Path units() {
+            return this.helper.resolveSibling("units");
         }
 
         /** Makes {@code file} below the place a link to {@code target}, as a device's driver is. */

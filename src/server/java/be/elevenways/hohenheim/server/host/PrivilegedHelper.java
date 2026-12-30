@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 81;
+    public static final int VERSION = 82;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -813,6 +813,9 @@ public final class PrivilegedHelper {
          * ({@link #AREA_LOOK_LINES}), read as root, since an app's folder may be closed to the service (since 81).
          */
         AREA_LOOK("area-look", 81, false, true),
+
+        /** Why the machine's processor last reset, in ResetReason's words; read only (since 82). */
+        RESET_REASON("reset-reason", 82, false, true),
 
         /**
          * {@code <area root>}: the area's {@link #BACKUPS_FOLDER}, made when missing and given to the account sudo

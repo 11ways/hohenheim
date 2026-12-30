@@ -41,6 +41,12 @@ public final class StandInUpdates implements HostShell {
     public volatile boolean answers = true;
     /** What its systemd says of its services, null while it says nothing. */
     public volatile String services;
+    /** What its journal says of the end of the start before, empty for a journal that is not kept. */
+    public volatile String ended = "";
+    /** What its helper says of why its processor last reset. */
+    public volatile String reset = "unknown\n";
+    /** The starts whose end was asked for. */
+    public final List<String> endsAsked = new CopyOnWriteArrayList<>();
     /** Whether it refuses to start an install. */
     public volatile boolean refuses;
     /** Whether its helper is older than every verb of the updates. */
@@ -66,6 +72,13 @@ public final class StandInUpdates implements HostShell {
         }
         if (script.contains(MachineServices.READ)) {
             return new Result(0, this.services == null ? "" : this.services);
+        }
+        if (script.contains("' reset-reason")) {
+            return new Result(0, this.reset);
+        }
+        if (script.contains("_BOOT_ID=")) {
+            this.endsAsked.add(script.replaceAll("(?s).*?_BOOT_ID=([0-9a-f]{32}).*", "$1"));
+            return new Result(0, this.ended);
         }
         if (script.contains(SystemStarts.ASK)) {
             return new Result(0, this.boot + "\n");

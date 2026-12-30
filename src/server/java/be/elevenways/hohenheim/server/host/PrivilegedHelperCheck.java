@@ -281,7 +281,7 @@ public final class PrivilegedHelperCheck {
     }
 
     /** @return the helper version the server has as far as known, 0 for none: its stored check's, else the last seen */
-    static int installed(@NonNull Row server) {
+    public static int installed(@NonNull Row server) {
         return HostPreflight.storedFinding(server, NAME) != null ? storedVersion(server)
             : SEEN.getOrDefault(machineKey(server), 0);
     }
