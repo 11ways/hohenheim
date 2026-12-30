@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 82;
+    public static final int VERSION = 83;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -807,6 +807,14 @@ public final class PrivilegedHelper {
          * runs and what it did after that moment (since 79).
          */
         MEMORY_GUARD("memory-guard", 79, false, true),
+
+        /**
+         * {@code write auto|on|off}: sshd asks for a password and refuses every one through a PAM service of its own,
+         * a key proven to get in over a new connection before and after and what stood put back where any step fails;
+         * auto writes nothing where somebody could still sign in with a password. Prints SshPasswords.Sshd's lines.
+         * Asked of every server by its minute, so an older helper refuses it in words (since 83).
+         */
+        SSH_PASSWORDS("ssh-passwords", 83, false, true),
 
         /**
          * {@code <area root> <volume>...}: what file system is at the root and which of the volumes are in it

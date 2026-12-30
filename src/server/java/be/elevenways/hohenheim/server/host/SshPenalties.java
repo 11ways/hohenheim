@@ -184,7 +184,7 @@ public final class SshPenalties {
      *
      * @return what the machine answered, null where it was not asked or gave no answer
      */
-    public static @Nullable State told(@NonNull Row server, @NonNull Instant at) {
+    private static @Nullable State told(@NonNull Row server, @NonNull Instant at) {
         if (!drives(server)) {
             return null;
         }
@@ -196,7 +196,7 @@ public final class SshPenalties {
     }
 
     /** Records what a machine answered on the record given, without saving it. */
-    public static void keep(@NonNull Row server, @NonNull State told, @NonNull Instant at) {
+    private static void keep(@NonNull Row server, @NonNull State told, @NonNull Instant at) {
         HostPreflight.recordKeyed(server, Map.of(KEY, toMap(told)), at);
     }
 

@@ -62,9 +62,16 @@ public enum BanScope {
     /** What a server reports of one connection to its own SSH or its SFTP that asked for a user name nobody has. */
     public static final String SSH_UNKNOWN_NAME = "ssh.unknown_name";
 
+    /**
+     * What a server reports of one connection to its own SSH that tried a password, for a name that exists, while it
+     * asks for one and accepts none (SshPasswords).
+     */
+    public static final String SSH_PASSWORD_TRIED = "ssh.password_tried";
+
     /** @return whether an event type is one failed login that is counted, not scored */
     public static boolean isLoginTry(@Nullable String eventType) {
-        return SSH_SERVER_LOGIN_FAILED.equals(eventType) || SSH_UNKNOWN_NAME.equals(eventType);
+        return SSH_SERVER_LOGIN_FAILED.equals(eventType) || SSH_UNKNOWN_NAME.equals(eventType)
+            || SSH_PASSWORD_TRIED.equals(eventType);
     }
 
     /**
@@ -80,6 +87,7 @@ public enum BanScope {
         SecurityEventTypes.SSH_PROTOCOL_ABUSE,
         SSH_SERVER_LOGIN_FAILED,
         SSH_UNKNOWN_NAME,
+        SSH_PASSWORD_TRIED,
         SSH_ATTACKER_BANNED);
 
     /** What a server reports of an address it banned over what only a program does, by where that was seen. */

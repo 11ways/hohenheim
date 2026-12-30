@@ -275,16 +275,20 @@ public final class ServerPrograms {
      */
     public static final ServerProgram PERL = server("perl", "perl-base", InstallerStep.BASE);
 
+    /** Whether a server is a container itself, which gets no memory guard and whose sshd is left as it is. */
+    public static final ServerProgram SYSTEMD_DETECT_VIRT = server("systemd-detect-virt", "systemd",
+        InstallerStep.BASE);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
         for (String command : List.of("base64", "basename", "cat", "chmod", "chown", "cp", "cut", "dd", "df",
                 "dirname", "head", "ls", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sleep", "sort", "stat",
-                "sync", "timeout", "tr", "wc", "sha256sum", "tail", "date", "ln", "chcon")) {
+                "sync", "timeout", "tr", "wc", "sha256sum", "tail", "date", "ln", "chcon", "id")) {
             server(command, "coreutils", InstallerStep.DEBIAN);
         }
         for (String command : List.of("blkid", "findmnt", "lsblk", "mountpoint", "prlimit", "setpriv",
-                "setsid", "wipefs", "partx", "nsenter")) {
+                "setsid", "wipefs", "partx", "nsenter", "dmesg")) {
             server(command, "util-linux", InstallerStep.DEBIAN);
         }
         server("sh", "dash", InstallerStep.DEBIAN);

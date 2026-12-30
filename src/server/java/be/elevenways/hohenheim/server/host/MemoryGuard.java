@@ -15,7 +15,6 @@ import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.Plain;
@@ -26,7 +25,6 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
-import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -51,7 +49,7 @@ import java.util.TreeSet;
  * history, the server's and the alert hold it, so a busy database delays the telling and never loses it (a crash
  * between the two may tell one twice).
  *
- * AIDEV-NOTE: ON for every machine unless a person switched it off (CHOSEN_KEY); one state per MACHINE, on the record
+ * AIDEV-NOTE: ON for every machine unless a person switched it off (SWITCH); one state per MACHINE, on the record
  * it is driven through, as ProcessorBoost's. An app is listed by what it reserves (InstanceCapacity#reservedMbOf);
  * what is not listed (a container of somebody else, a database server Hohenheim books nothing for) is never touched.
  *
@@ -68,10 +66,7 @@ public final class MemoryGuard {
     /** The capabilities key of a machine's guard, on the record it is driven through. */
     static final String KEY = "memory_guard";
 
-    /** The capabilities key of the choice, who made it and when, on the same record. */
-    static final String CHOSEN_KEY = "memory_guard_chosen";
-
-    /** server_set's argument: {@link #ON} or {@link #OFF}. */
+    /** server_set's argument: {@link MachineSwitch#ON} or {@link MachineSwitch#OFF}. */
     public static final String GUARD = "memory_guard";
 
     /** server_set's entry for {@link #GUARD}. */
@@ -80,9 +75,6 @@ public final class MemoryGuard {
 
     /** The read line this says. */
     public static final String READ_GUARD = "memory_guard";
-
-    public static final String ON = "on";
-    public static final String OFF = "off";
 
     /** How the arm starts the line of an event, its values after it, each behind a tab. */
     public static final String EVENT = "event";
@@ -117,6 +109,10 @@ public final class MemoryGuard {
     private static final String REFUSED = "hohenheim-helper: refused: ";
 
     private static final PrivilegedHelper.Verb VERB = PrivilegedHelper.Verb.MEMORY_GUARD;
+
+    /** The choice for a machine. */
+    public static final MachineSwitch SWITCH = new MachineSwitch("memory_guard_chosen", GUARD, VERB,
+        "memory_guard_unknown", MemoryGuard::settle);
 
     /**
      * One time the machine stood still, as the guard wrote it.
@@ -171,10 +167,6 @@ public final class MemoryGuard {
         }
     }
 
-    /** What was chosen for a machine, by whom and when; on by nobody where nothing was. */
-    public record Chosen(boolean on, @Nullable String by, @Nullable Instant at) {
-    }
-
     private MemoryGuard() {
     }
 
@@ -186,9 +178,9 @@ public final class MemoryGuard {
             return;
         }
         State before = stateOf(server);
-        boolean on = chosenOf(server).on();
+        boolean on = SWITCH.chosenOf(server).on();
         String apps = listOf(server);
-        String list = (on ? ON : OFF) + Integer.toHexString(apps.hashCode());
+        String list = (on ? MachineSwitch.ON : MachineSwitch.OFF) + Integer.toHexString(apps.hashCode());
         boolean write = before == null || !before.list().equals(list)
             || HelperRefusals.outgrown(server, VERB, before.refusal())
             || !at.isBefore(before.wrote().plus(before.refusal() == null ? LOOK : RETRY));
@@ -199,7 +191,7 @@ public final class MemoryGuard {
         long mark = before == null ? at.getEpochSecond() : before.told();
         HostShell shell = HostShell.forHost(server);
         HostShell.Result result = write
-            ? shell.runGiving(PrivilegedHelper.throughHelper(shell, VERB, "write", on ? ON : OFF, String.valueOf(mark)),
+            ? shell.runGiving(PrivilegedHelper.throughHelper(shell, VERB, "write", on ? MachineSwitch.ON : MachineSwitch.OFF, String.valueOf(mark)),
                 apps, ASK_SECONDS)
             : shell.run(PrivilegedHelper.throughHelper(shell, VERB, "state", String.valueOf(mark)), ASK_SECONDS);
         Instant wrote = write ? at : before.wrote();
@@ -317,55 +309,6 @@ public final class MemoryGuard {
         return lines.isEmpty() ? "" : String.join("\n", lines) + "\n";
     }
 
-    // -- the switch --------------------------------------------------------------------------------------------------
-
-    /**
-     * server_set's {@code memory_guard}: judged before anything is written; the machine is told in this call.
-     *
-     * @throws Violations naming {@link #GUARD} for a word that is neither on nor off, or a helper too old for it
-     */
-    public static @NonNull Runnable fromTool(@NonNull Row server, @Nullable Object text) {
-        if (text == null) {
-            return () -> { };
-        }
-        String asked = String.valueOf(text).trim();
-        if (!asked.equals(ON) && !asked.equals(OFF)) {
-            throw Violations.ofField(GUARD, text, HohenheimMicrocopy.VIOLATIONS.of("memory_guard_unknown")
-                .withArg("value", asked));
-        }
-        Row through = ServerMachines.shellRecord(ServerMachines.recordsOf(server));
-        Microcopy refused = through == null ? null : PrivilegedHelperCheck.verbRefusal(through, VERB);
-        if (refused != null) {
-            throw Violations.ofField(GUARD, text, refused);
-        }
-        return () -> switchTo(server, asked.equals(ON));
-    }
-
-    /** Stores the choice with who made it on the record the machine is driven through, and tells the machine now. */
-    public static void switchTo(@NonNull Row server, boolean on) {
-        Row through = ServerMachines.shellRecord(ServerMachines.recordsOf(server));
-        if (through == null) {
-            return;
-        }
-        Instant at = Now.instant();
-        ServerRecords.change(through.get(HostModel.ID), stored ->
-            HostPreflight.recordKeyed(stored, Map.of(CHOSEN_KEY, HeldSetting.chosen(on ? ON : OFF, at)), at));
-        ServerRecords.Pass pass = ServerRecords.Pass.over(through.get(HostModel.ID));
-        if (pass != null) {
-            settle(pass.copy(), at);
-            ServerRecords.change(through.get(HostModel.ID), stored -> pass.putOn(stored, at));
-        }
-    }
-
-    /** @return what was chosen for the record's machine; on for nothing, or a choice this build does not know */
-    public static @NonNull Chosen chosenOf(@NonNull Row record) {
-        if (!(HostPreflight.storedMap(record, null).get(CHOSEN_KEY) instanceof Map<?, ?> stored)) {
-            return new Chosen(true, null, null);
-        }
-        return new Chosen(!OFF.equals(stored.get("choice")), HeldSetting.by(stored),
-            HeldSetting.instant(stored.get("at")));
-    }
-
     // -- what is stored and read -------------------------------------------------------------------------------------
 
     /** @return the state kept on a record, null where none is (another record of the machine keeps it) */
@@ -410,7 +353,7 @@ public final class MemoryGuard {
         if (state == null) {
             return null;
         }
-        Chosen chosen = chosenOf(through);
+        MachineSwitch.Chosen chosen = SWITCH.chosenOf(through);
         List<Microcopy> said = new ArrayList<>();
         said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of(state.refusal() != null ? "memory_guard_read_refused"
                 : state.contained() ? "memory_guard_read_contained"

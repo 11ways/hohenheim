@@ -195,7 +195,8 @@ public final class SharedVerdicts {
 
     /**
      * Bans over what an address did at every server together: over failed logins and sign-ins as the service added them up, over one
-     * for a name nobody has for what is left of its pause, over probes only from as many on as ban whoever visits.
+     * for a name nobody has, or with a password where none is accepted, for what is left of its pause, over probes only
+     * from as many on as ban whoever visits.
      *
      * @return whether it was dealt with
      */
@@ -204,9 +205,9 @@ public final class SharedVerdicts {
                             @NonNull Set<String> held) {
         String key = IpLiterals.subnetKey(verdict.ip());
         BanService.Reports reports = new BanService.Reports(counted, Instant.ofEpochMilli(verdict.at()));
-        if (FailedLogins.UNKNOWN_NAME.equals(verdict.type())) {
+        if (FailedLogins.NOBODYS.contains(verdict.type())) {
             return key == null || held.contains(key)
-                || this.bans.pause(key, reports, HohenheimSecurity.unknownNameCause());
+                || this.bans.pause(key, reports, HohenheimSecurity.oneLoginCause(verdict.type()));
         }
         boolean again = SiteProbes.KEPT_SECRET_FILES.equals(verdict.type());
         if (again || SiteProbes.SECRET_FILE.equals(verdict.type())) {

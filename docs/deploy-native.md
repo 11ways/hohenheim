@@ -379,6 +379,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `setfacl` | `acl` | base | every server | shared folders on its storage areas |
 | `ip` | `iproute2` | base | every server | a network of its own that leaves through one of its apps |
 | `perl` | `perl-base` | base | every server | ending a process when the server stands still for memory |
+| `systemd-detect-virt` | `systemd` | base | every server | ending a process when the server stands still for memory, which a container is left out of |
 | `dockerd` | `docker-ce` | docker | every server | the Docker runtime |
 | `docker` | `docker-ce-cli` | docker | every server | Docker reached over SSH; runtime images on Incus |
 | `btrfs` | `btrfs-progs` | btrfs | every server | app folders on its storage areas; making and keeping a disk pool |
@@ -722,6 +723,19 @@ a remote server's guests have them for up to five minutes after that server came
 
 ### SSH brute-force bans (the fail2ban replacement)
 
+**Passwords over SSH are asked for and all refused.** Every server's own sshd goes on offering a
+password and refuses each one, right or wrong and equally slowly, so whoever tries is seen by the
+watcher below. The helper's `ssh-passwords` arm writes two files of its own and edits none:
+`/etc/pam.d/hohenheim-sshd` (a refusal in the auth stack, then sshd's own service) and
+`/etc/ssh/sshd_config.d/05-hohenheim-passwords.conf`, which names it. Keys never pass that stack; the arm
+signs in with a throwaway key over a new connection before and after, and puts back what stood when any
+step fails. It starts by itself only where nobody could still sign in with a password; otherwise the
+server needs attention and names them. `server_set ssh_passwords=off`, or the menu of the server's page,
+stops it. It needs OpenSSH 9.8 (`PAMServiceName`), and leaves a server that is a container itself alone.
+While it is on, one password tried closes SSH to its address for an hour and the second within seven days is
+the full ban; an address one of your people signed in from is spared.
+By hand, from a console: remove the drop-in, `systemctl reload ssh`, then remove the PAM file.
+
 `security.ssh_watch_enabled` (firewall role only) makes the controller follow
 `journalctl -f -n 0 -o cat -t sshd -t sshd-session -t sshd-auth` and feed every
 recognised authentication failure -- invalid users, refused passwords and keys,
@@ -732,7 +746,7 @@ the SAME threat scorer that bans hostname scanners. Crossing
 fail2ban jail anywhere.
 
 A stricter rule of its own counts the logins that failed (README, "Failed logins over SSH and
-SFTP"): two user names nobody has, or three tries, within seven days over all servers ban an
+SFTP"): two user names nobody has, two passwords where none is accepted, or three tries, within seven days over all servers ban an
 address from everything for 30 days. For it the watcher reads the last 30 days of the same
 journal once at each start: who signed in, whom the rule spares, and what failed in the last
 seven. On Merlina (360,000 sshd lines in 30 days) that took 2.4 seconds. Where it cannot, that

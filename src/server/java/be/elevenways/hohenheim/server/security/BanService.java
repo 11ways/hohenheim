@@ -590,7 +590,7 @@ public final class BanService {
             /** Failed logins here that earned a whole ban ({@link #loginBan}). */
             FAILED_LOGINS,
 
-            /** One login for a name nobody has, here or at another server: a pause of the ladder's first length. */
+            /** One login nobody of the house makes, here or at another server: a pause of the ladder's first length. */
             ONE_UNKNOWN_NAME,
 
             /** One secret file asked of a site, here or at another server: the sites close for that same pause. */
@@ -695,7 +695,8 @@ public final class BanService {
     }
 
     /**
-     * Closes SSH and SFTP over one login another server saw for a name nobody has, for what is left of the pause since.
+     * Closes SSH and SFTP over one login another server saw that nobody of the house makes ({@link FailedLogins#NOBODYS}),
+     * for what is left of the pause since.
      *
      * @return as {@link #verdictBan}
      */

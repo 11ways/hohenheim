@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.pool.SystemMirrorHalf;
 import be.elevenways.hohenheim.server.host.ServerScreens;
+import be.elevenways.hohenheim.server.host.SshPasswords;
 import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.ThermalSources;
 import be.elevenways.hohenheim.server.host.XfsVolumeOperations;
@@ -122,7 +123,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("82 67c00dbe19e46bac0a0638e9151a78a406da9b3e90f65bf46a811d04129f5fbf");
+            .isEqualTo("83 21df078d56134d07aeffc2cc97f2f9471f7ea0980f89cba3c1150a22bfa1aeb7");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -1121,5 +1122,26 @@ class PrivilegedHelperDriftTest {
                     && reset.contains("! systemd-detect-virt --quiet"),
                 body.contains("\n        boost_at_start \"$2\" \"$3\" || refuse ")))
             .as("step 56: read only, on the machine itself").containsExactly(82, true, true, true, true, true, true);
+
+        // 57. (2026-12-30) Helper 83: ssh-passwords writes SshPasswords' two files and prints its lines. Every way out
+        //     puts back what stood, armed before anything is written and disarmed only by a key that got in after; what
+        //     refuses is written before sshd is pointed at it, as PAM takes passwords for a service without a file.
+        PrivilegedHelper.Verb passwords = PrivilegedHelper.Verb.SSH_PASSWORDS;
+        assertThat(List.of(passwords.since(), passwords.optional(), PrivilegedHelper.needed() < 83))
+            .as("step 57: since 83, asked of no server").containsExactly(83, true, true);
+        assertThat(body).as("step 57: its files are SshPasswords'")
+            .contains("\nSSH_PASSWORDS_FILE=" + SshPasswords.FILE + "\nSSH_PASSWORDS_SERVICE=" + SshPasswords.SERVICE
+                + "\nSSH_PASSWORDS_PAM=" + SshPasswords.PAM + "\n");
+        String passwordsArm = body.substring(body.indexOf("    ssh-passwords)\n"), body.indexOf("    backups-own)\n"));
+        for (SshPasswords.Sshd sshd : SshPasswords.Sshd.values()) {
+            assertThat(passwordsArm).as("step 57: %s", sshd).contains(sshd == SshPasswords.Sshd.PEOPLE
+                ? "printf '" + sshd.line() + " %s\\n' \"$people\"" : "echo '" + sshd.line() + "'");
+        }
+        String switched = body.substring(body.indexOf("\nssh_passwords_switch() {\n"));
+        assertThat(List.of("trap ssh_passwords_end EXIT", "ssh_passwords_prove \"$2\"", "SSH_KEPT=\"$said\"",
+                "ssh_passwords_write \"$SSH_PASSWORDS_PAM\"", "ssh_passwords_write \"$SSH_PASSWORDS_FILE\"",
+                "sshd -t 2>&1", "ssh_passwords_tell", "ssh_passwords_sign_in 5", "SSH_KEPT=\"\"").stream()
+                .map(switched::indexOf).toList())
+            .as("step 57: the order that never locks anybody out").doesNotContain(-1).isSorted();
     }
 }

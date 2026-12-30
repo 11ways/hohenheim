@@ -334,6 +334,7 @@ public final class AttentionCollector {
         // Role-free as what tells it (KeepSshPenalties): every Hohenheim keeps its servers' sshd from locking its own
         // people out.
         HostAttention.usageTrouble(items, UsageTrouble.Rule.SSH_PENALTIES);
+        HostAttention.usageTrouble(items, UsageTrouble.Rule.SSH_PASSWORDS);
         HostAttention.disksFillingUp(items, HohenheimRoles.hostWorkloadsEnabled());
         HostAttention.storageInTrouble(items);
         HostAttention.helpersBehind(items);

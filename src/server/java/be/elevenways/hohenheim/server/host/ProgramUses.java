@@ -281,9 +281,10 @@ public final class ProgramUses {
         HostModel::hasSshLane);
 
     /** The guard that ends one process of a server standing still for memory, on every machine it is not switched off. */
-    public static final ProgramUse MEMORY_GUARD = everywhere("memory_guard", List.of(ServerPrograms.PERL),
+    public static final ProgramUse MEMORY_GUARD = everywhere("memory_guard", List.of(ServerPrograms.PERL,
+        ServerPrograms.SYSTEMD_DETECT_VIRT),
         server -> HostReadings.measurable(server) && MemoryGuard.watches(server)
-            && MemoryGuard.chosenOf(server).on() && !MemoryGuard.contained(server));
+            && MemoryGuard.SWITCH.chosenOf(server).on() && !MemoryGuard.contained(server));
 
     /** @return the program every kind of a folder on another machine is mounted with, and a server's NFS Kerberos */
     private static @NonNull List<ServerProgram> remotePrograms() {

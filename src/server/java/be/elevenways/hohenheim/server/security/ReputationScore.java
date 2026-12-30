@@ -61,7 +61,7 @@ public record ReputationScore(@NonNull List<CategoryScore> categories,
             Map<String, Long> others = new LinkedHashMap<>(this.types);
             long left = this.count;
             for (String type : List.of(BanScope.SSH_ATTACKER_BANNED, BanScope.SSH_SERVER_LOGIN_FAILED,
-                    BanScope.SSH_UNKNOWN_NAME)) {
+                    BanScope.SSH_UNKNOWN_NAME, BanScope.SSH_PASSWORD_TRIED)) {
                 left -= Objects.requireNonNullElse(others.remove(type), 0L);
             }
             return others.size() == this.types.size() ? this : new Reported(Math.max(0, left), others);

@@ -28646,6 +28646,25 @@
     "text": "Tried to log in at another of your servers, over SSH or SFTP, with a user name nobody has",
     "scope": "ban_cause"
   },
+  "ssh_password_tried": [
+    {
+      "text": "Password tried over SSH where none is accepted",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Tried a password over SSH, where none is accepted}}\n* {{Tried a password over SSH, where none is accepted, {$count :integer} times within seven days}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Tried a password over SSH, where none is accepted",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
+  "other_server_password_tried": {
+    "text": "Tried a password over SSH at another of your servers, where none is accepted",
+    "scope": "ban_cause"
+  },
   "ssh_past": [
     {
       "text": "Failed SSH logins ban nobody yet",
@@ -28980,6 +28999,33 @@
   "memory_guard_acted": [{"text": "Acted on a server standing still for memory", "scope": "hohenheim", "target": "history_fact"}, {"text": "The memory guard acted for {$subject}, as its server stood still for memory", "scope": "hohenheim", "target": "happened"}, {"text": "A server stood still for memory", "scope": "notification_event"}],
   "set_server_memory_guard": [{"text": "Set the memory guard", "scope": "hohenheim"}, {"text": "{$actor} set the memory guard of {$subject}", "scope": "hohenheim", "target": "happened"}],
   "set_server_memory_guard_description": {"text": "Switches the memory guard of a server on or off. Operators only.", "scope": "hohenheim"},
+  "server_ssh_passwords": [{"text": "sshd goes on asking for a password and refuses every one, right or wrong, so whoever tries one is seen and nobody gets in by it; keys go on working. on (the default) or off, which leaves sshd as its own files say. By itself it only starts where nobody could still sign in with a password; on starts it there too.", "scope": "help"}, {"text": "The SSH of {$name} does not refuse every password", "scope": "attention_title"}],
+  "ssh_passwords_unknown": {"text": "\"{$value}\" is not a choice for passwords over SSH: on or off.", "scope": "violations"},
+  "ssh_passwords_switch": {"text": "Refuse every password over SSH", "scope": "server_overview"},
+  "ssh_passwords_does": {"text": "SSH goes on asking for a password and refuses every one, right or wrong, so whoever tries one is seen. Keys go on working: before and after the change a key is tried over a new connection, and if it does not get in, the server puts everything back. The SSH of apps and containers on this server stays as it is.", "scope": "server_overview"},
+  "ssh_passwords_locks_out": {"text": "{$names} can still sign in here with a password and no longer will.", "scope": "server_overview"},
+  "ssh_passwords_switch_off": {"text": "Stop refusing every password over SSH", "scope": "server_overview"},
+  "ssh_passwords_switch_on": {"text": "Refuse every password over SSH", "scope": "server_overview"},
+  "ssh_passwords_set_on": {"text": "{$server} is told to refuse every password over SSH.", "scope": "server_overview"},
+  "ssh_passwords_set_off": {"text": "{$server} is told to stop refusing every password over SSH.", "scope": "server_overview"},
+  "ssh_passwords_read_on": {"text": "Passwords over SSH: asked for and all refused (ssh_passwords=on).", "scope": "server_overview"},
+  "ssh_passwords_read_asked": {"text": "Passwords over SSH: asked for, and a right one is accepted where sshd allows it (ssh_passwords=off).", "scope": "server_overview"},
+  "ssh_passwords_read_asked_people": {"text": "Passwords over SSH: asked for, and {$names} can sign in with one (ssh_passwords=off).", "scope": "server_overview"},
+  "ssh_passwords_read_unasked": {"text": "Passwords over SSH: not asked for (ssh_passwords=off).", "scope": "server_overview"},
+  "ssh_passwords_read_people": {"text": "Passwords over SSH: not refused yet, as {$names} can still sign in with one. ssh_passwords=on refuses them all.", "scope": "server_overview"},
+  "ssh_passwords_read_contained": {"text": "Passwords over SSH: this server is a container itself, so its SSH is left as it is.", "scope": "server_overview"},
+  "ssh_passwords_read_old": {"text": "Passwords over SSH: sshd is too old to refuse every one (it needs OpenSSH 9.8), so it is left as it is.", "scope": "server_overview"},
+  "ssh_passwords_read_absent": {"text": "Passwords over SSH: this server has no sshd.", "scope": "server_overview"},
+  "ssh_passwords_read_refused": {"text": "Passwords over SSH: the server could not be changed: {$words}.", "scope": "server_overview"},
+  "ssh_passwords_off_by": {"text": "{$by} chose so on {$since :datetime style=numeric}.", "scope": "server_overview"},
+  "server_ssh_passwords_people": {"text": "{$names} can still sign in with a password, so Hohenheim did not start refusing every one by itself. Take those passwords away, or switch \"Refuse every password over SSH\" on in the menu of its page. Hohenheim looks again every {$minutes :integer} minutes.", "scope": "attention_detail"},
+  "server_ssh_passwords_refused": {"text": "Since {$since :datetime style=numeric} it cannot be made to; the privileged helper said: {$words}. Hohenheim tries again every {$minutes :integer} minutes.", "scope": "attention_detail"},
+  "server_ssh_passwords_closed_subject": {"text": "The SSH of {$name} refuses every password", "scope": "alert"},
+  "server_ssh_passwords_off_subject": {"text": "The SSH of {$name} need not refuse every password any more, as it is switched off", "scope": "alert"},
+  "ssh_passwords_open": {"text": "SSH does not refuse every password", "scope": "notification_event"},
+  "ssh_passwords_closed": {"text": "SSH refuses every password again", "scope": "notification_event"},
+  "set_server_ssh_passwords": [{"text": "Set passwords over SSH", "scope": "hohenheim"}, {"text": "{$actor} set whether {$subject} refuses every password over SSH", "scope": "hohenheim", "target": "happened"}],
+  "set_server_ssh_passwords_description": {"text": "Switches whether a server refuses every password over SSH while it goes on asking for one. Operators only.", "scope": "hohenheim"},
   "memory_promised": {"text": "The apps of this machine may grow to {$maximums :bytes} together, more than the {$total :bytes} of memory it has: they cannot all use their maximum at once.", "scope": "server_overview"},
   "memory_promised_apps": {"text": "Farthest above what they reserved may grow: {$apps}.", "scope": "server_overview"},
   "memory_promised_app": {"text": "{$app} by {$above :bytes}", "scope": "server_overview"},

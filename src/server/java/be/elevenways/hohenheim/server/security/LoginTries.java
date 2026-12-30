@@ -5,6 +5,8 @@ import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.hohenheim.server.host.SshPasswords;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.spamservice.client.FailedLogins;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -21,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * The logins that failed at this server's own SSH and, for a name nobody has, at its SFTP, by address, and the ban or
@@ -41,7 +44,7 @@ import java.util.function.BooleanSupplier;
 final class LoginTries {
 
     static final LoginTries INSTANCE = new LoginTries(BanService.INSTANCE,
-        () -> SshAuthWatcher.INSTANCE.knowsThePast());
+        () -> SshAuthWatcher.INSTANCE.knowsThePast(), SshPasswords::refusedHereSince);
 
     private static final Duration COUNTED = Duration.ofDays(FailedLogins.DAYS);
 
@@ -72,6 +75,9 @@ final class LoginTries {
         private boolean gotIn;
         private boolean unknownName;
 
+        /** Whether a password was refused: nobody's who may sign in, where and while none is accepted. */
+        private boolean password;
+
         /** Whether sshd broke it off after as many refusals as it allows. */
         private boolean usedUp;
 
@@ -85,6 +91,12 @@ final class LoginTries {
             return this.failed && !this.gotIn;
         }
 
+        /** @param refusedSince since when this server accepts no password, null while it may */
+        private boolean isNobodys(@Nullable Instant refusedSince) {
+            return this.unknownName
+                || this.password && refusedSince != null && this.at >= refusedSince.toEpochMilli();
+        }
+
         private static @NonNull Try forAnUnknownName(long at, boolean ofABan) {
             Try one = new Try(at, null, ofABan);
             one.failed = true;
@@ -95,6 +107,7 @@ final class LoginTries {
 
     private final BanService bans;
     private final BooleanSupplier signInsKnown;
+    private final Supplier<@Nullable Instant> passwordsRefusedSince;
 
     /** By address (IPv6: its /64), the address first seen longest ago first; guarded by this object's monitor. */
     private final Map<String, List<Try>> tries = new LinkedHashMap<>();
@@ -102,10 +115,15 @@ final class LoginTries {
     /** Who tried before it was known who signed in here, by the same key; guarded by this object's monitor. */
     private final Map<String, String> waiting = new LinkedHashMap<>();
 
-    /** @param signInsKnown whether it is known who signed in at this server's SSH before it started watching */
-    LoginTries(@NonNull BanService bans, @NonNull BooleanSupplier signInsKnown) {
+    /**
+     * @param signInsKnown          whether it is known who signed in at this server's SSH before it started watching
+     * @param passwordsRefusedSince since when this server's own SSH accepts no password at all, null while it may
+     */
+    LoginTries(@NonNull BanService bans, @NonNull BooleanSupplier signInsKnown,
+               @NonNull Supplier<@Nullable Instant> passwordsRefusedSince) {
         this.bans = bans;
         this.signInsKnown = signInsKnown;
+        this.passwordsRefusedSince = passwordsRefusedSince;
     }
 
     /** Remembers the names nobody has that were tried before the start and closed SSH for their address. */
@@ -137,6 +155,7 @@ final class LoginTries {
         this.note(line.connection(), at, live, true, one -> {
             one.failed |= failed;
             one.unknownName |= line.unknownName();
+            one.password |= SecurityEventTypes.SSH_PASSWORD_FAILED.equals(line.eventType());
             one.usedUp |= SecurityEventTypes.SSH_MAX_ATTEMPTS.equals(line.eventType());
         });
     }
@@ -160,7 +179,7 @@ final class LoginTries {
                 this.add(actor, Try.forAnUnknownName(Now.millis(), false));
             }
             SecurityEvents.report(BanScope.SSH_UNKNOWN_NAME, ip, null);
-            this.judge(actor, ip);
+            this.judge(actor, ip, this.refusedSince());
         }
     }
 
@@ -171,7 +190,18 @@ final class LoginTries {
             tried = new LinkedHashMap<>(this.waiting);
             this.waiting.clear();
         }
-        tried.forEach(this::judge);
+        Instant refusedSince = tried.isEmpty() ? null : this.refusedSince();
+        tried.forEach((actor, ip) -> this.judge(actor, ip, refusedSince));
+    }
+
+    /** @return since when this server accepts no password; null, so one weighs as a wrong one, where that cannot be read */
+    private @Nullable Instant refusedSince() {
+        try {
+            return this.passwordsRefusedSince.get();
+        } catch (RuntimeException unread) {
+            Blast.log("SSH WATCH: could not read whether this server accepts passwords -", unread);
+            return null;
+        }
     }
 
     /** @return whether an address can earn anything here: not one of this installation's own nor a verified crawler */
@@ -194,7 +224,7 @@ final class LoginTries {
         }
         boolean told;
         boolean earnsMore;
-        boolean unknownName;
+        Try tried;
         synchronized (this) {
             Try one = this.find(actor, connection.port(), at.toEpochMilli());
             if (one == null) {
@@ -209,19 +239,26 @@ final class LoginTries {
             change.on(one);
             told = one.counts() && !countedBefore;
             earnsMore = told || one.usedUp && !usedUpBefore;
-            unknownName = one.unknownName;
-            if (!live && unknownName) {
-                long tried = one.at;
+            tried = one;
+            if (!live && one.unknownName) {
+                long moment = one.at;
                 this.tries.get(actor).removeIf(other -> other.ofABan
-                    && Math.abs(other.at - tried) <= CONNECTION_AGE_MS);
+                    && Math.abs(other.at - moment) <= CONNECTION_AGE_MS);
             }
         }
-        if (live && told) {
-            SecurityEvents.report(unknownName ? BanScope.SSH_UNKNOWN_NAME : BanScope.SSH_SERVER_LOGIN_FAILED, ip, null);
+        if (!live || !earnsMore) {
+            return;
         }
-        if (live && earnsMore) {
-            this.judge(actor, ip);
+        Instant refusedSince = this.refusedSince();
+        if (told) {
+            String type;
+            synchronized (this) {
+                type = tried.unknownName ? BanScope.SSH_UNKNOWN_NAME
+                    : tried.isNobodys(refusedSince) ? BanScope.SSH_PASSWORD_TRIED : BanScope.SSH_SERVER_LOGIN_FAILED;
+            }
+            SecurityEvents.report(type, ip, null);
         }
+        this.judge(actor, ip, refusedSince);
     }
 
     private @Nullable Try find(@NonNull String actor, @NonNull String port, long at) {
@@ -245,12 +282,13 @@ final class LoginTries {
     }
 
     /** Has the address banned or paused where its tries earned that; whoever is known is spared at the ban itself. */
-    private void judge(@NonNull String actor, @NonNull String ip) {
+    private void judge(@NonNull String actor, @NonNull String ip, @Nullable Instant refusedSince) {
         if (!HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL)) {
             return;
         }
         long total = 0;
         long unknownNames = 0;
+        long nobodys = 0;
         long usedUp = 0;
         Try newest = null;
         synchronized (this) {
@@ -265,19 +303,22 @@ final class LoginTries {
                 if (one.counts() && one.at > oldest) {
                     total++;
                     unknownNames += one.unknownName ? 1 : 0;
+                    nobodys += one.isNobodys(refusedSince) ? 1 : 0;
                     usedUp += one.usedUp ? 1 : 0;
                     newest = newest == null || one.at >= newest.at ? one : newest;
                 }
             }
         }
         FailedLogins.Earned earned = usedUp > 0 ? FailedLogins.Earned.A_BAN
-            : FailedLogins.earnedBy(total, unknownNames);
+            : FailedLogins.earnedBy(total, nobodys);
         switch (earned) {
             case NOTHING -> { }
             case A_PAUSE -> {
                 // A try for a name that exists adds to the count; it does not close SSH again over the older one.
                 if (newest.unknownName) {
-                    this.ban(ip, BanScope.SSH_UNKNOWN_NAME, unknownNames, false);
+                    this.ban(ip, BanScope.SSH_UNKNOWN_NAME, nobodys, false);
+                } else if (newest.isNobodys(refusedSince)) {
+                    this.ban(ip, BanScope.SSH_PASSWORD_TRIED, nobodys, false);
                 }
             }
             case A_BAN -> {
@@ -285,6 +326,8 @@ final class LoginTries {
                     this.ban(ip, SecurityEventTypes.SSH_MAX_ATTEMPTS, usedUp, true);
                 } else if (unknownNames == total) {
                     this.ban(ip, BanScope.SSH_UNKNOWN_NAME, unknownNames, true);
+                } else if (unknownNames == 0 && nobodys == total) {
+                    this.ban(ip, BanScope.SSH_PASSWORD_TRIED, nobodys, true);
                 } else {
                     this.ban(ip, BanScope.SSH_SERVER_LOGIN_FAILED, total, true);
                 }

@@ -9,8 +9,10 @@ import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
+import be.elevenways.hohenheim.server.host.MachineSwitch;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.host.SshPasswords;
 import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemHeld;
 import be.elevenways.hohenheim.server.host.system.SystemOutcome;
@@ -57,6 +59,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The updates of a server's own operating system as operations: look again, install, repair, put the package database
@@ -95,6 +99,12 @@ public final class SystemOperations {
         .help(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_does"))
         .nullable(true).build();
 
+    /** Whether a server's sshd refuses every password it asks for; left out it stays what it was. */
+    public static final BooleanField PASSWORDS_REFUSED = BooleanField.builder("refuse")
+        .label(HohenheimMicrocopy.SERVER_OVERVIEW.of("ssh_passwords_switch"))
+        .help(HohenheimMicrocopy.SERVER_OVERVIEW.of("ssh_passwords_does"))
+        .nullable(true).build();
+
     /** When, by the office clock; left out it stays what it was. */
     public static final TimeField AT = TimeField.builder("at")
         .label(HohenheimMicrocopy.SYSTEM_UPDATES.of("nightly_at")).build();
@@ -130,6 +140,10 @@ public final class SystemOperations {
 
     /** What the memory guard is switched to. */
     public record Guard(@Nullable Boolean guard) {
+    }
+
+    /** What sshd's refusal of every password is switched to. */
+    public record Passwords(@Nullable Boolean refuse) {
     }
 
     /** Reads the package lists anew and the server's state after it. */
@@ -195,6 +209,17 @@ public final class SystemOperations {
         .command(CmsCommands.EXTERNAL)
         .register();
 
+    /** Switches whether a server's sshd refuses every password it asks for, told to the machine in the call. */
+    public static final Operation<Row, Passwords, Microcopy> SET_SSH_PASSWORDS = StorageAreaActions
+        .onServer("set_server_ssh_passwords")
+        .icon(Icon.of("key"))
+        .input(OperationInput.of(FormSpec.builder().add(PASSWORDS_REFUSED).build(), Passwords.class,
+            values -> new Passwords(values.get(PASSWORDS_REFUSED))))
+        .result(Microcopy.class)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .command(CmsCommands.EXTERNAL)
+        .register();
+
     /** Says one part of the updates of a server this Hohenheim keeps in lines, for the assistant. */
     public static final Operation<Row, Read, String> READ = StorageAreaActions.onServer("read_server_updates")
         .icon(Icon.of("list"))
@@ -235,9 +260,17 @@ public final class SystemOperations {
         OperationHandlers.attach(SET_MEMORY_GUARD).handle(call -> {
             Guard asked = Objects.requireNonNull(call.input());
             boolean on = asked.guard() != null ? asked.guard() : guarded(call.subject());
-            MemoryGuard.fromTool(call.subject(), on ? MemoryGuard.ON : MemoryGuard.OFF).run();
+            MemoryGuard.SWITCH.fromTool(call.subject(), on ? MachineSwitch.ON : MachineSwitch.OFF).run();
             return HohenheimMicrocopy.SERVER_OVERVIEW.of(on ? "memory_guard_set_on" : "memory_guard_set_off")
                 .withArg("server", nameOf(call.subject()));
+        });
+        OperationHandlers.attach(SET_SSH_PASSWORDS).handle(call -> {
+            Passwords asked = Objects.requireNonNull(call.input());
+            boolean on = asked.refuse() != null ? asked.refuse() : passwordsRefused(call.subject());
+            SshPasswords.SWITCH.fromTool(call.subject(), on ? MachineSwitch.ON : MachineSwitch.OFF).run();
+            Microcopy said = SshPasswords.saidAfterSwitch(call.subject(), List.of(SshPasswords.PASSWORDS));
+            return said != null ? said : HohenheimMicrocopy.SERVER_OVERVIEW.of(on ? "ssh_passwords_set_on"
+                : "ssh_passwords_set_off").withArg("server", nameOf(call.subject()));
         });
         OperationHandlers.attach(READ).handle(SystemOperations::read);
     }
@@ -253,33 +286,56 @@ public final class SystemOperations {
      * another Hohenheim keeps does not send its choice along, so it is switched there or through server_set.
      */
     static @NonNull PanelAction<Row> memoryGuardPlaced() {
-        return PanelAction.<Row, Microcopy>placesToasting(SET_MEMORY_GUARD, ActionPlacement.ROW, said -> said)
-            .dynamicLabel(SystemOperations::guardPress)
-            .confirmation(guardQuestion(HohenheimMicrocopy.HOHENHEIM.of("set_server_memory_guard")))
-            .dynamicConfirmation(server -> guardQuestion(guardPress(server)))
-            .preset(server -> new Guard(!guarded(server)))
-            .version(server -> guarded(server) ? 2 : 1)
-            .hiddenWhen(server -> server instanceof HeldRow || MemoryGuard.contained(guardedThrough(server)))
+        return switchPlaced(SET_MEMORY_GUARD, "memory_guard", SystemOperations::guarded, Guard::new,
+            MemoryGuard::contained, server -> HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_does"));
+    }
+
+    /** @return the press that switches sshd's refusal of every password; its question names who still could use one */
+    static @NonNull PanelAction<Row> sshPasswordsPlaced() {
+        return switchPlaced(SET_SSH_PASSWORDS, "ssh_passwords", SystemOperations::passwordsRefused, Passwords::new,
+            SshPasswords::unavailable, server -> {
+                List<String> people = SshPasswords.people(guardedThrough(server));
+                Microcopy does = HohenheimMicrocopy.SERVER_OVERVIEW.of("ssh_passwords_does");
+                return people.isEmpty() ? does : Microcopy.sentences(List.of(HohenheimMicrocopy.SERVER_OVERVIEW
+                    .of("ssh_passwords_locks_out").withArg("names", String.join(", ", people)), does));
+            });
+    }
+
+    /**
+     * @param words what the keys of its words start with: _switch_on and _switch_off
+     * @param on    whether it is on now, by the record that keeps its choice
+     * @param none  whether the machine, by the record it is driven through, has nothing to switch
+     * @param does  what the question says of it
+     */
+    private static <I> @NonNull PanelAction<Row> switchPlaced(@NonNull Operation<Row, I, Microcopy> operation,
+            @NonNull String words, @NonNull Predicate<Row> on, @NonNull Function<Boolean, I> input,
+            @NonNull Predicate<Row> none, @NonNull Function<Row, Microcopy> does) {
+        Function<Row, Microcopy> press = server -> HohenheimMicrocopy.SERVER_OVERVIEW.of(words
+            + (on.test(server) ? "_switch_off" : "_switch_on"));
+        Microcopy named = HohenheimMicrocopy.HOHENHEIM.of("set_server_" + words);
+        return PanelAction.<Row, Microcopy>placesToasting(operation, ActionPlacement.ROW, said -> said)
+            .dynamicLabel(press)
+            .confirmation(ConfirmationSpec.builder().title(named).confirmLabel(named)
+                .body(HohenheimMicrocopy.SERVER_OVERVIEW.of(words + "_does")).build())
+            .dynamicConfirmation(server -> ConfirmationSpec.builder().title(press.apply(server))
+                .confirmLabel(press.apply(server)).body(does.apply(server)).build())
+            .preset(server -> input.apply(!on.test(server)))
+            .version(server -> on.test(server) ? 2 : 1)
+            .hiddenWhen(server -> server instanceof HeldRow || none.test(guardedThrough(server)))
             .onRecordPageOnlyWhen((server, access) -> true)
             .inlineInRow(false).inlineOnRecord(false)
             .style(ActionStyle.OUTLINE)
             .build();
     }
 
-    private static @NonNull ConfirmationSpec guardQuestion(@NonNull Microcopy press) {
-        return ConfirmationSpec.builder().title(press).confirmLabel(press)
-            .body(HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_does")).build();
-    }
-
-    /** @return what a press on the server's memory guard does now */
-    private static @NonNull Microcopy guardPress(@NonNull Row server) {
-        return HohenheimMicrocopy.SERVER_OVERVIEW.of(guarded(server) ? "memory_guard_switch_off"
-            : "memory_guard_switch_on");
-    }
-
     /** @return whether the guard of the server's machine is on, by the record that keeps its choice */
     private static boolean guarded(@NonNull Row server) {
-        return MemoryGuard.chosenOf(guardedThrough(server)).on();
+        return MemoryGuard.SWITCH.chosenOf(guardedThrough(server)).on();
+    }
+
+    /** @return whether sshd's refusal of every password is on: not while it waits for who could still use one */
+    private static boolean passwordsRefused(@NonNull Row server) {
+        return SshPasswords.on(guardedThrough(server));
     }
 
     private static @NonNull Row guardedThrough(@NonNull Row server) {

@@ -15,6 +15,7 @@ import be.elevenways.protoblast.common.i18n.MicrocopyFilter;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
+import be.elevenways.spamservice.client.FailedLogins;
 import be.elevenways.spamservice.client.ReportedVerdicts;
 import be.elevenways.spamservice.client.SiteProbes;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -230,6 +231,7 @@ public final class HohenheimSecurity {
         keys.put(BanScope.SSH_ATTACKER_BANNED, "ssh_attacker_banned");
         keys.put(BanScope.SSH_SERVER_LOGIN_FAILED, "ssh_server_login_failed");
         keys.put(BanScope.SSH_UNKNOWN_NAME, "ssh_unknown_name");
+        keys.put(BanScope.SSH_PASSWORD_TRIED, "ssh_password_tried");
         keys.put(SecurityEventTypes.AUTH_LOGIN_FAILED, "login_failed");
         keys.put(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, "login_succeeded");
         keys.put(SecurityEventTypes.AUTH_LOCKOUT, "lockout");
@@ -324,9 +326,14 @@ public final class HohenheimSecurity {
             .withArg("count", kept.count()).withArg("days", kept.days()).withArg("servers", kept.servers()));
     }
 
-    /** The reason SSH closes for an hour over a login another of our servers saw for a name nobody has, in words. */
-    static @NonNull String unknownNameCause() {
-        return HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of("other_server_unknown_name"));
+    /**
+     * The reason SSH closes for an hour over one login another of our servers saw, in words.
+     *
+     * @param type one of {@link FailedLogins#NOBODYS}
+     */
+    static @NonNull String oneLoginCause(@NonNull String type) {
+        return HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of(FailedLogins.PASSWORD_TRIED.equals(type)
+            ? "other_server_password_tried" : "other_server_unknown_name"));
     }
 
     /** The reason the sites close for an hour over a secret file another of our servers was asked for, in words. */

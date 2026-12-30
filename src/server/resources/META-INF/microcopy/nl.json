@@ -28646,6 +28646,25 @@
     "text": "Probeerde zich op een andere server van jou via SSH of SFTP aan te melden met een gebruikersnaam die niemand heeft",
     "scope": "ban_cause"
   },
+  "ssh_password_tried": [
+    {
+      "text": "Wachtwoord geprobeerd via SSH waar er geen enkel wordt aanvaard",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Probeerde een wachtwoord via SSH, waar er geen enkel wordt aanvaard}}\n* {{Probeerde {$count :integer} keer in zeven dagen een wachtwoord via SSH, waar er geen enkel wordt aanvaard}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Probeerde een wachtwoord via SSH, waar er geen enkel wordt aanvaard",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
+  "other_server_password_tried": {
+    "text": "Probeerde op een andere server van jou een wachtwoord via SSH, waar er geen enkel wordt aanvaard",
+    "scope": "ban_cause"
+  },
   "ssh_past": [
     {
       "text": "Mislukte SSH-aanmeldingen blokkeren nog niemand",
@@ -28980,6 +28999,33 @@
   "memory_guard_acted": [{"text": "Trad op bij een server die stilstond door geheugentekort", "scope": "hohenheim", "target": "history_fact"}, {"text": "De geheugenbewaking trad op voor {$subject}, want de server stond stil door geheugentekort", "scope": "hohenheim", "target": "happened"}, {"text": "Een server stond stil door geheugentekort", "scope": "notification_event"}],
   "set_server_memory_guard": [{"text": "Geheugenbewaking instellen", "scope": "hohenheim"}, {"text": "{$actor} stelde de geheugenbewaking van {$subject} in", "scope": "hohenheim", "target": "happened"}],
   "set_server_memory_guard_description": {"text": "Zet de geheugenbewaking van een server aan of uit. Alleen voor beheerders.", "scope": "hohenheim"},
+  "server_ssh_passwords": [{"text": "sshd blijft een wachtwoord vragen en weigert elk wachtwoord, juist of fout, zodat gezien wordt wie er een probeert en niemand er binnen raakt; sleutels blijven werken. on (standaard) of off, dan doet sshd wat zijn eigen bestanden zeggen. Vanzelf begint dit alleen waar niemand nog met een wachtwoord kan aanmelden; met on begint het ook daar.", "scope": "help"}, {"text": "De SSH van {$name} weigert niet elk wachtwoord", "scope": "attention_title"}],
+  "ssh_passwords_unknown": {"text": "\"{$value}\" is geen keuze voor wachtwoorden over SSH: on of off.", "scope": "violations"},
+  "ssh_passwords_switch": {"text": "Elk wachtwoord over SSH weigeren", "scope": "server_overview"},
+  "ssh_passwords_does": {"text": "SSH blijft een wachtwoord vragen en weigert elk wachtwoord, juist of fout, zodat gezien wordt wie er een probeert. Sleutels blijven werken: voor en na de wijziging wordt een sleutel geprobeerd over een nieuwe verbinding, en raakt die niet binnen, dan zet de server alles terug. De SSH van apps en containers op deze server blijft zoals ze is.", "scope": "server_overview"},
+  "ssh_passwords_locks_out": {"text": "{$names} kan hier nog met een wachtwoord aanmelden en zal dat niet meer kunnen.", "scope": "server_overview"},
+  "ssh_passwords_switch_off": {"text": "Niet langer elk wachtwoord over SSH weigeren", "scope": "server_overview"},
+  "ssh_passwords_switch_on": {"text": "Elk wachtwoord over SSH weigeren", "scope": "server_overview"},
+  "ssh_passwords_set_on": {"text": "{$server} kreeg de opdracht elk wachtwoord over SSH te weigeren.", "scope": "server_overview"},
+  "ssh_passwords_set_off": {"text": "{$server} kreeg de opdracht niet langer elk wachtwoord over SSH te weigeren.", "scope": "server_overview"},
+  "ssh_passwords_read_on": {"text": "Wachtwoorden over SSH: gevraagd en allemaal geweigerd (ssh_passwords=on).", "scope": "server_overview"},
+  "ssh_passwords_read_asked": {"text": "Wachtwoorden over SSH: gevraagd, en een juist wachtwoord wordt aanvaard waar sshd het toelaat (ssh_passwords=off).", "scope": "server_overview"},
+  "ssh_passwords_read_asked_people": {"text": "Wachtwoorden over SSH: gevraagd, en {$names} kan er mee aanmelden (ssh_passwords=off).", "scope": "server_overview"},
+  "ssh_passwords_read_unasked": {"text": "Wachtwoorden over SSH: niet gevraagd (ssh_passwords=off).", "scope": "server_overview"},
+  "ssh_passwords_read_people": {"text": "Wachtwoorden over SSH: nog niet geweigerd, want {$names} kan er nog mee aanmelden. ssh_passwords=on weigert ze allemaal.", "scope": "server_overview"},
+  "ssh_passwords_read_contained": {"text": "Wachtwoorden over SSH: deze server is zelf een container, dus zijn SSH blijft zoals ze is.", "scope": "server_overview"},
+  "ssh_passwords_read_old": {"text": "Wachtwoorden over SSH: sshd is te oud om ze allemaal te weigeren (daarvoor is OpenSSH 9.8 nodig) en blijft zoals hij is.", "scope": "server_overview"},
+  "ssh_passwords_read_absent": {"text": "Wachtwoorden over SSH: deze server heeft geen sshd.", "scope": "server_overview"},
+  "ssh_passwords_read_refused": {"text": "Wachtwoorden over SSH: de server kon niet aangepast worden: {$words}.", "scope": "server_overview"},
+  "ssh_passwords_off_by": {"text": "{$by} koos dat op {$since :datetime style=numeric}.", "scope": "server_overview"},
+  "server_ssh_passwords_people": {"text": "{$names} kan nog met een wachtwoord aanmelden, dus begon Hohenheim niet vanzelf elk wachtwoord te weigeren. Neem die wachtwoorden weg, of zet \"Elk wachtwoord over SSH weigeren\" aan in het menu van zijn pagina. Hohenheim kijkt elke {$minutes :integer} minuten opnieuw.", "scope": "attention_detail"},
+  "server_ssh_passwords_refused": {"text": "Sinds {$since :datetime style=numeric} lukt dat niet; de beheerhulp zei: {$words}. Hohenheim probeert het elke {$minutes :integer} minuten opnieuw.", "scope": "attention_detail"},
+  "server_ssh_passwords_closed_subject": {"text": "De SSH van {$name} weigert elk wachtwoord", "scope": "alert"},
+  "server_ssh_passwords_off_subject": {"text": "De SSH van {$name} hoeft niet langer elk wachtwoord te weigeren, want dat is uitgezet", "scope": "alert"},
+  "ssh_passwords_open": {"text": "SSH weigert niet elk wachtwoord", "scope": "notification_event"},
+  "ssh_passwords_closed": {"text": "SSH weigert weer elk wachtwoord", "scope": "notification_event"},
+  "set_server_ssh_passwords": [{"text": "Wachtwoorden over SSH instellen", "scope": "hohenheim"}, {"text": "{$actor} stelde in of {$subject} elk wachtwoord over SSH weigert", "scope": "hohenheim", "target": "happened"}],
+  "set_server_ssh_passwords_description": {"text": "Zet aan of uit of een server elk wachtwoord over SSH weigert terwijl hij er een blijft vragen. Alleen voor beheerders.", "scope": "hohenheim"},
   "memory_promised": {"text": "De apps van deze machine mogen samen groeien tot {$maximums :bytes}, meer dan de {$total :bytes} geheugen die ze heeft: ze kunnen niet allemaal tegelijk hun maximum gebruiken.", "scope": "server_overview"},
   "memory_promised_apps": {"text": "Het verst boven wat ze reserveerden mogen groeien: {$apps}.", "scope": "server_overview"},
   "memory_promised_app": {"text": "{$app} met {$above :bytes}", "scope": "server_overview"},

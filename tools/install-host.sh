@@ -112,6 +112,7 @@ base:dnsutils:dig base:zstd:zstd base:smartmontools:smartctl base:git:git base:o
 base:openssh-client:ssh-keygen base:openssh-client:ssh-keyscan base:iputils-ping:ping base:openssl:openssl
 base:systemd:journalctl base:systemd:systemctl base:e2fsprogs:chattr base:e2fsprogs:lsattr base:systemd:systemd-run
 base:kmod:modprobe base:pciutils:lspci base:acl:setfacl base:acl:getfacl base:iproute2:ip base:perl-base:perl
+base:systemd:systemd-detect-virt
 docker:docker-ce:dockerd docker:docker-ce-cli:docker
 btrfs:btrfs-progs:btrfs
 xfs:xfsprogs:xfs_quota xfs:xfsprogs:xfs_io xfs:xfsprogs:mkfs.xfs
@@ -2367,7 +2368,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=82
+HELPER_VERSION=83
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3933,6 +3934,7 @@ usage() {
     printf '       hohenheim-helper system-mirror <new serial> <healthy serial>\n' >&2
     printf '       hohenheim-helper processor-boost set <way> on|off\n' >&2
     printf '       hohenheim-helper ssh-penalties write <range>[,<range>...]\n' >&2
+    printf '       hohenheim-helper ssh-passwords write auto|on|off\n' >&2
     printf '       hohenheim-helper memory-guard write on|off <after> < apps | state <after>\n' >&2
     printf '       hohenheim-helper area-look <root> [<volume>...]\n' >&2
     printf '       hohenheim-helper reset-reason\n' >&2
@@ -4425,15 +4427,279 @@ ssh_penalties_restore() {
 
 # Reloads the sshd that runs as a unit (ssh.service, Debian's name, or sshd.service), or prints "reload none" where
 # none runs: an sshd that starts later reads the files then. Fails with systemctl's own words.
+# AIDEV-NOTE: its status is always named: a bare return answers, on a way out (a trap), what stood before the trap.
 ssh_penalties_reload() {
     local unit
     for unit in ssh.service sshd.service; do
         if systemctl is-active --quiet "$unit" 2>/dev/null; then
-            systemctl reload "$unit" 2>&1
-            return
+            systemctl reload "$unit" 2>&1 || return 1
+            return 0
         fi
     done
     echo 'reload none'
+}
+
+# What ssh-passwords writes (since 83; SshPasswords.FILE, SERVICE and PAM, bound by PrivilegedHelperDriftTest): sshd goes
+# on asking for a password and refuses every one, so whoever tries one is seen and nobody gets in by it. Two files of
+# its own and no edit of another's: a PAM service that refuses in its auth stack and is sshd's own in everything else,
+# and the drop-in that points sshd at it, named before every other as sshd keeps the first value it reads.
+# AIDEV-NOTE: a key never passes PAM's auth stack, but sshd does set its credentials through it: pam_deny's answer to
+# that (cred_err) is passed over, so a key's sign-in runs the rest of the stack as it did. The PAM file stands before the
+# drop-in names it and goes after: for a service without a file PAM falls back to "other", which takes passwords.
+SSH_PASSWORDS_FILE=/etc/ssh/sshd_config.d/05-hohenheim-passwords.conf
+SSH_PASSWORDS_SERVICE=hohenheim-sshd
+SSH_PASSWORDS_PAM=/etc/pam.d/hohenheim-sshd
+SSH_PASSWORDS_REFUSES='auth [auth_err=die cred_err=ignore default=die] pam_deny.so'
+SSH_PASSWORDS_LOCK=/run/hohenheim-ssh-passwords.lock
+# While a change is on its way: the folder what stood is kept in, whether sshd was told of it, and the proof's own
+# folder, key, account and the one file that lets its key in.
+SSH_KEPT=""
+SSH_TOLD=""
+SSH_PROOF=""
+SSH_PROOF_NAME=""
+SSH_PROOF_SLOT=""
+SSH_PROOF_SAID=""
+
+# Waits for another change of sshd's settings, the penalties' too, and keeps the next one out until this run ends.
+ssh_passwords_alone() {
+    exec 9> "$SSH_PASSWORDS_LOCK"
+    flock -w 60 9 || refuse "another change of sshd works on this machine now; nothing was done"
+}
+
+ssh_passwords_text() {
+    printf '%s\n' '# Written whole by hohenheim-helper ssh-passwords; do not edit. sshd asks for a password and every one is' \
+        "# refused, whoever's it is, by $SSH_PASSWORDS_PAM: who tries one is seen, and keys go on as they did." \
+        'UsePAM yes' "PAMServiceName $SSH_PASSWORDS_SERVICE" 'PasswordAuthentication yes' \
+        'KbdInteractiveAuthentication no' 'PermitEmptyPasswords no'
+}
+
+# Right or wrong, a password is never looked at: both wait as long as Debian lets a wrong one wait.
+ssh_passwords_pam_text() {
+    printf '%s\n' '# Written whole by hohenheim-helper ssh-passwords; do not edit. Every password is refused here, unread and after' \
+        "# the wait of a wrong one; all else is sshd's own (/etc/pam.d/sshd)." \
+        'auth optional pam_faildelay.so delay=2000000' "$SSH_PASSWORDS_REFUSES" '@include sshd'
+}
+
+# Whether sshd, whose settings are $1, refuses every password by the two files as they are written here.
+ssh_passwords_refused() {
+    local line
+    [ ! -L "$SSH_PASSWORDS_PAM" ] && [ -f "$SSH_PASSWORDS_PAM" ] && [ ! -L "$SSH_PASSWORDS_FILE" ] \
+        && [ -f "$SSH_PASSWORDS_FILE" ] || return 1
+    [ "$(cat -- "$SSH_PASSWORDS_PAM")" = "$(ssh_passwords_pam_text)" ] || return 1
+    [ "$(cat -- "$SSH_PASSWORDS_FILE")" = "$(ssh_passwords_text)" ] || return 1
+    for line in 'usepam yes' "pamservicename $SSH_PASSWORDS_SERVICE" 'passwordauthentication yes' \
+            'kbdinteractiveauthentication no'; do
+        case $'\n'"$1"$'\n' in *$'\n'"$line"$'\n'*) ;; *) return 1 ;; esac
+    done
+}
+
+# The accounts somebody could sign in to with a password now, comma separated, sshd's settings being $1: a password
+# set, and sshd taking one for it; a directory service's accounts by its PAM module's name. One sshd does not answer
+# for counts, as nothing says it is closed.
+ssh_passwords_people() {
+    local name hash rest seen said=""
+    if [ -f "$SSH_PASSWORDS_PAM" ] && grep -qxF -- "$SSH_PASSWORDS_REFUSES" "$SSH_PASSWORDS_PAM"; then
+        case $'\n'"$1"$'\n' in *$'\n'"pamservicename $SSH_PASSWORDS_SERVICE"$'\n'*) return 0 ;; esac
+    fi
+    while IFS=: read -r name hash rest; do
+        case "$hash" in ''|'!'*|'*'*|x) continue ;; esac
+        [ "${#hash}" -ge 13 ] || continue
+        seen="$(sshd -T -C "user=$name,host=localhost,addr=192.0.2.1" 2>/dev/null)" \
+            || seen=$'passwordauthentication yes\npermitrootlogin yes'
+        printf '%s\n' "$seen" | grep -qE '^(password|kbdinteractive)authentication yes$' || continue
+        [ "$name" != root ] || printf '%s\n' "$seen" | grep -qx 'permitrootlogin yes' || continue
+        said="$said${said:+,}$name"
+    done < /etc/shadow
+    if printf '%s\n' "$1" | grep -qE '^(password|kbdinteractive)authentication yes$'; then
+        for name in pam_sss pam_ldap pam_winbind pam_krb5; do
+            ! grep -qsE "^[^#]*$name\\.so" /etc/pam.d/common-auth /etc/pam.d/sshd || said="$said${said:+,}$name"
+        done
+    fi
+    printf '%s' "$said"
+}
+
+# Signs in to the running sshd over a new connection with the proof's key, trying $1 times a second apart: sshd reads
+# its settings again shortly after it was told to. Else SSH_PROOF_SAID holds what ssh said.
+ssh_passwords_sign_in() {
+    local try said=""
+    for ((try = 0; try < $1; try++)); do
+        [ "$try" -eq 0 ] || sleep 1
+        said="$(timeout 8 ssh -F none -n -T -i "$SSH_PROOF/key" -p "$SSH_PROOF_PORT" -o IdentitiesOnly=yes \
+            -o IdentityAgent=none -o BatchMode=yes -o PreferredAuthentications=publickey -o ControlPath=none \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \
+            -o LogLevel=ERROR -o ConnectTimeout=5 "$SSH_PROOF_NAME@$SSH_PROOF_AT" 2>&1)" || true
+        case "$said" in *"$SSH_PROOF_WORD"*) return 0 ;; esac
+    done
+    SSH_PROOF_SAID="${said##*$'\n'}"
+    SSH_PROOF_SAID="${SSH_PROOF_SAID:-no answer}"
+    return 1
+}
+
+# Runs a command as the account $1, in whose folders nothing is written or removed as root.
+ssh_passwords_as() {
+    local name="$1"
+    shift
+    setpriv --reuid="$name" --regid="$(id -g -- "$name")" --init-groups -- "$@"
+}
+
+# Takes away the file that lets the proof's key in.
+ssh_passwords_close() {
+    [ -n "$SSH_PROOF_SLOT" ] || return 0
+    ssh_passwords_as "$SSH_PROOF_NAME" rm -f -- "$SSH_PROOF_SLOT" || return 1
+    SSH_PROOF_SLOT=""
+}
+
+# Finds an account that signs in here with a key and signs in to it with a key made for this run, before anything is
+# changed: what this proves now it can prove again after. Its key goes in a file of its own beside the account's, which
+# sshd reads too (Debian's authorized_keys2) and nobody else has, from this machine alone and for one harmless command.
+ssh_passwords_prove() {
+    local listen name home shell files file holds slot tried=0 mark='hohenheim-ssh-proof'
+    SSH_PROOF="$(mktemp -d /run/hohenheim-ssh-proof.XXXXXX)" || refuse "no folder for a key could be made; nothing was written"
+    ssh-keygen -q -t ed25519 -N '' -C "$mark" -f "$SSH_PROOF/key" </dev/null >/dev/null 2>&1 \
+        || refuse "no key could be made to prove that one still gets in; nothing was written"
+    SSH_PROOF_WORD="proof-${SSH_PROOF##*.}"
+    listen="$(printf '%s\n' "$1" | sed -n 's/^listenaddress //p' | sort | head -n 1)"
+    SSH_PROOF_PORT="${listen##*:}"
+    SSH_PROOF_AT="${listen%:*}"
+    SSH_PROOF_AT="${SSH_PROOF_AT#[}"
+    SSH_PROOF_AT="${SSH_PROOF_AT%]}"
+    case "$SSH_PROOF_AT" in 0.0.0.0) SSH_PROOF_AT=127.0.0.1 ;; ::) SSH_PROOF_AT=::1 ;; esac
+    [ -n "$SSH_PROOF_AT" ] && [[ "$SSH_PROOF_PORT" =~ ^[0-9]+$ ]] \
+        || refuse "sshd does not say where it listens; nothing was written"
+    SSH_PROOF_SAID="none has a key beside which another can stand"
+    while IFS=: read -r name _ _ _ _ home shell; do
+        [ -d "$home" ] || continue
+        case "$shell" in */nologin|*/false|'') continue ;; esac
+        files="$(sshd -T -C "user=$name,host=localhost,addr=$SSH_PROOF_AT" 2>/dev/null \
+            | sed -n 's/^authorizedkeysfile //p')" || continue
+        holds=""
+        slot=""
+        for file in $files; do
+            file="${file//%h/$home}"
+            file="${file//%u/$name}"
+            case "$file" in none) continue ;; /*) ;; *) file="$home/$file" ;; esac
+            # One left by a run that was cut off: its key is gone, so nothing gets in by it.
+            if [ -f "$file" ] && [ ! -L "$file" ] && [ "$(wc -l < "$file")" -le 1 ] && grep -q " $mark\$" -- "$file"; then
+                ssh_passwords_as "$name" rm -f -- "$file" || true
+            fi
+            if [ -s "$file" ]; then
+                holds=yes
+            elif [ ! -e "$file" ] && [ ! -L "$file" ] && [ -d "${file%/*}" ]; then
+                slot="${slot:-$file}"
+            fi
+        done
+        [ -n "$holds" ] && [ -n "$slot" ] || continue
+        SSH_PROOF_NAME="$name"
+        # The names stand in the inner shell's own words, never in this one's.
+        # shellcheck disable=SC2016
+        ssh_passwords_as "$name" sh -c 'umask 077; set -C; printf "%s\n" "$2" > "$1"' sh "$slot" \
+            "restrict,from=\"$SSH_PROOF_AT\",command=\"echo $SSH_PROOF_WORD\" $(cat -- "$SSH_PROOF/key.pub")" 2>/dev/null \
+            || continue
+        SSH_PROOF_SLOT="$slot"
+        ! ssh_passwords_sign_in 1 || return 0
+        ssh_passwords_close || refuse "$slot could not be taken away again; nothing else was written"
+        tried=$((tried + 1))
+        [ "$tried" -lt 3 ] || break
+    done < <(getent passwd)
+    refuse "no account here could be signed in to with a key over a new connection, so it could not be proven that keys still get in after it; nothing was written: $SSH_PROOF_SAID"
+}
+
+# Tells the running sshd to read its settings again; an sshd found dead after it is started.
+ssh_passwords_tell() {
+    local said
+    if [ -n "$SSH_UNIT" ] && ! systemctl is-active --quiet "$SSH_UNIT"; then
+        systemctl reset-failed "$SSH_UNIT" >/dev/null 2>&1 || true
+        systemctl start "$SSH_UNIT" 2>&1 || return 1
+        return 0
+    fi
+    said="$(ssh_penalties_reload)" || { printf '%s' "$said"; return 1; }
+    sleep 1
+}
+
+# Every way out: what stood is put back unless the change was proven, sshd told of it, and the proof's key taken away.
+ssh_passwords_end() {
+    local code=$? lost=""
+    trap - EXIT HUP INT TERM
+    if [ -n "$SSH_KEPT" ]; then
+        # What refuses stands before sshd is pointed at it, and goes after.
+        [ ! -f "$SSH_KEPT/pam" ] || mv -f -- "$SSH_KEPT/pam" "$SSH_PASSWORDS_PAM" || lost="$lost $SSH_PASSWORDS_PAM"
+        if [ -f "$SSH_KEPT/conf" ]; then
+            mv -f -- "$SSH_KEPT/conf" "$SSH_PASSWORDS_FILE" || lost="$lost $SSH_PASSWORDS_FILE"
+        else
+            rm -f -- "$SSH_PASSWORDS_FILE" || lost="$lost $SSH_PASSWORDS_FILE"
+        fi
+        if [ -n "$SSH_TOLD" ]; then
+            ssh_passwords_tell >/dev/null 2>&1 || lost="$lost (sshd did not take it back)"
+            ssh_passwords_sign_in 5 || lost="$lost (a key does not sign in yet: $SSH_PROOF_SAID)"
+        fi
+        if [ -n "$SSH_NO_PAM" ] && [ ! -e "$SSH_PASSWORDS_FILE" ]; then
+            rm -f -- "$SSH_PASSWORDS_PAM" || lost="$lost $SSH_PASSWORDS_PAM"
+        fi
+        if [ -z "$lost" ]; then
+            rmdir -- "$SSH_KEPT" 2>/dev/null || true
+        else
+            printf 'hohenheim-helper: refused: what stood is not all back:%s; keep this connection open and look at %s\n' \
+                "$lost" "$SSH_KEPT" >&2
+            code=77
+        fi
+    fi
+    ssh_passwords_close || printf 'hohenheim-helper: %s could not be taken away; its key is gone\n' "$SSH_PROOF_SLOT" >&2
+    [ -z "$SSH_PROOF" ] || rm -rf -- "$SSH_PROOF"
+    exit "$code"
+}
+
+# Writes the file $1 with the text $2, whole or not at all.
+ssh_passwords_write() {
+    local fresh
+    fresh="$(mktemp -- "$1.XXXXXX")" || return 1
+    printf '%s\n' "$2" > "$fresh" && chmod 0644 -- "$fresh" && sync -- "$fresh" && mv -f -- "$fresh" "$1" && return 0
+    rm -f -- "$fresh"
+    return 1
+}
+
+# Switches every password's refusal $1 (on or off), sshd's settings being $2: proven with a key over a new connection
+# before and after, and what stood put back by itself where any step fails. Open connections stay throughout.
+ssh_passwords_switch() {
+    local said after
+    SSH_UNIT=""
+    for said in ssh.service sshd.service; do
+        [ -n "$SSH_UNIT" ] || ! systemctl is-active --quiet "$said" 2>/dev/null || SSH_UNIT="$said"
+    done
+    # An sshd nothing here can tell would go on by what it read at its start, whatever the files say.
+    [ -n "$SSH_UNIT" ] || systemctl is-active --quiet ssh.socket 2>/dev/null \
+        || refuse "sshd runs here by no unit that could be told (ssh.service, sshd.service, ssh.socket); nothing was written"
+    SSH_NO_PAM=""
+    [ -e "$SSH_PASSWORDS_PAM" ] || SSH_NO_PAM=yes
+    trap ssh_passwords_end EXIT
+    trap 'exit 143' HUP INT TERM
+    ssh_passwords_prove "$2"
+    said="$(mktemp -d /etc/ssh/hohenheim-kept.XXXXXX)" || refuse "what stands could not be kept aside; nothing was written"
+    for after in "pam $SSH_PASSWORDS_PAM" "conf $SSH_PASSWORDS_FILE"; do
+        [ ! -f "${after#* }" ] || cp -p -- "${after#* }" "$said/${after%% *}" \
+            || { rm -rf -- "$said"; refuse "${after#* } could not be kept aside; nothing was written"; }
+    done
+    SSH_KEPT="$said"
+    if [ "$1" = on ]; then
+        ssh_passwords_write "$SSH_PASSWORDS_PAM" "$(ssh_passwords_pam_text)" \
+            && ssh_passwords_write "$SSH_PASSWORDS_FILE" "$(ssh_passwords_text)" \
+            || refuse "sshd's settings could not be written; what stood is back"
+    else
+        rm -f -- "$SSH_PASSWORDS_FILE" || refuse "$SSH_PASSWORDS_FILE could not be taken away; what stood is back"
+    fi
+    said="$(sshd -t 2>&1)" \
+        || refuse "sshd's own check refused it, so what stood is back and sshd was not told: ${said##*$'\n'}"
+    after="$(sshd -T 2>/dev/null)" || refuse "sshd does not say its settings after it; what stood is back"
+    [ "$1" = off ] || ssh_passwords_refused "$after" \
+        || refuse "another of sshd's files is read before $SSH_PASSWORDS_FILE and says otherwise; what stood is back"
+    SSH_TOLD=yes
+    said="$(ssh_passwords_tell)" || refuse "sshd did not take it, so what stood is back: ${said##*$'\n'}"
+    ssh_passwords_sign_in 5 \
+        || refuse "no key got in over a new connection after it, so what stood is back: $SSH_PROOF_SAID"
+    said="$SSH_KEPT"
+    SSH_KEPT=""
+    [ "$1" = on ] || rm -f -- "$SSH_PASSWORDS_PAM"
+    rm -rf -- "$said"
+    echo 'written'
 }
 
 # Refuses an nft table outside Hohenheim's own namespace.
@@ -10432,6 +10698,7 @@ case "$verb" in
             echo 'sshd none'
             exit 0
         fi
+        ssh_passwords_alone
         if ! before="$(sshd -T 2>&1)"; then
             refuse "sshd's configuration as it stands does not pass its own check, so nothing was written: ${before##*$'\n'}"
         fi
@@ -10493,6 +10760,62 @@ case "$verb" in
         )
         exempt="$(printf '%s\n' "$after" | sed -n 's/^persourcepenaltyexemptlist //p')"
         printf 'exempt %s\n' "${exempt:-none}"
+        ;;
+    ssh-passwords)
+        # Whether sshd refuses every password while it goes on asking for one (since 83): on, off, or auto, which is on
+        # unless somebody could still sign in with one. Prints "passwords refused", "asked <who could>" or "unasked" as it stands
+        # after it, "passwords people <names>" where auto found some and wrote nothing, "passwords contained" on a
+        # machine that is a container itself, "passwords old" for an sshd without PAMServiceName (before OpenSSH 9.8)
+        # and "sshd none" for none, nothing written on those three either.
+        [ $# -eq 2 ] && [ "$1" = write ] && [[ "$2" =~ ^(auto|on|off)$ ]] || usage
+        if ! command -v sshd >/dev/null 2>&1; then
+            echo 'sshd none'
+            exit 0
+        fi
+        command -v systemd-detect-virt >/dev/null 2>&1 \
+            || refuse "systemd-detect-virt is missing, so whether this machine is a container is not known; nothing was written"
+        if systemd-detect-virt --quiet --container 2>/dev/null; then
+            echo 'passwords contained'
+            exit 0
+        fi
+        ssh_passwords_alone
+        before="$(sshd -T 2>&1)" \
+            || refuse "sshd's configuration as it stands does not pass its own check, so nothing was written: ${before##*$'\n'}"
+        case $'\n'"$before" in
+            *$'\n'"pamservicename "*) ;;
+            *)
+                echo 'passwords old'
+                exit 0
+                ;;
+        esac
+        if [ "$2" = off ]; then
+            if [ -e "$SSH_PASSWORDS_FILE" ]; then
+                ( ssh_passwords_switch off "$before" )
+            fi
+        elif ! ssh_passwords_refused "$before"; then
+            [ -f /etc/pam.d/sshd ] && [ -d "$SSH_DROP_INS" ] && [ ! -L "$SSH_DROP_INS" ] \
+                || refuse "sshd has no PAM service or no folder of drop-ins here; nothing was written"
+            [ ! -L "$SSH_PASSWORDS_FILE" ] && [ ! -L "$SSH_PASSWORDS_PAM" ] \
+                || refuse "a link stands where ssh-passwords writes; nothing was written"
+            needs="$( set +f; grep -hiE '^[[:space:]]*AuthenticationMethods[[:space:]=].*(password|keyboard-interactive)' \
+                -- "$SSH_CONFIG" "$SSH_DROP_INS"/*.conf 2>/dev/null )" || true
+            [ -z "$needs" ] || refuse "sshd wants a password beside a key here (${needs%%$'\n'*}), which nobody could give any more; nothing was written"
+            people="$(ssh_passwords_people "$before")"
+            if [ "$2" = auto ] && [ -n "$people" ]; then
+                printf 'passwords people %s\n' "$people"
+                exit 0
+            fi
+            ( ssh_passwords_switch on "$before" )
+        fi
+        after="$(sshd -T 2>&1)" || refuse "sshd -T did not answer after it: ${after##*$'\n'}"
+        if ssh_passwords_refused "$after"; then
+            echo 'passwords refused'
+        elif printf '%s\n' "$after" | grep -qE '^(password|kbdinteractive)authentication yes$'; then
+            people="$(ssh_passwords_people "$after")"
+            echo 'passwords asked'"${people:+ $people}"
+        else
+            echo 'passwords unasked'
+        fi
         ;;
     backups-own)
         # The backups folder of one storage area (BACKUPS_FOLDER), made when missing and given to the account sudo

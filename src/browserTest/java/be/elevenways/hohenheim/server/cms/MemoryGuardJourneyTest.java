@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.MachineSwitch;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
@@ -216,8 +217,8 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
 
             // 5. Switched off by server_set, told in that call; a word that is neither is refused.
             Row server = CoolingWorld.server(id);
-            assertThatThrownBy(() -> MemoryGuard.fromTool(server, "maybe")).as("step 5").isNotNull();
-            MemoryGuard.fromTool(server, MemoryGuard.OFF).run();
+            assertThatThrownBy(() -> MemoryGuard.SWITCH.fromTool(server, "maybe")).as("step 5").isNotNull();
+            MemoryGuard.SWITCH.fromTool(server, MachineSwitch.OFF).run();
             assertThat(box.calls.getLast()).as("step 5").isEqualTo("write off");
             assertThat(line(id, operator)).as("step 5").startsWith("Memory guard: off since ");
 
@@ -244,7 +245,7 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
 
             // 6. The machine refuses it: said in its words.
             box.refusal = "perl is missing, so the memory guard cannot run";
-            MemoryGuard.fromTool(server, MemoryGuard.ON).run();
+            MemoryGuard.SWITCH.fromTool(server, MachineSwitch.ON).run();
             assertThat(line(id, operator)).as("step 6").startsWith("Memory guard: the server refused it: "
                 + box.refusal + ".");
 
@@ -268,16 +269,16 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
             minutes.readWith(id, 106, "");
             assertThat(attention(id)).as("step 6b: five minutes").singleElement().asString()
                 .contains("it is found not running, although it is told to run");
-            MemoryGuard.fromTool(server, MemoryGuard.OFF).run();
+            MemoryGuard.SWITCH.fromTool(server, MachineSwitch.OFF).run();
             minutes.readWith(id, 107, "");
             assertThat(attention(id)).as("step 6b: switched off").isEmpty();
             assertThat(judged(id)).as("step 6b: switched off").isEqualTo("clear");
 
             // 6c. Its perl is a program the server needs while the guard is on, and only then.
             assertThat(ProgramUses.MEMORY_GUARD.neededOn(CoolingWorld.server(id))).as("step 6c: off").isEmpty();
-            MemoryGuard.fromTool(server, MemoryGuard.ON).run();
+            MemoryGuard.SWITCH.fromTool(server, MachineSwitch.ON).run();
             assertThat(ProgramUses.MEMORY_GUARD.neededOn(CoolingWorld.server(id))).as("step 6c: on")
-                .containsExactly(ServerPrograms.PERL);
+                .containsExactly(ServerPrograms.PERL, ServerPrograms.SYSTEMD_DETECT_VIRT);
 
             // 6d. A helper older than the guard, as a deploy leaves it for a minute: refused and left alone while that one
             //     stays, told in the first minute of a newer one.
@@ -285,7 +286,7 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
             helperOf(id, new PrivilegedHelper.Standing(since - 1));
             box.rests = false;
             box.older = true;
-            MemoryGuard.switchTo(server, true);
+            MemoryGuard.SWITCH.switchTo(server, true);
             minutes.readWith(id, 108, "");
             int asked = box.calls.size();
             minutes.readWith(id, 109, "");
@@ -307,7 +308,7 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
             // 6f. A server driven as root stores no helper check: the version its minute's reading found tells a newer one.
             String helper = "@@hh helper\n";
             box.older = true;
-            MemoryGuard.switchTo(server, true);
+            MemoryGuard.SWITCH.switchTo(server, true);
             minutes.readWith(id, 191, helper + (since - 1) + "\n");
             asked = box.calls.size();
             minutes.readWith(id, 192, helper + (since - 1) + "\n");
@@ -319,7 +320,7 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
 
             // 6g. The server is a container itself: no guard there, nothing wrong, no program wanted for it, and said so.
             box.contained = true;
-            MemoryGuard.switchTo(server, true);
+            MemoryGuard.SWITCH.switchTo(server, true);
             minutes.readWith(id, 194, "");
             asked = box.calls.size();
             minutes.readWith(id, 195, "");
@@ -328,8 +329,8 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
             assertThat(attention(id)).as("step 6g: no fault").isEmpty();
             assertThat(ProgramUses.MEMORY_GUARD.neededOn(CoolingWorld.server(id))).as("step 6g: no program").isEmpty();
             box.contained = false;
-            MemoryGuard.switchTo(server, false);
-            MemoryGuard.switchTo(server, true);
+            MemoryGuard.SWITCH.switchTo(server, false);
+            MemoryGuard.SWITCH.switchTo(server, true);
             assertThat(line(id, operator)).as("step 6g: no container any more").startsWith("Memory guard: on");
 
             // 7. An alert that cannot be queued leaves its latch where it was, so the next judgement says it.
@@ -367,7 +368,7 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
     }
 
     private static boolean guarded(int serverId) {
-        return MemoryGuard.chosenOf(CoolingWorld.server(serverId)).on();
+        return MemoryGuard.SWITCH.chosenOf(CoolingWorld.server(serverId)).on();
     }
 
     /** Stores what the server's helper answered of itself, as a boot and a read do. */

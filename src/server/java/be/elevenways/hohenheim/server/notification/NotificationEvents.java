@@ -146,6 +146,10 @@ public enum NotificationEvents {
     MEMORY_GUARD_FAILED("memory_guard_failed"),
     /** UsageTrouble raises this when that server's memory guard runs again, or need not run any more. */
     MEMORY_GUARD_RUNS("memory_guard_runs"),
+    /** UsageTrouble raises this ONCE when a server's sshd should refuse every password and does not (SshPasswords). */
+    SSH_PASSWORDS_OPEN("ssh_passwords_open"),
+    /** UsageTrouble raises this when that server's sshd refuses them, or need not any more. */
+    SSH_PASSWORDS_CLOSED("ssh_passwords_closed"),
     /** SystemAlerts raises this ONCE when an install of a server's own updates failed or its package database is broken. */
     SYSTEM_UPDATE_FAILED("system_update_failed"),
     /** SystemAlerts raises this when that server's updates work again. */

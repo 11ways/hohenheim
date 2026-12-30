@@ -8,7 +8,13 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.security.AddressUse;
 import be.elevenways.hohenheim.security.BanScope;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.cms.FirewallAttention;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ServerRecords;
+import be.elevenways.hohenheim.server.host.SshPasswords;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.server.process.RunningProcess;
@@ -35,8 +41,10 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -405,6 +413,11 @@ class SshAuthWatchTest {
 
     private static final String OF_THE_PAST = "203.0.113.70";
 
+    /** The rule as a server keeps it: what its own sshd does with passwords is read from its record. */
+    private static LoginTries tries(BanService service, BooleanSupplier signInsKnown) {
+        return new LoginTries(service, signInsKnown, SshPasswords::refusedHereSince);
+    }
+
     /** Nobody signed in at another server but from 203.0.113.24, and nobody can say who comes through an address. */
     private static BanService rule(AddressUses uses) {
         return new BanService(new NftService((args, stdin) -> new NftRunner.Result(0, "", ""), () -> true), Now::millis,
@@ -488,7 +501,7 @@ class SshAuthWatchTest {
     void theThirdFailedLoginBansAndANameNobodyHasClosesSshAtOnce() throws Exception {
         BanService service = rule(AddressUses.UNKNOWN);
         boolean[] pastKnown = {false};
-        LoginTries tries = new LoginTries(service, () -> pastKnown[0]);
+        LoginTries tries = tries(service, () -> pastKnown[0]);
         SshAuthWatcher watcher = watching(tries, "");
         List<SecurityEvent> told = new CopyOnWriteArrayList<>();
         SecurityEventSink sink = told::add;
@@ -593,7 +606,7 @@ class SshAuthWatchTest {
                     return true;
                 }
             });
-            SshAuthWatcher other = watching(new LoginTries(asking, () -> true), "");
+            SshAuthWatcher other = watching(tries(asking, () -> true), "");
             for (int port = 1; port <= 3; port++) {
                 fails(other, "203.0.113.68", port);
             }
@@ -611,6 +624,53 @@ class SshAuthWatchTest {
                 Now.millis(), Map.of("lane", "sftp", "account", "nobody")), new ThreatScorer());
             BanService.INSTANCE.awaitPendingWrites();
             paused(BanService.INSTANCE, "203.0.113.69");
+
+            // 8. Where this server's sshd refuses every password, one tried weighs as a name nobody has: SSH closes at
+            //    the first and the second is a ban. One of before that began stays an ordinary failed login, a refused
+            //    key says nothing, and who is known is spared. The hourly look that finds it so changes nothing.
+            fails(watcher, "203.0.113.80", 1);
+            HostShell.Shells shells = HostShell.SHELLS.installed();
+            int here = HostModel.localHostId();
+            Object capabilities = HostModel.localHostRow().get(HostModel.CAPABILITIES);
+            AtomicBoolean refuses = new AtomicBoolean();
+            HostShell.SHELLS.install(server -> (script, seconds) ->
+                !script.contains(PrivilegedHelper.Verb.SSH_PASSWORDS.token()) ? new HostShell.Result(1, "not here")
+                    : new HostShell.Result(0, script.contains("'off'") ? SshPasswords.Sshd.ASKED.line()
+                        : (refuses.getAndSet(true) ? "" : "written\n") + SshPasswords.Sshd.REFUSED.line()));
+            try {
+                UsageTrouble.settleSsh(here, Now.instant());
+                Instant since = SshPasswords.refusedHereSince();
+                assertThat(since).as("step 8").isNotNull();
+                told.clear();
+                fails(watcher, "203.0.113.80", 2);
+                paused(service, "203.0.113.80");
+                fails(watcher, "203.0.113.81", 1);
+                paused(service, "203.0.113.81");
+                assertThat(service.isBanned("203.0.113.81")).as("step 8: the websites").isFalse();
+                assertThat(told).as("step 8").extracting(SecurityEvent::type).containsExactly(
+                    BanScope.SSH_PASSWORD_TRIED, BanScope.SSH_PASSWORD_TRIED);
+                watcher.consume("Failed publickey for root from 203.0.113.82 port 1 ssh2: RSA SHA256:x");
+                watcher.consume("Disconnected from authenticating user root 203.0.113.82 port 1 [preauth]");
+                fails(watcher, "203.0.113.23", 9);
+                assertThat(service.blockingNow("203.0.113.82")).as("step 8: a key").isEmpty();
+                assertThat(service.blockingNow("203.0.113.23")).as("step 8: who signed in").isEmpty();
+                Now.setOffset(Duration.ofDays(6));
+                UsageTrouble.settleSsh(here, Now.instant());
+                assertThat(SshPasswords.refusedHereSince()).as("step 8: the look").isEqualTo(since);
+                fails(watcher, "203.0.113.81", 2);
+                refusedEverything(service, "203.0.113.81",
+                    "Tried a password over SSH, where none is accepted, 2 times within seven days");
+                Now.setOffset(Duration.ZERO);
+
+                // 9. Switched off by a person: a wrong password is a wrong password again.
+                SshPasswords.SWITCH.switchTo(HostModel.localHostRow(), false);
+                fails(watcher, "203.0.113.83", 1);
+                fails(watcher, "203.0.113.83", 2);
+                assertThat(service.blockingNow("203.0.113.83")).as("step 9").isEmpty();
+            } finally {
+                HostShell.SHELLS.restoreInstalled(shells);
+                ServerRecords.change(here, stored -> stored.set(HostModel.CAPABILITIES, capabilities));
+            }
         } finally {
             SecurityEvents.removeSink(sink);
             Now.setOffset(Duration.ZERO);
@@ -620,11 +680,11 @@ class SshAuthWatchTest {
     @Test
     void aRestartForgetsNoTryBansNobodyByItselfAndVouchesAsOfTheDay() throws Exception {
         BanService service = rule(AddressUses.UNKNOWN);
-        LoginTries before = new LoginTries(service, () -> true);
+        LoginTries before = tries(service, () -> true);
         before.failedOverSftp("203.0.113.71");
         paused(service, "203.0.113.71");
         LocalDate day = LocalDate.ofInstant(Now.instant().minus(Duration.ofDays(20)), OfficeZone.office());
-        LoginTries tries = new LoginTries(service, () -> true);
+        LoginTries tries = tries(service, () -> true);
         tries.boot();
         String past = past(Duration.ofDays(25), "Accepted publickey for root from 203.0.113.72 port 9 ssh2")
             + past(Duration.ofDays(20), "Accepted publickey for root from 203.0.113.72 port 10 ssh2")

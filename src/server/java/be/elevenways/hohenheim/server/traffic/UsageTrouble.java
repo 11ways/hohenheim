@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
+import be.elevenways.hohenheim.server.host.SshPasswords;
 import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageDevice;
@@ -105,7 +106,8 @@ import java.util.function.Supplier;
  * (they turn at full meanwhile where the machine's own unit took over). Both are judged on the record the machine is
  * driven through, and leave by themselves. So is its sshd (SshPenalties): a machine whose sshd may penalise an address
  * Hohenheim never bans (its helper refused, or sshd exempts another list) is a warning until it exempts them. So is
- * its memory guard (MemoryGuard) where it should run and cannot.
+ * its memory guard (MemoryGuard) where it should run and cannot, and an sshd that should refuse every password and is
+ * not known to (SshPasswords).
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -217,6 +219,8 @@ public final class UsageTrouble {
         FANS_UNSET("fans_unset", "gauge-high", NotificationEvents.FANS_UNSET, NotificationEvents.FANS_SET),
         SSH_PENALTIES("ssh_penalties", "shield-halved", NotificationEvents.SSH_PENALTIES_UNSET,
             NotificationEvents.SSH_PENALTIES_SET),
+        SSH_PASSWORDS("ssh_passwords", "key", NotificationEvents.SSH_PASSWORDS_OPEN,
+            NotificationEvents.SSH_PASSWORDS_CLOSED),
         MEMORY_GUARD("memory_guard", "shield-halved", NotificationEvents.MEMORY_GUARD_FAILED,
             NotificationEvents.MEMORY_GUARD_RUNS);
 
@@ -374,6 +378,8 @@ public final class UsageTrouble {
         } catch (RuntimeException untold) {
             Blast.log("SSH PENALTIES: could not settle the sshd of", server.get(HostModel.NAME), "-", untold);
         }
+        // Its sshd made to refuse every password it asks for, where due; never stops the minute.
+        settlePasswords(server, at);
         // Its memory guard told the apps, and what it did told on; one that cannot be asked never stops the minute.
         try {
             MemoryGuard.settle(server, at);
@@ -398,34 +404,51 @@ public final class UsageTrouble {
     }
 
     /**
-     * The sshd's share of {@link #settle} alone, for a Hohenheim that reads no server every minute (KeepSshPenalties):
+     * The sshd's share of {@link #settle} alone (its penalties and its passwords), for a Hohenheim that reads no server every minute (KeepSshPenalties):
      * told where due, its answer recorded, judged and alerted; every other finding stays as stored.
      *
      * AIDEV-NOTE: the ask is a shell call of up to a minute, so its answer goes on the record as it stands after it.
      */
     public static void settleSsh(int serverId, @NonNull Instant at) {
         ServerRecords.Pass pass = ServerRecords.Pass.over(serverId);
-        SshPenalties.State told = pass == null ? null : SshPenalties.told(pass.copy(), at);
-        if (told == null) {
+        if (pass == null) {
+            return;
+        }
+        SshPenalties.State penalties = SshPenalties.stateOf(pass.copy());
+        SshPasswords.State passwords = SshPasswords.stateOf(pass.copy());
+        SshPenalties.settle(pass.copy(), at);
+        settlePasswords(pass.copy(), at);
+        if (Objects.equals(penalties, SshPenalties.stateOf(pass.copy()))
+                && Objects.equals(passwords, SshPasswords.stateOf(pass.copy()))) {
             return;
         }
         List<Finding> before = new ArrayList<>();
-        AtomicReference<Finding> ssh = new AtomicReference<>();
+        List<Finding> ssh = new ArrayList<>();
         Row saved = ServerRecords.change(serverId, stored -> {
-            SshPenalties.keep(stored, told, at);
+            pass.putOn(stored, at);
             before.addAll(storedOf(stored));
-            List<Finding> found = new ArrayList<>();
-            judgeSsh(stored, found);
-            ssh.set(found.isEmpty() ? null : found.getFirst());
-            for (Finding other : before) {
-                if (other.rule() != Rule.SSH_PENALTIES) {
-                    found.add(other);
-                }
-            }
+            judgeSsh(stored, ssh);
+            judgePasswords(stored, ssh);
+            List<Finding> found = new ArrayList<>(ssh);
+            before.stream().filter(other -> !SSH_RULES.contains(other.rule())).forEach(found::add);
             record(stored, found, at);
         });
         if (saved != null) {
-            moveLatch(HostAlerts.of(saved), Rule.SSH_PENALTIES, ssh.get(), before, saved, at);
+            for (Rule rule : SSH_RULES) {
+                moveLatch(HostAlerts.of(saved), rule, ssh.stream().filter(one -> one.rule() == rule).findFirst()
+                    .orElse(null), before, saved, at);
+            }
+        }
+    }
+
+    /** What no reading measures: a server's own sshd. */
+    private static final List<Rule> SSH_RULES = List.of(Rule.SSH_PENALTIES, Rule.SSH_PASSWORDS);
+
+    private static void settlePasswords(@NonNull Row server, @NonNull Instant at) {
+        try {
+            SshPasswords.settle(server, at);
+        } catch (RuntimeException untold) {
+            Blast.log("SSH PASSWORDS: could not settle the sshd of", server.get(HostModel.NAME), "-", untold);
         }
     }
 
@@ -530,6 +553,7 @@ public final class UsageTrouble {
         judgeDrives(server, own, at, stored, found, kept, elsewhere);
         judgeCooling(server, at, found);
         judgeSsh(server, found);
+        judgePasswords(server, found);
         if (machine) {
             judgeGuard(server, at, found);
         }
@@ -822,11 +846,22 @@ public final class UsageTrouble {
             Objects.requireNonNullElse(state.troubleSince(), state.at()), figures));
     }
 
+    /** Judges whether sshd refuses every password where it should, from the state SshPasswords keeps of it. */
+    private static void judgePasswords(@NonNull Row server, @NonNull List<Finding> found) {
+        Instant since = SshPasswords.troubleOf(server);
+        if (since == null) {
+            return;
+        }
+        SshPasswords.State state = Objects.requireNonNull(SshPasswords.stateOf(server));
+        found.add(new Finding(Rule.SSH_PASSWORDS, "", Strain.WARNING.token(), since, state.refusal() != null
+            ? Map.of("words", state.refusal()) : Map.of("names", String.join(", ", state.people()))));
+    }
+
     /** Judges the memory guard of the machine the server is driven through, from the state MemoryGuard keeps of it. */
     private static void judgeGuard(@NonNull Row server, @NonNull Instant at, @NonNull List<Finding> found) {
         MemoryGuard.State state = MemoryGuard.stateOf(server);
         // Switched off it need not run, also where the machine could not be told so yet.
-        if (state != null && MemoryGuard.chosenOf(server).on() && state.troubled(at)
+        if (state != null && MemoryGuard.SWITCH.chosenOf(server).on() && state.troubled(at)
                 && !PrivilegedHelperCheck.runsNone(server)) {
             found.add(new Finding(Rule.MEMORY_GUARD, "", Strain.WARNING.token(), Objects.requireNonNull(state.since()),
                 state.refusal() == null ? Map.of() : Map.of("words", state.refusal())));
@@ -907,7 +942,7 @@ public final class UsageTrouble {
             return stored;
         }
         return stored.stream()
-            .filter(finding -> finding.rule() == Rule.SSH_PENALTIES && SshPenalties.drives(server)).toList();
+            .filter(finding -> SSH_RULES.contains(finding.rule()) && SshPenalties.drives(server)).toList();
     }
 
     /** @return the server's findings of one rule now */
@@ -965,7 +1000,7 @@ public final class UsageTrouble {
             }
         }
         for (Rule rule : List.of(Rule.MEMORY, Rule.PROCESSOR, Rule.TEMPERATURE, Rule.DRIVE_HEAT, Rule.FAN_STILL,
-                Rule.FANS_UNSET, Rule.SSH_PENALTIES, Rule.MEMORY_GUARD)) {
+                Rule.FANS_UNSET, Rule.SSH_PENALTIES, Rule.SSH_PASSWORDS, Rule.MEMORY_GUARD)) {
             if (judgement.kept().contains(rule)) {
                 continue;
             }
@@ -1078,6 +1113,7 @@ public final class UsageTrouble {
                 .withArg("count", stillFans(finding).size());
             case FANS_UNSET -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_fans_unset").withArg("name", name);
             case SSH_PENALTIES -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_ssh_penalties").withArg("name", name);
+            case SSH_PASSWORDS -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_ssh_passwords").withArg("name", name);
             case MEMORY_GUARD -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_memory_guard_down").withArg("name", name);
         };
     }
@@ -1240,6 +1276,14 @@ public final class UsageTrouble {
                         : HohenheimMicrocopy.ATTENTION_DETAIL.of("server_ssh_penalties_foreign")
                             .withArg("files", String.join(", ", foreign)));
             }
+            case SSH_PASSWORDS -> {
+                String words = finding.text("words");
+                yield HohenheimMicrocopy.ATTENTION_DETAIL.of(words == null ? "server_ssh_passwords_people"
+                    : "server_ssh_passwords_refused").withArg("since", finding.since())
+                    .withArg("words", Objects.requireNonNullElse(words, ""))
+                    .withArg("names", Objects.requireNonNullElse(finding.text("names"), ""))
+                    .withArg("minutes", SshPasswords.RETRY.toMinutes());
+            }
             case MEMORY_GUARD -> {
                 String words = finding.text("words");
                 yield HohenheimMicrocopy.ATTENTION_DETAIL.of(words == null ? "server_memory_guard_rests"
@@ -1359,8 +1403,10 @@ public final class UsageTrouble {
             case FAN_STILL -> HohenheimMicrocopy.ALERT.of("server_fans_turn_subject").withArg("name", name);
             case FANS_UNSET -> HohenheimMicrocopy.ALERT.of("server_fans_set_subject").withArg("name", name);
             case SSH_PENALTIES -> HohenheimMicrocopy.ALERT.of("server_ssh_penalties_set_subject").withArg("name", name);
+            case SSH_PASSWORDS -> HohenheimMicrocopy.ALERT.of(SshPasswords.SWITCH.chosenOf(server).on()
+                ? "server_ssh_passwords_closed_subject" : "server_ssh_passwords_off_subject").withArg("name", name);
             // Its trouble also ends where it need not run any more.
-            case MEMORY_GUARD -> HohenheimMicrocopy.ALERT.of(MemoryGuard.chosenOf(server).on()
+            case MEMORY_GUARD -> HohenheimMicrocopy.ALERT.of(MemoryGuard.SWITCH.chosenOf(server).on()
                 ? "server_memory_guard_runs_subject" : "server_memory_guard_off_subject").withArg("name", name);
         };
     }

@@ -993,7 +993,9 @@ tries at every server count together over seven days (`FailedLogins`, one rule h
 the spam service). One try is one connection that did not get in, however many passwords
 or keys it offered. A user name nobody has, at a server's own SSH or at Hohenheim's SFTP,
 closes SSH and SFTP for an hour on every server; the second one is a ban over everything,
-30 days, everywhere. A failed login under a name that exists at a server's own SSH bans
+30 days, everywhere. A password tried at a server's own SSH weighs the same where that SSH
+accepts none ("Passwords over SSH" in `docs/deploy-native.md`), from the moment that started
+(`SshPasswords.refusedHereSince`). Any other failed login under a name that exists at a server's own SSH bans
 the same way at the third, unknown names counted along, and sshd's "maximum authentication
 attempts exceeded" at once. A customer's own SFTP account with a wrong password or key is
 not this rule and keeps its weights in `ThreatScorer`, and so does a real password under a

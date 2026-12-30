@@ -180,7 +180,7 @@ class MemoryGuardLiveTest {
 
     private static @NonNull String arm(@NonNull String apps) {
         HostShell.Result told = root.run("printf '%s' " + HostShell.quote(apps) + " | " + PrivilegedHelper.throughHelper(
-            root, PrivilegedHelper.Verb.MEMORY_GUARD, "write", MemoryGuard.ON, "0"), 120);
+            root, PrivilegedHelper.Verb.MEMORY_GUARD, "write", MachineSwitch.ON, "0"), 120);
         assertThat(told.ok()).as(told.text()).isTrue();
         return told.text() + "\n";
     }

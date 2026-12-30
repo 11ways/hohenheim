@@ -71,6 +71,7 @@ class SharedVerdictsTest {
             .isEqualTo(ReportedVerdicts.TYPES);
         assertThat(BanScope.SSH_SERVER_LOGIN_FAILED).isEqualTo(FailedLogins.KNOWN_NAME);
         assertThat(BanScope.SSH_UNKNOWN_NAME).isEqualTo(FailedLogins.UNKNOWN_NAME);
+        assertThat(BanScope.SSH_PASSWORD_TRIED).isEqualTo(FailedLogins.PASSWORD_TRIED);
         // What an event speaks of is told apart alike here and at the spam service, which takes back by it.
         assertThat(HohenheimSecurity.EVENT_LABELS.keySet()).allSatisfy(type ->
             assertThat(ReportedVerdicts.over(type)).as(type).isEqualTo(BanScope.verdictTypeOver(type)));
@@ -235,10 +236,12 @@ class SharedVerdictsTest {
             .toList()).as("step 3: guessed").containsExactly("198.18.8.23");
         assertThat(reason("198.18.8.23")).as("step 3").startsWith("Kept trying passwords at websites: 12 times");
 
-        // 4. One login somewhere for a name nobody has closes SSH alone, for what is left of the hour since; over
-        //    after it, and for nobody who is known.
-        this.answers.add(page(T + 3, false, unknownName("198.18.9.61", 0), unknownName("198.18.9.62", 50),
-            unknownName("198.18.9.63", 61), unknownName("198.18.9.21", 0)));
+        // 4. One login somewhere for a name nobody has, or with a password where none is accepted, closes SSH alone,
+        //    for what is left of the hour since; over after it, and for nobody who is known.
+        this.answers.add(page(T + 3, false, oneLogin(FailedLogins.UNKNOWN_NAME, "198.18.9.61", 0),
+            oneLogin(FailedLogins.PASSWORD_TRIED, "198.18.9.62", 50),
+            oneLogin(FailedLogins.UNKNOWN_NAME, "198.18.9.63", 61),
+            oneLogin(FailedLogins.PASSWORD_TRIED, "198.18.9.21", 0)));
         asking.ask();
         assertThat(service.isBanned("198.18.9.61")).as("step 4: the websites").isFalse();
         assertThat(service.blockingNow("198.18.9.61")).as("step 4").singleElement().satisfies(ban -> {
@@ -248,6 +251,8 @@ class SharedVerdictsTest {
         });
         assertThat(service.blockingNow("198.18.9.62")).as("step 4").singleElement().satisfies(ban ->
             assertThat(ban.get(BanModel.EXPIRES_AT)).isBefore(Now.instant().plus(Duration.ofMinutes(11))));
+        assertThat(reason("198.18.9.62")).as("step 4")
+            .isEqualTo("Tried a password over SSH at another of your servers, where none is accepted");
         assertThat(service.blockingNow("198.18.9.63")).as("step 4: over").isEmpty();
         assertThat(service.blockingNow("198.18.9.21")).as("step 4: known").isEmpty();
 
@@ -308,8 +313,8 @@ class SharedVerdictsTest {
             + ",\"days\":" + days + ",\"servers\":" + servers + "}}";
     }
 
-    private static String unknownName(String ip, int minutesAgo) {
-        return "{\"ip\":\"" + ip + "\",\"type\":\"" + FailedLogins.UNKNOWN_NAME + "\",\"at\":"
+    private static String oneLogin(String type, String ip, int minutesAgo) {
+        return "{\"ip\":\"" + ip + "\",\"type\":\"" + type + "\",\"at\":"
             + (Now.millis() - Duration.ofMinutes(minutesAgo).toMillis())
             + ",\"kept\":{\"count\":1,\"days\":1,\"servers\":1}}";
     }

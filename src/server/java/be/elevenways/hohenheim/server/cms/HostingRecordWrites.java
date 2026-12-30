@@ -12,9 +12,11 @@ import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.HostPostureAcknowledgement;
 import be.elevenways.hohenheim.server.host.IncusStores;
+import be.elevenways.hohenheim.server.host.MachineSwitch;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerCooling;
+import be.elevenways.hohenheim.server.host.SshPasswords;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.Plain;
@@ -32,6 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * The creates and changes of hosts, projects, environments, stacks and stack services as operations, each through its
@@ -68,7 +71,8 @@ public final class HostingRecordWrites {
             HostModel.LAN_PARENT, HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP))
         .also(List.of(Plain.of(ACCEPT), ServerScreenActions.SCREEN_ENTRY, IncusStores.Kind.IMAGES.entry(),
             IncusStores.Kind.BACKUPS.entry(), ServerCooling.FANS_ENTRY, DrivesOutOfUse.DRIVES_ENTRY,
-            ProcessorBoost.BOOST_ENTRY, CardSpeed.SPEED_ENTRY, MemoryGuard.GUARD_ENTRY),
+            ProcessorBoost.BOOST_ENTRY, CardSpeed.SPEED_ENTRY, MemoryGuard.GUARD_ENTRY,
+            SshPasswords.PASSWORDS_ENTRY),
             HostingRecordWrites::alsoWritten)
         // Switched on, the answer never claims what the background has not served yet (ServedFolders#switchedOn); a
         // processor boost or a card's speed switched says what the machine says now (ProcessorBoost#saidAfterSwitch,
@@ -129,8 +133,8 @@ public final class HostingRecordWrites {
      * value giving a store back), then what its machine's fans cool ({@link ServerCooling#fromTool}), which of its
      * drives are out of use ({@link DrivesOutOfUse#fromTool}), its processor's boost
      * ({@link ProcessorBoost#fromTool}), its graphics cards' speed ({@link CardSpeed#fromTool}) and its memory guard
-     * ({@link MemoryGuard#fromTool}); each judged before
-     * the record's settings are written, so a refused store leaves the whole call unwritten.
+     * and sshd's passwords ({@link MachineSwitch#fromTool}); each judged before the record's settings are written, so
+     * a refused store leaves the whole call unwritten.
      */
     private static @NonNull Runnable alsoWritten(@NonNull Row host, OperationInput.@NonNull Values input,
                                                  @NonNull Set<String> sent, @NonNull AccessContext caller) {
@@ -145,7 +149,8 @@ public final class HostingRecordWrites {
         Runnable drives = DrivesOutOfUse.fromTool(host, input.get(DrivesOutOfUse.DRIVES));
         Runnable boost = ProcessorBoost.fromTool(host, input.get(ProcessorBoost.BOOST));
         Runnable speed = CardSpeed.fromTool(host, input.get(CardSpeed.SPEED));
-        Runnable guard = MemoryGuard.fromTool(host, input.get(MemoryGuard.GUARD));
+        Runnable guard = MemoryGuard.SWITCH.fromTool(host, input.get(MemoryGuard.GUARD));
+        Runnable passwords = SshPasswords.SWITCH.fromTool(host, input.get(SshPasswords.PASSWORDS));
         return () -> {
             accepted.run();
             screen.run();
@@ -155,15 +160,16 @@ public final class HostingRecordWrites {
             boost.run();
             speed.run();
             guard.run();
+            passwords.run();
         };
     }
 
-    /** @return what a change says of the boost and the cards' speed it switched, as the machine says them now */
+    /** @return what a change says of the boost, the cards' speed and sshd's passwords it switched, as they are now */
     private static @Nullable Microcopy switched(@NonNull Row host, @NonNull Set<String> changed) {
-        Microcopy boost = ProcessorBoost.saidAfterSwitch(host, changed);
-        Microcopy speed = CardSpeed.saidAfterSwitch(host, changed);
-        return boost == null ? speed : speed == null ? boost : Microcopy.concat(List.of(boost, Microcopy.literal(" "),
-            speed));
+        List<Microcopy> said = Stream.of(ProcessorBoost.saidAfterSwitch(host, changed),
+            CardSpeed.saidAfterSwitch(host, changed), SshPasswords.saidAfterSwitch(host, changed))
+            .filter(Objects::nonNull).toList();
+        return said.isEmpty() ? null : Microcopy.sentences(said);
     }
 
     /**
