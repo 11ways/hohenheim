@@ -408,7 +408,8 @@ public class SiteDispatcher implements HttpHandler {
         //     What a request to a served name earns is judged once it is answered
         //     (ServedAnswers). ---
         if (entry == null && !resolution.hostnameKnown() && !ours
-                && !VisitorFacts.INSTANCE.isVerifiedAgent(clientIp)) {
+                && !VisitorFacts.INSTANCE.isVerifiedAgent(clientIp)
+                && !(ErrorPages.isOfAPageAt(exchange, hostname) && threatScorer.missedLately(clientIp, hostname))) {
             int score = threatScorer.recordMiss(clientIp, hostname);
             int threshold = Zenit.SETTINGS_VALUES.getValue(
                 HohenheimSettings.Security.DOMAIN_MISS_THRESHOLD);

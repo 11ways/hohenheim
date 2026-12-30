@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.spamservice.client.FailedLogins;
 import be.elevenways.spamservice.client.ReportedVerdicts;
+import be.elevenways.spamservice.client.SiteProbes;
 import be.elevenways.spamservice.client.Reputation;
 import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.spamservice.client.SpamserviceTransport;
@@ -258,6 +259,48 @@ class SharedVerdictsTest {
         this.answers.add(page(T + 4, false));
         asking.ask();
         assertThat(this.asked.getLast()).as("step 5").isEqualTo("since=" + (T + 3));
+    }
+
+    @Test
+    void aSecretFileClosesTheSitesForAnHourAndTheSecondIsABan() throws Exception {
+        BanService service = new BanService(new NftService((args, stdin) -> new NftRunner.Result(0, "", ""), () -> true),
+            Now::millis, (event, subject, message) -> { }, Runnable::run,
+            (address, house) -> !house && address.endsWith(".24"),
+            (banId, address, scope, alone, at) -> { }, USES);
+
+        // 1. Asked here: the sites close for an hour and SSH stays open. More of it within the hour adds nothing.
+        service.secretFileAsked("198.18.6.20");
+        service.secretFileAsked("198.18.6.20");
+        assertThat(service.blockingNow("198.18.6.20")).as("step 1").singleElement().satisfies(ban -> {
+            assertThat(ban.get(BanModel.SCOPE)).isEqualTo(BanScope.WEB.token());
+            assertThat(ban.get(BanModel.EXPIRES_AT)).isBetween(Now.instant().plus(Duration.ofMinutes(59)),
+                Now.instant().plus(Duration.ofHours(1)));
+        });
+
+        // 2. An exit many people share, a delivery network, an address nothing is said of and one somebody signed in
+        //    from elsewhere are closed to nobody.
+        for (String spared : List.of("198.18.6.30", "198.18.6.31", "198.18.6.40", "198.18.6.24")) {
+            service.secretFileAsked(spared);
+            assertThat(service.blockingNow(spared)).as("step 2: %s", spared).isEmpty();
+        }
+
+        // 3. Another server's word does the same, for what is left of the hour; what was added up is a ban, and never of
+        //    an exit.
+        SharedVerdicts asking = new SharedVerdicts(service, () -> this.client);
+        this.answers.add(page(T + 1, false, kept("198.18.6.21", SiteProbes.SECRET_FILE, 1, 1, 1),
+            kept("198.18.6.22", SiteProbes.KEPT_SECRET_FILES, 2, 2, 2),
+            kept("198.18.6.30", SiteProbes.KEPT_SECRET_FILES, 2, 2, 2)));
+        asking.ask();
+        assertThat(service.blockingNow("198.18.6.21")).as("step 3").singleElement()
+            .satisfies(ban -> assertThat(ban.get(BanModel.SCOPE)).isEqualTo(BanScope.WEB.token()));
+        assertThat(service.isBannedFromEverything("198.18.6.22")).as("step 3").isTrue();
+        assertThat(service.blockingNow("198.18.6.30")).as("step 3: an exit").isEmpty();
+
+        // 4. Asked again after the hour: refused everything for a month, as the first ban there.
+        Now.setOffset(Duration.ofHours(2));
+        service.secretFileAsked("198.18.6.20");
+        assertThat(service.isBannedFromEverything("198.18.6.20")).as("step 4").isTrue();
+        assertThat(service.blockingNow("198.18.6.20").getFirst().get(BanModel.REASON)).as("step 4").isEqualTo("Asked for 2 files no visitor asks for");
     }
 
     private static String kept(String ip, String type, int count, int days, int servers) {

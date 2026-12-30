@@ -834,8 +834,13 @@ is a new class):
 
 | the visitor | the site answered | event | points |
 |---|---|---|---|
-| asks for a file no visitor asks for (`/.env`, `/.git/`, `wp-config.php`, a dump or a key) | 403, 404 or 410 | `proxy.probe` | 9 |
-| asks for WordPress, phpMyAdmin, Outlook or Solr pages | 404 or 410, so the site does not run it | `proxy.probe` | 9 |
+| asks for a file no visitor asks for (`/.env`, `phpinfo`, `/actuator`) | anything but the file: a refusal, an error, a redirect | `proxy.probe` | 9 |
+| asks for one that holds passwords, a repository, a dump or a key | the same, but no redirect | `proxy.secret_file` | 9, and see below |
+| asks for WordPress, phpMyAdmin, Outlook, Solr or another program's inside pages | 404 or 410, so the site does not run it | `proxy.probe` | 9 |
+| asks a WordPress site for its users, each different question once a day | anything; a number only where no page came | `proxy.probe` | 9 |
+| puts attack text in the address, names itself as an attack tool, or uses CONNECT or a method no list has | anything; a method only when refused | `proxy.attack` | enough for a ban |
+| posts to `/` without a browser name, never served anything here | 4xx | `proxy.suspect` | 9, once a day |
+| calls itself Googlebot or Bingbot from an address known not to be theirs | anything | `proxy.suspect` | 9, once a day |
 | posts to `/wp-login.php` | 200, the form again | `auth.site_login_failed` | 3 |
 | posts to `/xmlrpc.php` | 200, which WordPress says to a right and a wrong password alike | `site.login_attempt` | 2 |
 | posts to either | 401 or 403 by the address's own access rule | `site.login_attempt` | 2 |
@@ -854,11 +859,19 @@ container, or at an address elsewhere) gets neither: set both there, and only wh
 this proxy. An app that sends its events to a spam service itself, as a mail server does, says nothing here. Never put
 a stream before such an app's HTTP port: a stream is passed on unread, headers included.
 
-A page load forgives none of these three; they only leave with the window. A
+The first secret file closes the websites for that address for an hour, and the second within seven days, at any
+server, is a ban over everything (`SiteProbes`, in the spam service's client library). It holds only for an address the
+spam service says is one visitor's: an exit many people share, a delivery network, an address nothing is known of and one
+somebody signed in from keep the three probes. What a browser says a page asked for (`Sec-Fetch-Site`) is a probe
+at most, or a picture on any page could ban its readers. Attack text in search fields and tags is not read. A
+question asked again where a redirect leads counts once. `proxy.suspect` is never added up over days or servers: a webhook
+set up wrong does the same.
+
+A page load forgives none of these; they only leave with the window. A
 sign-in the site accepts forgives that visitor's own failed ones at that site.
 So the third probe inside the window bans, the ninth failed sign-in, or the
-thirteenth sign-in whose outcome cannot be told. A site that serves such a file,
-fails (5xx) or redirects makes nobody a scanner. A GET of `/xmlrpc.php` counts
+thirteenth sign-in whose outcome cannot be told. A site that serves such a file
+makes nobody a scanner. A GET of `/xmlrpc.php` counts
 for nothing: crawlers follow a page's link to it. Limits known today: a guesser
 sending twelve or fewer xmlrpc posts per window is not told from a phone app,
 and an access rule on `/xmlrpc.php` is the way to close it.
@@ -908,7 +921,11 @@ normalizes a v6 target to its `<network>/64` key -- that CIDR string is what
 the ban row stores, what the proxy/TLS checks match (O(1), the incoming v6
 address is normalized to the same key), and what the kernel gets as a prefix
 element (the v6 sets carry `flags interval`). Spamservice mirrors this by
-rolling reputation up per /64 server-side.
+rolling reputation up per /64 server-side. The exception is a /64 a server of
+ours shares with strangers, as at hosting companies that give each server one
+address: there every visitor is scored and banned by its exact address
+(`ProtectedVisitors.keyOf`), and what another server reports of that /64 as a
+whole bans nobody.
 
 **How much a ban refuses.** A ban over what only a program does refuses everything,
 wherever it was seen: with `nftables_enabled` the kernel drops every packet of the address
@@ -1046,9 +1063,12 @@ dynamic-IP operators: they are resolved (A + AAAA) ONLY in the background
 (immediately after a settings edit, plus the SecuritySweep task at boot and
 hourly -- never on a request or ban path); a failed resolution keeps the last
 successfully resolved addresses protected, and a resolved IPv6 address protects
-its whole /64. Because v6
-bans cover a /64, a protected address ANYWHERE inside a /64 vetoes banning
-that entire range. Finally, automatic
+its whole /64, as a home's or an office's. A server's own IPv6 address protects
+that /64 only where the server's network card holds the network (a /64 on the
+card); held as a single address (/128) it protects that address alone. A linked
+server says which it is in its status answer (`HeldNetworks`); until it did, its
+one address is protected. Because v6 bans cover a /64, a protected address
+ANYWHERE inside a /64 vetoes banning that entire range. Finally, automatic
 bans of addresses that may be ordinary visitors have a budget per sliding hour, enforced at the ban-service
 funnel so every trigger is covered: `auto_ban_budget_per_hour` (default 50) for what this
 server sees itself, and `shared_ban_budget_per_hour` (default 3000) for what the

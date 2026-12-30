@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.net.IpRanges;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -19,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * The addresses behind a changing list of hostnames, resolved (A + AAAA) in the BACKGROUND only: the request and ban
  * paths read the last answer and never touch DNS. A failed resolution keeps the last successfully resolved addresses
- * (fail-safe for a dynamic address), and a resolved v6 address stands for its whole /64, as a ban of it would.
+ * (fail-safe for a dynamic address). How much a resolved v6 address stands for is {@link #keyOf}'s to say.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -45,7 +46,7 @@ abstract class ResolvedHostnames {
 
     private volatile Resolver resolver = DEFAULT_RESOLVER;
 
-    // Last successfully resolved protection keys (v4 address or v6 /64) per hostname.
+    // Last successfully resolved protection keys (keyOf) per hostname.
     private final ConcurrentHashMap<String, Set<String>> keysByHost = new ConcurrentHashMap<>();
     // Flat snapshot the request and ban paths read; swapped atomically after a refresh.
     private volatile Set<String> resolvedKeys = Set.of();
@@ -63,15 +64,31 @@ abstract class ResolvedHostnames {
     /** What these hostnames are, for the log line of one that does not resolve. */
     abstract @NonNull String kind();
 
-    /** The keys (v4 address or v6 {@code <network>/64}) as last resolved; never resolves anything itself. */
+    /**
+     * @return what a resolved address protects, null for no address. A server's is that one address: the rest of its
+     *         /64 may be strangers
+     */
+    @Nullable String keyOf(@NonNull String address) {
+        byte[] bytes = IpLiterals.parse(address);
+        return bytes == null ? null : IpRanges.format(bytes);
+    }
+
+    /** @return everything protected over what the hostnames resolved to; runs in the background only */
+    @NonNull Set<String> protectedOver(@NonNull Map<String, Set<String>> byHost) {
+        Set<String> all = new HashSet<>();
+        byHost.values().forEach(all::addAll);
+        return all;
+    }
+
+    /** The keys ({@link #protectedOver}) as last resolved; never resolves anything itself. */
     final @NonNull Set<String> resolved() {
         return this.resolvedKeys;
     }
 
     /**
-     * The resolved protection keys (v4 address or v6 {@code <network>/64}) of every hostname, resolving first where
-     * this process did not within {@link #RESOLVED_FOR} (no sweep runs without the firewall role): never from a
-     * request or ban path, only from background work.
+     * The protection keys ({@link #protectedOver}) of every hostname, resolving first where this process did not within
+     * {@link #RESOLVED_FOR} (no sweep runs without the firewall role): never from a request or ban path, only from
+     * background work.
      */
     public final @NonNull Set<String> keys() {
         Instant at = this.refreshedAt;
@@ -81,11 +98,17 @@ abstract class ResolvedHostnames {
         return this.resolvedKeys;
     }
 
-    /** Resolves again only when the hostnames are no longer the resolved ones. */
+    /** Resolves again only when the hostnames are no longer the resolved ones; what they protect is read again. */
     final synchronized void refreshIfChanged() {
         if (!this.keysByHost.keySet().equals(this.hostnames())) {
             this.refresh();
+        } else {
+            this.publish();
         }
+    }
+
+    private void publish() {
+        this.resolvedKeys = Set.copyOf(this.protectedOver(Map.copyOf(this.keysByHost)));
     }
 
     /**
@@ -104,7 +127,7 @@ abstract class ResolvedHostnames {
                 List<String> addresses = IpLiterals.isLiteral(hostname) ? List.of(hostname)
                     : this.resolver.resolve(hostname);
                 for (String address : addresses) {
-                    String key = IpLiterals.subnetKey(address);
+                    String key = this.keyOf(address);
                     if (key != null) {
                         keys.add(key);
                     }
@@ -123,11 +146,7 @@ abstract class ResolvedHostnames {
             }
         }
 
-        Set<String> snapshot = new HashSet<>();
-        for (Map.Entry<String, Set<String>> entry : this.keysByHost.entrySet()) {
-            snapshot.addAll(entry.getValue());
-        }
-        this.resolvedKeys = Set.copyOf(snapshot);
+        this.publish();
         this.refreshedAt = Now.instant();
     }
 

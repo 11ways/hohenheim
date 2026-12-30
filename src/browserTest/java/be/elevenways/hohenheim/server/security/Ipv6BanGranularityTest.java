@@ -2,11 +2,18 @@ package be.elevenways.hohenheim.server.security;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.security.BanScope;
+import be.elevenways.hohenheim.server.cluster.SiblingWire;
+import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
+import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -17,7 +24,11 @@ import org.junit.jupiter.api.Test;
 import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -167,6 +178,174 @@ class Ipv6BanGranularityTest {
         Row allowed = service.createBan("2001:db8:5:6::42", null, BanModel.SOURCE_MANUAL,
             null, null);
         assertThat((String) allowed.get(BanModel.IP)).isEqualTo("2001:db8:5:6::/64");
+    }
+
+    /** Two servers of ours in one /64 of a hosting company, whose other customers are strangers. */
+    @Test
+    void aServerInASharedNetworkIsSparedAloneAndItsNeighboursAreBannedOneByOne() throws Exception {
+        String robbedoes = "2001:db8:41d0:2100::1:4b26";
+        String kuifje = "2001:db8:41d0:2100::1:77";
+        String attacker = "2001:db8:41d0:2100::bad";
+        String neighbour = "2001:db8:41d0:2100::900d";
+        IntervalKernel kernel = new IntervalKernel();
+        BanService service = new BanService(new NftService(kernel, () -> true), Now::millis);
+        try {
+            Row first = SiblingWire.linked("Robbedoes", "https://[" + robbedoes + "]", LinkRole.MANAGES);
+            Row second = SiblingWire.linked("Kuifje", "https://[" + kuifje + "]", LinkRole.MANAGES);
+            LinkedServerHostnames.INSTANCE.refresh();
+            service.resyncNftables();
+
+            // 1. Neither server can be banned, by hand or by itself, nor the /64 they are in.
+            for (String ours : List.of(robbedoes, kuifje, "2001:db8:41d0:2100::/64")) {
+                assertThatThrownBy(() -> service.createBan(ours, null, BanModel.SOURCE_MANUAL, null, null))
+                    .as("step 1: %s", ours).hasMessageContaining("the address of a linked server");
+            }
+
+            // 2. Somebody else there is no server of ours and is banned by the one address, in the kernel too.
+            assertThat(ProtectedVisitors.protects(attacker)).as("step 2: a stranger").isFalse();
+            Row ban = service.createBan(attacker, null, BanModel.SOURCE_MANUAL, null, Duration.ofHours(1));
+            assertThat((String) ban.get(BanModel.IP)).as("step 2").isEqualTo(attacker);
+            assertThat(kernel.in("banned_v6")).as("step 2: the kernel").contains(attacker);
+            assertThat(service.isBanned(attacker)).as("step 2").isTrue();
+            for (String other : List.of(robbedoes, kuifje, neighbour)) {
+                assertThat(service.isBanned(other)).as("step 2: %s", other).isFalse();
+            }
+
+            // 3. Two strangers there are two visitors to the scorer. What the shared count says of the /64 bans nobody
+            //    there, and no other way bans a server.
+            ThreatScorer scorer = new ThreatScorer(Now::millis, () -> 300, () -> 25, () -> 2, () -> 1);
+            scorer.recordEvent(attacker, "proxy.domain_miss", 7);
+            assertThat(scorer.scoreOf(attacker)).as("step 3").isPositive();
+            assertThat(scorer.scoreOf(neighbour)).as("step 3: a neighbour").isZero();
+            for (String ours : List.of(robbedoes, kuifje, "2001:db8:41d0:2100::/64")) {
+                service.attackerBan(ours, SecurityEventTypes.PROBE, "attacked");
+                service.verdictBan(ours, BanScope.SSH, new BanService.Reports(Duration.ofDays(7), Now.instant()), "told");
+            }
+            service.awaitPendingWrites();
+            assertThat(service.listActive()).as("step 3: the one ban").extracting(row -> (String) row.get(BanModel.IP))
+                .filteredOn(ip -> ip.startsWith("2001:db8:41d0:2100:")).containsExactly(attacker);
+            assertThat(ProtectedVisitors.ranges()).as("step 3: what sshd exempts")
+                .contains(robbedoes + "/128", kuifje + "/128").doesNotContain("2001:db8:41d0:2100::/64");
+
+            // 4. Robbedoes says it holds the one address, which changes nothing; their master tells Kuifje so.
+            SiblingWire.holds(first, List.of(robbedoes + "/128", "10.0.0.1/8", "no address"));
+            Object told = SiblingWire.siblingsHold(second);
+            assertThat(told).as("step 4").isEqualTo(Map.of("https://[" + robbedoes + "]", List.of(robbedoes + "/128")));
+            settle(service);
+            assertThat(service.isBanned(attacker)).as("step 4").isTrue();
+            assertThat(kernel.in("banned_v6")).as("step 4").contains(attacker);
+
+            // 5. Kuifje says the network is its own: everybody there is ours and the ban leaves the kernel. A network
+            //    its name is not in stays strangers', whatever it says.
+            SiblingWire.holds(second, List.of(kuifje + "/64", "2001:db8:41d0:9999::1/64"));
+            settle(service);
+            assertThat(ProtectedVisitors.protects(neighbour)).as("step 5").isTrue();
+            assertThat(service.isBanned(attacker)).as("step 5").isFalse();
+            assertThat(kernel.in("banned_v6")).as("step 5").doesNotContain(attacker);
+            assertThat(ProtectedVisitors.protects("2001:db8:41d0:9999::1")).as("step 5: not its own").isFalse();
+
+            // 6. A master's word of a sibling counts the same at a server that is linked to the master alone.
+            Models.get(LinkedServerModel.class).find().delete();
+            Row master = SiblingWire.linked("Kuifje", "https://[" + kuifje + "]", LinkRole.MANAGED_BY);
+            SiblingWire.heard(List.of("https://[" + robbedoes + "]"));
+            SiblingWire.siblingsHold(master, Map.of("https://[" + robbedoes + "]", List.of(robbedoes + "/64")));
+            SiblingWire.holds(master, List.of(kuifje + "/128"));
+            settle(service);
+            assertThat(ProtectedVisitors.protects(neighbour)).as("step 6").isTrue();
+            SiblingWire.siblingsHold(master, told);
+            settle(service);
+            assertThat(ProtectedVisitors.protects(neighbour)).as("step 6: a single address after all").isFalse();
+            assertThat(ProtectedVisitors.protects(robbedoes)).as("step 6").isTrue();
+            assertThat(kernel.in("banned_v6")).as("step 6").contains(attacker);
+            SiblingWire.heard(List.of());
+
+            // 7. No server of ours is there any more: a ban is the whole /64 again, also over the one address still
+            //    banned, which the kernel takes no second time; its end brings the other back.
+            Models.get(LinkedServerModel.class).find().delete();
+            LinkedServerHostnames.INSTANCE.refresh();
+            service.reconcileKernel();
+            assertThat(service.isBanned(attacker)).as("step 7").isTrue();
+            Row wide = service.createBan(neighbour, null, BanModel.SOURCE_MANUAL, null, Duration.ofMinutes(5));
+            assertThat((String) wide.get(BanModel.IP)).as("step 7").isEqualTo("2001:db8:41d0:2100::/64");
+            assertThat(kernel.in("banned_v6")).as("step 7").contains("2001:db8:41d0:2100::/64").doesNotContain(attacker);
+            assertThat(service.isBanned(robbedoes)).as("step 7: whoever has that address now").isTrue();
+            service.lift(wide, "test");
+            service.reconcileKernel();
+            assertThat(kernel.in("banned_v6")).as("step 7").contains(attacker).doesNotContain("2001:db8:41d0:2100::/64");
+            assertThat(service.isBanned(neighbour)).as("step 7").isFalse();
+        } finally {
+            Models.get(LinkedServerModel.class).find().delete();
+            LinkedServerHostnames.INSTANCE.refresh();
+        }
+    }
+
+    /** What this machine holds itself decides the same, and Java's own spelling of an IPv6 address hides none of it. */
+    @Test
+    void thisMachineIsSparedWithItsNetworkOnlyWhereItHoldsIt() {
+        UpdateSystemIpAddresses.discover();
+        assertThat(UpdateSystemIpAddresses.held()).as("every address, its card's name taken off")
+            .allSatisfy(held -> assertThat(IpLiterals.entryRange(held)).as(held).isNotNull());
+        try {
+            UpdateSystemIpAddresses.holdForTests(List.of("2001:db8:77:1::5/128", "2001:db8:77:2::5/64"));
+            for (String ours : List.of("2001:db8:77:1::5", "2001:db8:77:2::5", "2001:db8:77:2::6")) {
+                assertThat(ProtectedVisitors.protects(ours)).as(ours).isTrue();
+            }
+            assertThat(ProtectedVisitors.protects("2001:db8:77:1::6")).as("a stranger beside it").isFalse();
+            assertThat(BanService.protectionProblem("2001:db8:77:1::/64")).as("the network it is in")
+                .isEqualTo("contains one of this installation's own addresses");
+            assertThat(ProtectedVisitors.ranges()).contains("2001:db8:77:1::5/128", "2001:db8:77:2::/64");
+        } finally {
+            UpdateSystemIpAddresses.discover();
+        }
+    }
+
+    /** Waits until what the linked servers said is taken in, and has the kernel follow it. */
+    private static void settle(BanService service) throws Exception {
+        assertThat(HohenheimSecurity.awaitHostnamesIdle(Duration.ofSeconds(10))).isTrue();
+        service.reconcileKernel();
+    }
+
+    /** The kernel's sets as nft keeps them: an element inside another of its set is refused, its whole call with it. */
+    private static final class IntervalKernel implements NftRunner {
+
+        private Map<String, Set<String>> sets = new HashMap<>();
+
+        @Override
+        public Result run(List<String> args, String stdin) {
+            Map<String, Set<String>> next = new HashMap<>();
+            this.sets.forEach((set, held) -> next.put(set, new HashSet<>(held)));
+            for (String line : (stdin == null ? String.join(" ", args) : stdin).split("\n")) {
+                String[] words = line.split(" ", 6);
+                if (words.length < 5 || !words[1].equals("element") && !words[1].equals("set")) {
+                    continue;
+                }
+                Set<String> held = next.computeIfAbsent(words[4], set -> new HashSet<>());
+                if (words[0].equals("flush")) {
+                    held.clear();
+                }
+                for (String member : words[1].equals("element") ? words[5].split(",") : new String[0]) {
+                    String element = member.replace("{", "").trim().split(" ")[0];
+                    if (words[0].equals("delete") ? !held.remove(element) : overlaps(held, element)) {
+                        return new Result(1, "", "interval overlaps with an existing one");
+                    }
+                    if (words[0].equals("add")) {
+                        held.add(element);
+                    }
+                }
+            }
+            this.sets = next;
+            return new Result(0, "", "");
+        }
+
+        private static boolean overlaps(Set<String> held, String element) {
+            IpRanges.Range added = IpLiterals.entryRange(element);
+            return held.stream().filter(other -> !other.equals(element)).map(IpLiterals::entryRange)
+                .anyMatch(other -> other.matches(added.network()) || added.matches(other.network()));
+        }
+
+        Set<String> in(String set) {
+            return this.sets.getOrDefault(set, Set.of());
+        }
     }
 
     @Test

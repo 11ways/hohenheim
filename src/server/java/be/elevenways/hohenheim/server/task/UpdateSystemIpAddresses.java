@@ -14,6 +14,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.time.Duration;
 import java.time.Instant;
@@ -31,6 +32,9 @@ public class UpdateSystemIpAddresses extends ScheduledTask {
     private static final Duration DISCOVERED_FOR = Duration.ofHours(1);
 
     private static volatile List<String> localAddresses = List.of();
+
+    /** What {@link #held} answers, of the same discovery as {@link #localAddresses}. */
+    private static volatile List<String> held = List.of();
 
     private static volatile @Nullable Instant discoveredAt;
 
@@ -75,6 +79,7 @@ public class UpdateSystemIpAddresses extends ScheduledTask {
      */
     public static void discover() {
         List<String> addresses = new ArrayList<>();
+        List<String> networks = new ArrayList<>();
 
         try {
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
@@ -82,11 +87,11 @@ public class UpdateSystemIpAddresses extends ScheduledTask {
                 NetworkInterface iface = interfaces.nextElement();
                 if (!iface.isUp() || iface.isLoopback()) continue;
 
-                Enumeration<InetAddress> addrs = iface.getInetAddresses();
-                while (addrs.hasMoreElements()) {
-                    InetAddress addr = addrs.nextElement();
+                for (InterfaceAddress on : iface.getInterfaceAddresses()) {
+                    InetAddress addr = on.getAddress();
                     if (!addr.isLoopbackAddress()) {
                         addresses.add(addr.getHostAddress());
+                        networks.add(heldOn(addr, on.getNetworkPrefixLength()));
                     }
                 }
             }
@@ -95,16 +100,40 @@ public class UpdateSystemIpAddresses extends ScheduledTask {
         }
 
         // Always include loopback
-        addresses.add("127.0.0.1");
-        addresses.add("::1");
+        for (String loopback : List.of("127.0.0.1", "::1")) {
+            addresses.add(loopback);
+            networks.add(loopback);
+        }
 
         localAddresses = List.copyOf(addresses);
+        held = List.copyOf(networks);
         discoveredAt = Now.instant();
         Blast.log("TASK: UpdateSystemIpAddresses found", addresses.size(), "addresses");
     }
 
+    /** @return an address as {@link #held} names it: Java writes an IPv6 one with its card ("%eth0"), no literal at all */
+    private static @NonNull String heldOn(@NonNull InetAddress address, int prefix) {
+        String text = address.getHostAddress();
+        int zone = text.indexOf('%');
+        return address.getAddress().length == 4 ? text
+            : (zone < 0 ? text : text.substring(0, zone)) + "/" + prefix;
+    }
+
     public static List<String> getLocalAddresses() {
         return localAddresses;
+    }
+
+    /**
+     * What this machine holds: each IPv4 address, and each IPv6 address with the prefix its card has it under. A /64
+     * says the network is this machine's, a /128 that it holds the one address among strangers.
+     */
+    public static @NonNull List<String> held() {
+        return held;
+    }
+
+    /** Test seam: what {@link #held} answers until the next discovery. */
+    public static void holdForTests(@NonNull List<String> networks) {
+        held = List.copyOf(networks);
     }
 
     /**

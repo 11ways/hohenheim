@@ -28574,6 +28574,40 @@
     "text": ".match {$days :integer} {$servers :integer}\none one {{Kept trying passwords at websites: {$count :integer} times, on 1 day, at 1 server}}\none * {{Kept trying passwords at websites: {$count :integer} times, on 1 day, at {$servers :integer} servers}}\n* one {{Kept trying passwords at websites: {$count :integer} times, over {$days :integer} days, at 1 server}}\n* * {{Kept trying passwords at websites: {$count :integer} times, over {$days :integer} days, at {$servers :integer} servers}}",
     "scope": "ban_cause"
   },
+  "secret_file": [
+    {
+      "text": "Asked for a password file, a repository, a dump or a key",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Asked for a file no visitor asks for}}\n* {{Asked for {$count :integer} files no visitor asks for}}",
+      "scope": "ban_cause"
+    }
+  ],
+  "site_attack": [
+    {
+      "text": "Attacked a site",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Sent a request only an attack sends}}\n* {{Sent {$count :integer} requests only an attack sends}}",
+      "scope": "ban_cause"
+    }
+  ],
+  "site_suspect": [
+    {
+      "text": "Looked like an attack on a site",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Did something an attacker does}}\n* {{Did {$count :integer} things an attacker does}}",
+      "scope": "ban_cause"
+    }
+  ],
+  "other_server_secret_file": {
+    "text": "Asked another of your servers for a password file, a repository, a dump or a key",
+    "scope": "ban_cause"
+  },
   "kept_probing": {
     "text": ".match {$days :integer} {$servers :integer}\none one {{Kept looking for weak spots: {$count :integer} times, on 1 day, at 1 server}}\none * {{Kept looking for weak spots: {$count :integer} times, on 1 day, at {$servers :integer} servers}}\n* one {{Kept looking for weak spots: {$count :integer} times, over {$days :integer} days, at 1 server}}\n* * {{Kept looking for weak spots: {$count :integer} times, over {$days :integer} days, at {$servers :integer} servers}}",
     "scope": "ban_cause"

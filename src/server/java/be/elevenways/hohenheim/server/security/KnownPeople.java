@@ -207,7 +207,7 @@ public final class KnownPeople {
             throw new IllegalStateException("the database is not open yet");
         }
         ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.BAN_WRITER, () -> lastDays.forEach((ip, day) -> {
-            String address = IpLiterals.subnetKey(ip);
+            String address = ProtectedVisitors.keyOf(ip);
             if (address != null && !day.isBefore(oldestDay()) && !ProtectedVisitors.protects(ip)) {
                 this.vouch(address, day);
                 this.remember(address, Door.PANEL, day);
@@ -234,7 +234,7 @@ public final class KnownPeople {
     }
 
     private void note(@Nullable String ip, @NonNull Door door, @NonNull LocalDate day) {
-        String address = IpLiterals.isLiteral(ip) ? IpLiterals.subnetKey(ip) : null;
+        String address = ProtectedVisitors.keyOf(ip);
         if (address == null || !HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL) || !isStored()) {
             return;
         }
@@ -312,7 +312,7 @@ public final class KnownPeople {
 
     private @NonNull Days inMemory(@Nullable String ip) {
         Map<String, Days> loaded = isStored() ? this.known.peek(source()) : null;
-        String address = loaded == null || loaded.isEmpty() ? null : IpLiterals.subnetKey(ip);
+        String address = loaded == null || loaded.isEmpty() ? null : ProtectedVisitors.keyOf(ip);
         return address == null ? Days.NONE : loaded.getOrDefault(address, Days.NONE).since(oldestDay());
     }
 

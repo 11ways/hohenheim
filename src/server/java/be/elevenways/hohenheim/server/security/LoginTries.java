@@ -114,7 +114,7 @@ final class LoginTries {
         for (Row ban : Models.get(BanModel.class).find().noCache()
                 .where(BanModel.EVENT_TYPE.eq(BanScope.SSH_UNKNOWN_NAME)).where(BanModel.LIFTED_AT.isNull())
                 .where(BanModel.CREATED_AT.gt(oldest)).all()) {
-            String actor = IpLiterals.subnetKey(BanService.addressOf(ban.get(BanModel.IP)));
+            String actor = BanService.normalizeBanTarget(ban.get(BanModel.IP));
             if (actor != null) {
                 synchronized (this) {
                     this.add(actor, Try.forAnUnknownName(ban.get(BanModel.CREATED_AT).toEpochMilli(), true));
@@ -154,7 +154,7 @@ final class LoginTries {
 
     /** Notes that somebody asked this server's SFTP for an account nobody has; told once of a connection. */
     void failedOverSftp(@NonNull String ip) {
-        String actor = isJudged(ip) ? IpLiterals.subnetKey(ip) : null;
+        String actor = isJudged(ip) ? ProtectedVisitors.keyOf(ip) : null;
         if (actor != null) {
             synchronized (this) {
                 this.add(actor, Try.forAnUnknownName(Now.millis(), false));
@@ -188,7 +188,7 @@ final class LoginTries {
     private void note(SshAuthLine.@NonNull Connection connection, @NonNull Instant at, boolean live, boolean begins,
                       @NonNull Change change) {
         String ip = connection.ip();
-        String actor = isJudged(ip) ? IpLiterals.subnetKey(ip) : null;
+        String actor = isJudged(ip) ? ProtectedVisitors.keyOf(ip) : null;
         if (actor == null) {
             return;
         }

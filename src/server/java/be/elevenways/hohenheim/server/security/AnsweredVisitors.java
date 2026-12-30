@@ -80,6 +80,10 @@ public final class AnsweredVisitors {
             this.touched = now;
         }
 
+        private synchronized boolean gotSomething() {
+            return this.firstGood != Long.MAX_VALUE;
+        }
+
         /** @return whether what it was refused since then outweighs its good answers, and it got none before then */
         private synchronized boolean onlyRefusedSince(long since) {
             if (this.firstGood <= since) {
@@ -110,7 +114,7 @@ public final class AnsweredVisitors {
 
     /** Keeps that a site gave the address what it asked for. */
     public void served(@NonNull String ip) {
-        String actor = IpLiterals.subnetKey(ip);
+        String actor = ProtectedVisitors.keyOf(ip);
         if (actor == null) {
             return;
         }
@@ -124,9 +128,17 @@ public final class AnsweredVisitors {
         this.forgetTheQuiet();
     }
 
+    /** @return whether a site gave the address something as far as is remembered; true too while that is no hour yet */
+    public boolean everServed(@NonNull String ip) {
+        String actor = ProtectedVisitors.keyOf(ip);
+        Answers answers = actor == null ? null : this.actors.get(actor);
+        return this.completeSince.get() > this.clock.getAsLong() - REMEMBERS.toMillis()
+            || answers != null && answers.gotSomething();
+    }
+
     /** Keeps that the address was refused a path at a name, or that nothing serves the name. */
     public void refused(@NonNull String ip, @NonNull String hostname, @NonNull String path) {
-        String actor = IpLiterals.subnetKey(ip);
+        String actor = ProtectedVisitors.keyOf(ip);
         if (actor != null) {
             int thing = 31 * hostname.hashCode() + path.hashCode();
             this.answersOf(actor).add(this.clock.getAsLong(), thing == 0 ? 1 : thing);

@@ -48,9 +48,9 @@ public final class IpLiterals {
     public static final int V6_SUBNET_PREFIX = 64;
 
     /**
-     * The ban/scoring key of a literal address: IPv4 stays the exact (canonical) address,
-     * IPv6 collapses to its /64 network in {@code <network>/64} CIDR form (one v6 actor
-     * controls the whole /64).
+     * The network key of a literal address: IPv4 stays the exact (canonical) address, IPv6 collapses to its /64
+     * network in {@code <network>/64} CIDR form (one v6 actor controls the whole /64). Who counts as ONE visitor, and
+     * so what a ban stores, is {@link ProtectedVisitors#keyOf}: this but in a /64 a server of ours shares.
      *
      * @return the key, or null when the value is not a literal address
      */

@@ -3,7 +3,6 @@ package be.elevenways.hohenheim.server.proxy.signal;
 import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
 import be.elevenways.protoblast.common.registry.Identifier;
 import io.undertow.util.HeaderMap;
-import io.undertow.util.HttpString;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -12,7 +11,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * Implementations register themselves; judging one more kind of site ships one class.
  *
  * AIDEV-NOTE: every path a member names was replayed over a week of two servers' real traffic without blocking one
- * search engine or person. A path nobody replayed is not added.
+ * search engine or person. A path nobody replayed is not added. What the later members name was replayed over fourteen
+ * days of six servers (2026-12-30).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -25,17 +25,22 @@ public interface RequestSignal {
 
     /**
      * Whether a request is one this signal could say something about.
-     *
-     * @param path the canonical path the visitor asked for, before any prefix was taken off it
      */
-    boolean watches(@NonNull HttpString method, @NonNull String path);
+    boolean watches(@NonNull Asked asked);
 
     /**
      * What the answer to a request this signal watches says.
      *
      * @return null when that answer makes the request none of this signal's business, so it counts as unwatched
      */
-    @Nullable Outcome judge(@NonNull HttpString method, @NonNull Answer answer);
+    @Nullable Outcome judge(@NonNull Asked asked, @NonNull Answer answer);
+
+    /**
+     * @return what of the question counts once a day however often it is asked, null where each time counts
+     */
+    default @Nullable String countedOnce(@NonNull Asked asked) {
+        return null;
+    }
 
     /**
      * What a request was answered.
@@ -47,6 +52,16 @@ public interface RequestSignal {
         /** @return whether the answer says there is nothing at the path */
         public boolean missing() {
             return this.status == 404 || this.status == 410;
+        }
+
+        /** @return whether what was asked was given */
+        public boolean given() {
+            return this.status >= 200 && this.status < 300 || this.status == 304;
+        }
+
+        /** @return whether the visitor was sent elsewhere for it */
+        public boolean elsewhere() {
+            return this.status >= 300 && this.status < 400 && this.status != 304;
         }
     }
 

@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.hohenheim.server.proxy.signal.RequestSignal.Answer;
+import be.elevenways.hohenheim.server.proxy.signal.Asked;
+import be.elevenways.hohenheim.server.proxy.signal.AskedBefore;
 import be.elevenways.hohenheim.server.proxy.signal.RequestSignals;
 import be.elevenways.hohenheim.server.security.AnsweredVisitors;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
@@ -11,7 +13,6 @@ import be.elevenways.zenit.server.security.SecurityEvents;
 import be.elevenways.zenit.server.security.SignedPathTokens;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.AttachmentKey;
-import io.undertow.util.HttpString;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.LinkedHashMap;
@@ -63,10 +64,10 @@ final class ServedAnswers {
         if (asked == null) {
             return;
         }
-        HttpString method = exchange.getRequestMethod();
+        Asked question = Asked.of(exchange, asked.canonical(), asked.raw(), clientIp);
         exchange.addExchangeCompleteListener((completed, next) -> {
             try {
-                answered(completed, method, asked, hostname, clientIp, served);
+                answered(completed, question, asked, hostname, clientIp, served);
             } catch (RuntimeException failure) {
                 Blast.log("SiteDispatcher: judging an answer failed -", failure.getMessage());
             } finally {
@@ -75,7 +76,7 @@ final class ServedAnswers {
         });
     }
 
-    private static void answered(@NonNull HttpServerExchange exchange, @NonNull HttpString method,
+    private static void answered(@NonNull HttpServerExchange exchange, @NonNull Asked question,
                                  @NonNull RequestPath asked, @NonNull String hostname, @NonNull String clientIp,
                                  boolean served) {
         if (!exchange.isResponseStarted()) {
@@ -96,8 +97,10 @@ final class ServedAnswers {
             report(told, AppWord.SIGNAL.toString(), status, asked, hostname, clientIp);
             return;
         }
-        RequestSignals.Judged judged = RequestSignals.judge(method, asked.canonical(),
-            new Answer(status, exchange.getResponseHeaders(), !bySite && (status == 401 || status == 403)));
+        Answer answer = new Answer(status, exchange.getResponseHeaders(),
+            !bySite && (status == 401 || status == 403));
+        RequestSignals.Judged judged = RequestSignals.judge(question, answer,
+            HohenheimSecurity.scorer()::weightOf, AskedBefore.INSTANCE);
         if (judged == null) {
             if (gaveIt) {
                 HohenheimSecurity.scorer().recordHit(clientIp);

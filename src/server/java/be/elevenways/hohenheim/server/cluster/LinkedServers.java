@@ -731,12 +731,15 @@ public final class LinkedServers {
 
     /**
      * @return what this server answers a linked server's status call: its name, identity, build, link protocol, time,
-     *         the two counts its own dashboard and Sites list show (InstallationCounts) and where it answers its VPN
-     *         devices; to a server it manages, where the others it manages are ({@link SiblingServers})
+     *         the two counts its own dashboard and Sites list show (InstallationCounts), where it answers its VPN
+     *         devices and what it holds of IPv6 ({@link HeldNetworks}); to a server it manages, where the others it
+     *         manages are ({@link SiblingServers}) and what they hold
      */
     public static @NonNull Map<String, Object> ownStatus(@Nullable Row asking) {
         Map<String, Object> status = ownStatus((String) null);
+        status.put(HeldNetworks.KEY, HeldNetworks.own());
         status.put(SiblingServers.KEY, SiblingServers.toldTo(asking));
+        status.put(HeldNetworks.SIBLINGS_KEY, HeldNetworks.toldTo(asking));
         return status;
     }
 
@@ -969,8 +972,6 @@ public final class LinkedServers {
      */
     private static void answered(@NonNull Row row, @NonNull Map<String, Object> status) {
         Instant now = Now.instant();
-        Instant failingSince = row.get(LinkedServerModel.FAILING_SINCE);
-        Instant alertedAt = row.get(LinkedServerModel.ALERTED_AT);
         int won = asRead(row).assign(LinkedServerModel.LAST_SEEN_AT, now)
             .assign(LinkedServerModel.BUILD, text(status.get("build")))
             .assign(LinkedServerModel.APPS, count(status.get("apps")))
@@ -989,7 +990,17 @@ public final class LinkedServers {
             case null -> {
             }
         }
-        if (won == 0 || failingSince == null || alertedAt == null) {
+        tellRecovered(row, now, won > 0);
+        // After the siblings, since what one holds is kept only of a server that is known, and after the alert, which
+        // no file is to delay.
+        HeldNetworks.heard(row.get(LinkedServerModel.BASE_URL), status, roleOf(row) == LinkRole.MANAGED_BY);
+    }
+
+    /** Alerts the return of a server whose stop was alerted, once: only the answer that ended the outage does. */
+    private static void tellRecovered(@NonNull Row row, @NonNull Instant now, boolean ended) {
+        Instant failingSince = row.get(LinkedServerModel.FAILING_SINCE);
+        Instant alertedAt = row.get(LinkedServerModel.ALERTED_AT);
+        if (!ended || failingSince == null || alertedAt == null) {
             return;
         }
         String name = String.valueOf((Object) row.get(LinkedServerModel.NAME));

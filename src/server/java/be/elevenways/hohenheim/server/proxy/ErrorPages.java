@@ -16,6 +16,8 @@ import be.elevenways.zenit.server.http.AcceptLanguageMiddleware;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.Headers;
 
+import org.checkerframework.checker.nullness.qual.NonNull;
+
 import java.util.HashMap;
 import java.util.Map;
 
@@ -44,6 +46,23 @@ public final class ErrorPages {
         exchange.setStatusCode(404);
         exchange.getResponseHeaders().put(Headers.CONTENT_TYPE, "text/html; charset=UTF-8");
         exchange.getResponseSender().send(html);
+    }
+
+    /**
+     * Whether a request is one a page at the same name made, as this one does for its styles and script: one load of the
+     * page for an unknown name is one miss, not six.
+     *
+     * AIDEV-NOTE: a visitor can claim this, so it only ever spares a name already counted for the same visitor
+     * ({@code ThreatScorer.missedLately}): claiming it hides no other name.
+     */
+    static boolean isOfAPageAt(@NonNull HttpServerExchange exchange, @NonNull String hostname) {
+        String wantedAs = exchange.getRequestHeaders().getFirst("Sec-Fetch-Dest");
+        if (wantedAs != null) {
+            return !"document".equals(wantedAs) && !"empty".equals(wantedAs);
+        }
+        String referer = exchange.getRequestHeaders().getFirst(Headers.REFERER);
+        int host = referer == null ? -1 : referer.indexOf("://");
+        return host > 0 && referer.regionMatches(true, host + 3, hostname, 0, hostname.length());
     }
 
     /** 503 for a dev-namespace subdomain with no live registration. */

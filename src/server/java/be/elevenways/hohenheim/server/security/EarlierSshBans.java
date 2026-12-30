@@ -61,7 +61,7 @@ public final class EarlierSshBans {
             AddressUse use = AddressUse.fromToken(ban.get(BanModel.USED_BY));
             if (type == null || BanScope.forEventType(type) != BanScope.SSH || !ThreatScorer.onlyAProgram(type)
                     || !BanModel.blockedNow(ban, now) || use != null && use.shared()
-                    || BanService.protection(BanService.addressOf(ban.get(BanModel.IP))) != null
+                    || BanService.protection(ban.get(BanModel.IP)) != null
                     || ProtectedVisitors.houseRefusal(ban.get(BanModel.IP)) != null) {
                 continue;
             }

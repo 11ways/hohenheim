@@ -28,6 +28,11 @@ import java.util.Set;
  * one cannot do without ({@link NeededServers}). Such a visitor is
  * never looked up, scored, judged or banned, and a server's sshd exempts it from its penalties.
  *
+ * How much of IPv6 one entry stands for: a never-ban entry for its whole /64, since that is one home or office; a
+ * server for its /64 where it says its network card holds the network, and for its one address where it does not,
+ * since hosting companies put strangers' servers in one /64. Who comes from such a shared /64 is told apart by address
+ * ({@link #keyOf}).
+ *
  * AIDEV-NOTE: the answer is compiled into one sorted table and compiled again by the first reader that finds a source
  * changed. That reads memory only (names are resolved in the background, {@link ResolvedHostnames}), so an address put
  * on the never-ban list is protected from its next request on; a rebuild behind a listener would leave a moment in
@@ -38,7 +43,7 @@ import java.util.Set;
  */
 public final class ProtectedVisitors {
 
-    /** Where a protected address is known from, as a ban's refusal says it: of an IPv4 address, of an IPv6 range. */
+    /** Where a protected address is known from, as a ban's refusal says it: of an address, of an IPv6 range around it. */
     private record Source(@NonNull Microcopy ofAddress, @NonNull Microcopy ofRange) {
     }
 
@@ -61,14 +66,31 @@ public final class ProtectedVisitors {
     }
 
     /**
-     * Whether a visitor is this installation's own, as its ban would be refused: an IPv6 address is judged as its
-     * whole /64.
+     * Whether a visitor is this installation's own, as its ban would be refused.
      *
      * @return false for anything that is no literal address, which nothing can score or ban either
      */
     public static boolean protects(@Nullable String ip) {
         byte[] address = IpLiterals.parse(ip);
         return address != null && refusal(address) != null;
+    }
+
+    /**
+     * THE key of one visitor, which its score, its bans and what is known of it are kept under: an IPv4 address, or an
+     * IPv6 /64, since one visitor has all of it. In a /64 where a server of ours holds no more than an address of its
+     * own the others are strangers to it and to each other, so there it is the exact address.
+     *
+     * @return the key, null when the value is no literal address
+     */
+    static @Nullable String keyOf(@Nullable String ip) {
+        byte[] address = IpLiterals.parse(ip);
+        return address != null && address.length == 16 && current().shares(networkOf(address))
+            ? IpRanges.format(address) : IpLiterals.subnetKey(ip);
+    }
+
+    /** @return the /64 an IPv6 address is in */
+    private static IpRanges.@NonNull Range networkOf(byte @NonNull [] address) {
+        return new IpRanges.Range(address, IpLiterals.V6_SUBNET_PREFIX);
     }
 
     /**
@@ -84,22 +106,29 @@ public final class ProtectedVisitors {
         return address != null && current().names(address);
     }
 
-    /** @return why this address, an IPv6 one as its whole /64, is never banned; null when it may be */
+    /** @return why this one address is never banned; null when it may be */
     static @Nullable Microcopy refusal(byte @NonNull [] address) {
-        byte[] network = address.clone();
-        if (network.length == 16) {
-            Arrays.fill(network, IpLiterals.V6_SUBNET_PREFIX / 8, network.length, (byte) 0);
-        }
-        // Not in the table: the scope also judges an IPv6 address by the IPv4 one it carries (6to4, NAT64).
-        Microcopy local = reachProblem(AddressScope.of(network).reach());
+        Microcopy local = localRefusal(address);
         if (local != null) {
             return local;
         }
-        Source source = current().holding(network);
-        if (source == null) {
+        Held held = current().holding(address);
+        if (held == null) {
             return null;
         }
-        return network.length == 4 ? source.ofAddress() : source.ofRange();
+        return address.length == 4 || held.isOneAddress() ? held.source().ofAddress() : held.source().ofRange();
+    }
+
+    /** @return why the whole /64 of an IPv6 address is never banned: something in it is ours; null when it may be */
+    static @Nullable Microcopy refusalOfNetwork(byte @NonNull [] address) {
+        Microcopy local = localRefusal(address);
+        Held held = local != null ? null : current().heldIn(networkOf(address));
+        return held == null ? local : held.source().ofRange();
+    }
+
+    private static @Nullable Microcopy localRefusal(byte @NonNull [] address) {
+        // Not in the table: the scope also judges an IPv6 address by the IPv4 one it carries (6to4, NAT64).
+        return reachProblem(AddressScope.of(address.length == 4 ? address : networkOf(address).first()).reach());
     }
 
     /**
@@ -137,8 +166,8 @@ public final class ProtectedVisitors {
     }
 
     /**
-     * The same answer as address ranges, each as wide as the ban it vetoes (an IPv4 address alone, an IPv6 range never
-     * narrower than /64: ::1 is ::/64). What a server's sshd exempts from its per-source penalties (SshPenalties).
+     * The same answer as address ranges, an IPv4 address alone, a never-ban IPv6 range never narrower than /64 and a
+     * server's as wide as it holds. What a server's sshd exempts from its per-source penalties (SshPenalties).
      *
      * AIDEV-NOTE: built from the very sources {@link #refusal} reads, never a second list. The own addresses are
      * discovered and the hostnames resolved here where no run did within the hour
@@ -159,24 +188,29 @@ public final class ProtectedVisitors {
                 }
             }
         }
-        List<String> known = new ArrayList<>();
-        UpdateSystemIpAddresses.ensureDiscovered().stream().filter(ProtectedVisitors::outside).sorted()
-            .forEach(known::add);
-        known.addAll(neverBan());
+        UpdateSystemIpAddresses.ensureDiscovered();
+        ranges.addAll(serversIn(UpdateSystemIpAddresses.held()));
+        List<String> known = new ArrayList<>(neverBan());
         known.addAll(NeverBanHostnames.INSTANCE.keys().stream().sorted().toList());
-        known.addAll(LinkedServerHostnames.INSTANCE.keys().stream().sorted().toList());
-        NeededServers.INSTANCE.keys().stream().filter(ProtectedVisitors::outside).sorted().forEach(known::add);
         for (String entry : known) {
             IpRanges.Range range = IpLiterals.entryRange(entry.trim());
             if (range != null) {
                 ranges.add(IpLiterals.cidr(vetoed(range)));
             }
         }
+        ranges.addAll(serversIn(LinkedServerHostnames.INSTANCE.keys()));
+        ranges.addAll(serversIn(NeededServers.INSTANCE.keys()));
         return List.copyOf(ranges);
     }
 
-    /** @return whether an address, or the first of a range, is in none of the local networks listed as a whole */
-    private static boolean outside(@NonNull String address) {
+    /** @return what these entries of servers spare outside the local networks, in a stable order */
+    private static @NonNull List<String> serversIn(@NonNull Collection<String> entries) {
+        return entries.stream().filter(ProtectedVisitors::outside).map(IpLiterals::entryRange).filter(Objects::nonNull)
+            .map(range -> IpLiterals.cidr(spared(range))).distinct().sorted().toList();
+    }
+
+    /** @return whether an address, or the first of a range, is in none of the local networks; false for no address */
+    public static boolean outside(@NonNull String address) {
         IpRanges.Range range = IpLiterals.entryRange(address);
         return range != null && reachProblem(AddressScope.of(range.network()).reach()) == null;
     }
@@ -239,7 +273,14 @@ public final class ProtectedVisitors {
             || !KnownPeople.INSTANCE.usesThePanel(event.remoteIp()));
     }
 
-    /** @return the range a ban of an address in {@code range} would veto: an IPv6 range at most as narrow as /64 */
+    /** @return what an entry of a server spares: of IPv6 what the server holds, and never more than its /64 */
+    private static IpRanges.@NonNull Range spared(IpRanges.@NonNull Range range) {
+        int bits = range.network().length == 16 ? Math.max(range.prefixLength(), IpLiterals.V6_SUBNET_PREFIX)
+            : range.prefixLength();
+        return new IpRanges.Range(new IpRanges.Range(range.network(), bits).first(), bits);
+    }
+
+    /** @return what a never-ban entry spares: an IPv6 range at most as narrow as /64 */
     private static IpRanges.@NonNull Range vetoed(IpRanges.@NonNull Range range) {
         int bits = range.network().length == 16 ? Math.min(range.prefixLength(), IpLiterals.V6_SUBNET_PREFIX)
             : range.prefixLength();
@@ -253,7 +294,7 @@ public final class ProtectedVisitors {
 
     /** @return the table of the sources as they are now */
     private static @NonNull Table current() {
-        List<String> own = UpdateSystemIpAddresses.getLocalAddresses();
+        List<String> own = UpdateSystemIpAddresses.held();
         List<String> neverBan = neverBan();
         Set<String> names = NeverBanHostnames.INSTANCE.resolved();
         Set<String> linked = LinkedServerHostnames.INSTANCE.resolved();
@@ -304,11 +345,8 @@ public final class ProtectedVisitors {
                     }
                     continue;   // a hostname, whose addresses are the resolved ones
                 }
-                IpRanges.Range vetoed = vetoed(range);
-                boolean wide = vetoed.network().length == 16;
-                int free = (wide ? IpLiterals.V6_SUBNET_PREFIX : 32) - vetoed.prefixLength();
-                long start = position(vetoed.network());
-                (wide ? v6 : v4).add(new Held(start, start + (free == 64 ? -1L : (1L << free) - 1), source));
+                IpRanges.Range kept = source == NEVER_BAN || source == NEVER_BAN_NAME ? vetoed(range) : spared(range);
+                (kept.network().length == 16 ? v6 : v4).add(new Held(kept.first(), kept.last(), source));
             }
         }
 
@@ -318,50 +356,73 @@ public final class ProtectedVisitors {
                 && this.linked.equals(linked) && this.needed.equals(needed);
         }
 
-        @Nullable Source holding(byte @NonNull [] network) {
-            return (network.length == 4 ? this.v4 : this.v6).holding(position(network));
+        @Nullable Held holding(byte @NonNull [] address) {
+            return (address.length == 4 ? this.v4 : this.v6).holding(address);
+        }
+
+        /** @return the first protected range in an IPv6 network, or around it; null for none */
+        @Nullable Held heldIn(IpRanges.@NonNull Range network) {
+            return this.v6.heldIn(network.first(), network.last());
+        }
+
+        /** @return whether something in an IPv6 network is protected and the rest of it is not */
+        boolean shares(IpRanges.@NonNull Range network) {
+            Held held = this.heldIn(network);
+            return held != null && !(held.has(network.first()) && held.has(network.last()));
         }
 
         boolean names(byte @NonNull [] address) {
-            return (address.length == 4 ? this.named4 : this.named6).holding(position(address)) != null;
-        }
-
-        /** An IPv4 address, or an IPv6 address's /64, as a number that sorts as the addresses do. */
-        private static long position(byte @NonNull [] network) {
-            int bytes = network.length == 4 ? 4 : IpLiterals.V6_SUBNET_PREFIX / 8;
-            long value = 0;
-            for (int i = 0; i < bytes; i++) {
-                value = (value << 8) | (network[i] & 0xFF);
-            }
-            return value ^ Long.MIN_VALUE;
+            return (address.length == 4 ? this.named4 : this.named6).holding(address) != null;
         }
     }
 
-    /** One protected range, first and last position included. */
-    private record Held(long first, long last, @NonNull Source source) {
+    /** One protected range, first and last address included. */
+    private record Held(byte @NonNull [] first, byte @NonNull [] last, @NonNull Source source) {
+
+        boolean has(byte @NonNull [] address) {
+            return Arrays.compareUnsigned(this.first, address) <= 0 && Arrays.compareUnsigned(address, this.last) <= 0;
+        }
+
+        boolean isOneAddress() {
+            return Arrays.equals(this.first, this.last);
+        }
     }
 
     /** The protected ranges of one address family, sorted and apart. */
-    private record Family(long @NonNull [] firsts, @NonNull List<Held> held) {
+    private record Family(@NonNull List<Held> held) {
 
         /** Ranges of one family are nested or apart, never half over each other, so the widest of each nest stays. */
         static @NonNull Family of(@NonNull List<Held> ranges) {
             List<Held> sorted = new ArrayList<>(ranges);
-            sorted.sort(Comparator.comparingLong(Held::first)
-                .thenComparing(Comparator.comparingLong(Held::last).reversed()));
+            sorted.sort(Comparator.comparing(Held::first, Arrays::compareUnsigned)
+                .thenComparing(Comparator.comparing(Held::last, Arrays::compareUnsigned).reversed()));
             List<Held> apart = new ArrayList<>();
             for (Held range : sorted) {
-                if (apart.isEmpty() || range.first() > apart.getLast().last()) {
+                if (apart.isEmpty() || Arrays.compareUnsigned(range.first(), apart.getLast().last()) > 0) {
                     apart.add(range);
                 }
             }
-            return new Family(apart.stream().mapToLong(Held::first).toArray(), List.copyOf(apart));
+            return new Family(List.copyOf(apart));
         }
 
-        @Nullable Source holding(long position) {
-            int found = Arrays.binarySearch(this.firsts, position);
-            int at = found >= 0 ? found : -found - 2;
-            return at >= 0 && position <= this.held.get(at).last() ? this.held.get(at).source() : null;
+        @Nullable Held holding(byte @NonNull [] address) {
+            return this.heldIn(address, address);
+        }
+
+        /** @return the first range that holds an address from {@code first} to {@code last}, null for none */
+        @Nullable Held heldIn(byte @NonNull [] first, byte @NonNull [] last) {
+            int low = 0;
+            int high = this.held.size();
+            while (low < high) {
+                int middle = (low + high) >>> 1;
+                if (Arrays.compareUnsigned(this.held.get(middle).last(), first) < 0) {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            return low < this.held.size() && Arrays.compareUnsigned(this.held.get(low).first(), last) <= 0
+                ? this.held.get(low) : null;
         }
     }
 }

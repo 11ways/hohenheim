@@ -10,6 +10,7 @@ import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.spamservice.client.FailedLogins;
 import be.elevenways.spamservice.client.ReportedVerdicts;
+import be.elevenways.spamservice.client.SiteProbes;
 import be.elevenways.spamservice.client.SpamserviceApiException;
 import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
@@ -19,6 +20,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -162,7 +164,10 @@ public final class SharedVerdicts {
         // The first question may come before the first sweep resolved the names on the never-ban list and of the linked
         // servers, whose addresses would be banned until then.
         ProtectedVisitors.resolveNames();
-        List<String> addresses = page.verdicts().stream().map(ReportedVerdicts.Verdict::ip).toList();
+        // The service names an IPv6 visitor by the first address of its /64, so it is the whole /64 that is judged: one
+        // that holds a server of ours is refused, and who attacks from there is banned where it does so.
+        List<String> addresses = page.verdicts().stream().map(verdict -> IpLiterals.subnetKey(verdict.ip()))
+            .filter(Objects::nonNull).toList();
         Set<String> held = this.bans.heldAmong(addresses);
         Duration counted = Duration.ofDays(page.windowDays());
         for (ReportedVerdicts.Verdict verdict : page.verdicts()) {
@@ -174,13 +179,13 @@ public final class SharedVerdicts {
             }
             // A verdict this build does not know bans nothing: what it was earned over is not known either.
             BanScope seenAt = BanScope.ofVerdict(verdict.type());
-            String key = BanService.normalizeBanTarget(verdict.ip());
+            String key = IpLiterals.subnetKey(verdict.ip());
             if (seenAt == null || key == null || held.contains(key) || !counts(verdict.type(), settings)) {
                 continue;
             }
             String evidence = verdict.evidence() == null ? verdict.type() : verdict.evidence();
             BanService.Reports reports = new BanService.Reports(counted, Instant.ofEpochMilli(verdict.at()));
-            if (!this.bans.verdictBan(verdict.ip(), seenAt, reports,
+            if (!this.bans.verdictBan(key, seenAt, reports,
                     HohenheimSecurity.verdictCause(verdict.type(), evidence))) {
                 return false;
             }
@@ -197,11 +202,17 @@ public final class SharedVerdicts {
     private boolean banKept(ReportedVerdicts.@NonNull Verdict verdict, ReportedVerdicts.@NonNull Kept kept,
                             @NonNull Duration counted, ReputationScore.@NonNull Settings settings,
                             @NonNull Set<String> held) {
-        String key = BanService.normalizeBanTarget(verdict.ip());
+        String key = IpLiterals.subnetKey(verdict.ip());
         BanService.Reports reports = new BanService.Reports(counted, Instant.ofEpochMilli(verdict.at()));
         if (FailedLogins.UNKNOWN_NAME.equals(verdict.type())) {
             return key == null || held.contains(key)
-                || this.bans.pause(verdict.ip(), reports, HohenheimSecurity.unknownNameCause());
+                || this.bans.pause(key, reports, HohenheimSecurity.unknownNameCause());
+        }
+        boolean again = SiteProbes.KEPT_SECRET_FILES.equals(verdict.type());
+        if (again || SiteProbes.SECRET_FILE.equals(verdict.type())) {
+            return key == null || held.contains(key) || !counts(verdict.type(), settings)
+                || this.bans.secretFilesBan(key, again, reports, again
+                    ? HohenheimSecurity.keptCause(verdict.type(), kept) : HohenheimSecurity.secretFileCause());
         }
         BanScope seenAt = switch (verdict.type()) {
             case ReportedVerdicts.KEPT_FAILING -> BanScope.SSH;
@@ -211,7 +222,7 @@ public final class SharedVerdicts {
             // Nothing this build knows, so nothing it can say a ban over.
             default -> null;
         };
-        return seenAt == null || key == null || held.contains(key) || this.bans.keptBan(verdict.ip(), seenAt, reports,
+        return seenAt == null || key == null || held.contains(key) || this.bans.keptBan(key, seenAt, reports,
             HohenheimSecurity.keptCause(verdict.type(), kept));
     }
 

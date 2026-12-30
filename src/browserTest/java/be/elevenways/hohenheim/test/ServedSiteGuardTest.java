@@ -425,6 +425,74 @@ class ServedSiteGuardTest {
         }
     }
 
+    @Test
+    void whatOnlyAnAttackerSendsBansAtOnceUnlessAPageSentIt() throws Exception {
+        String attack = "/?id=1%27%20or%201%3D1";
+        // 1. A database command in the address, a scanner's own name and a request to be a relay ban at the first.
+        try (Visitor sql = new Visitor("203.0.113.120"); Visitor tool = new Visitor("203.0.113.121");
+             Visitor odd = new Visitor("203.0.113.122")) {
+            sql.ask("GET", PLAIN, attack);
+            assertThat(sql.banned()).as("step 1: attack text").isEqualTo("Sent a request only an attack sends");
+            tool.ask("GET", PLAIN, "/", "User-Agent: Mozilla/5.0 zgrab/0.x\r\n");
+            assertThat(tool.banned()).as("step 1: a scanner's name").isEqualTo("Sent a request only an attack sends");
+            odd.ask("HBCY", PLAIN, "/nothing-here");
+            assertThat(odd.banned()).as("step 1: no method at all").isEqualTo("Sent a request only an attack sends");
+        }
+
+        // 2. The same address asked for by a page somebody reads is worth a probe's nine points, never a ban by itself.
+        try (Visitor reader = new Visitor("203.0.113.123")) {
+            reader.ask("GET", PLAIN, attack, "Sec-Fetch-Site: cross-site\r\n");
+            assertThat(reader.score()).as("step 2: a picture on another site").isEqualTo(9);
+            assertThat(reader.banned()).as("step 2").isNull();
+        }
+
+        // 3. What people search for, the names of things and a gold ring are no attack.
+        try (Visitor shopper = new Visitor("203.0.113.124")) {
+            for (String asked : List.of("/?s=union+select+1", "/tags/powershell", "/?name=bague+d%27or+18k",
+                    "/?q=%3Cscript%3E", "/tag/bin/sh")) {
+                shopper.ask("GET", PLAIN, asked);
+            }
+            assertThat(shopper.score()).as("step 3: ordinary words").isZero();
+        }
+
+        // 4. A webhook set up wrong posts to the front page all day and is worth nine points once.
+        AnsweredVisitors.INSTANCE.resetForTests(Now.millis() - Duration.ofHours(2).toMillis());
+        try (Visitor webhook = new Visitor("203.0.113.125")) {
+            webhook.askTimes(5, "POST", DOOR, "/", 401);
+            assertThat(webhook.score()).as("step 4: a wrong webhook").isEqualTo(9);
+            assertThat(webhook.banned()).as("step 4").isNull();
+        }
+
+        // 5. WordPress's writers by number: the same one again counts once, the third different one bans.
+        try (Visitor hunter = new Visitor("203.0.113.126")) {
+            hunter.askTimes(4, "GET", PLAIN, "/nothing-here?author=1", 404);
+            assertThat(hunter.score()).as("step 5: one writer, four times").isEqualTo(9);
+            hunter.askTimes(1, "GET", PLAIN, "/nothing-here?author=2", 404);
+            hunter.askTimes(1, "GET", PLAIN, "/nothing-here?author=3", 404);
+            assertThat(hunter.banned()).as("step 5: three writers").isEqualTo("Asked for 3 files no visitor asks for");
+        }
+    }
+
+    @Test
+    void onePageForAnUnknownNameIsOneMiss() throws Exception {
+        try (Visitor lost = new Visitor("203.0.113.127")) {
+            // 1. The page and the six files it asks for itself are one miss, load after load.
+            for (int load = 1; load <= 3; load++) {
+                lost.ask("GET", "gone.example.org", "/", "Sec-Fetch-Dest: document\r\n");
+                for (int file = 0; file < 6; file++) {
+                    lost.ask("GET", "gone.example.org", "/own-" + file + ".css", "Sec-Fetch-Dest: style\r\n");
+                }
+                assertThat(lost.score()).as("step 1: load %d", load).isEqualTo(load);
+            }
+
+            // 2. Saying so hides no other name: a scanner claiming to be a page's file still has each name counted.
+            for (int name = 0; name < 4; name++) {
+                lost.ask("GET", "gone" + name + ".example.org", "/", "Sec-Fetch-Dest: style\r\n");
+            }
+            assertThat(lost.score()).as("step 2: four more names").isEqualTo(7);
+        }
+    }
+
     /**
      * Many attackers at once are all banned, while what a wrong rule could hold against ordinary visitors stays within
      * the hourly budget.
@@ -494,11 +562,13 @@ class ServedSiteGuardTest {
     }
 
     @Test
-    void aSiteThatServesFailsOrIsDownMakesNobodyAScanner() throws Exception {
+    void aSiteThatServesMakesNobodyAScannerAndOneThatFailsHidesNone() throws Exception {
         for (Map.Entry<String, Integer> site : Map.of(GENEROUS, 200, BROKEN, 500, DEAD, 503).entrySet()) {
-            // 1. Files no visitor asks for, from a site that really serves them, only fails, or does not answer.
+            // 1. A file from a site that really serves it, and software the answer does not say is missing.
             try (Visitor visitor = new Visitor("203.0.113." + (site.getValue() / 100 + 40 + site.getValue() % 10))) {
-                visitor.askTimes(4, "GET", site.getKey(), "/appsettings.json", site.getValue());
+                if (site.getValue() == 200) {
+                    visitor.askTimes(4, "GET", site.getKey(), "/appsettings.json", 200);
+                }
                 visitor.askTimes(4, "GET", site.getKey(), "/wp-admin/setup.php", site.getValue());
                 assertThat(visitor.score()).as("step 1: %s", site.getKey()).isZero();
 
@@ -509,6 +579,13 @@ class ServedSiteGuardTest {
                     assertThat(visitor.score()).as("step 2: sign-ins at %s", site.getKey()).isZero();
                 }
                 assertThat(visitor.banned()).as("step 2: %s bans nobody", site.getKey()).isNull();
+
+                // 3. A file no visitor asks for is no less asked for because the site fails.
+                if (site.getValue() != 200) {
+                    visitor.askTimes(3, "GET", site.getKey(), "/appsettings.json", site.getValue());
+                    assertThat(visitor.banned()).as("step 3: %s", site.getKey())
+                        .isEqualTo("Asked for 3 files no visitor asks for");
+                }
             }
         }
     }

@@ -87,7 +87,7 @@ public final class VisitorFacts {
      * a search engine it calls a hosting network would meet a limit it must not.
      */
     public void learn(@NonNull String ip, @NonNull Reputation answer) {
-        String actor = IpLiterals.subnetKey(ip);
+        String actor = ProtectedVisitors.keyOf(ip);
         if (actor == null || !answer.tellsAgents()) {
             return;
         }

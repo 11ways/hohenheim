@@ -6,7 +6,6 @@ import be.elevenways.zenit.common.security.SecurityEventTypes;
 import io.undertow.util.HeaderMap;
 import io.undertow.util.HeaderValues;
 import io.undertow.util.Headers;
-import io.undertow.util.HttpString;
 import io.undertow.util.Methods;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -36,13 +35,13 @@ public final class WordPressSignIn implements RequestSignal {
     }
 
     @Override
-    public boolean watches(@NonNull HttpString method, @NonNull String path) {
-        return PATH.equals(path);
+    public boolean watches(@NonNull Asked asked) {
+        return PATH.equals(asked.path());
     }
 
     @Override
-    public @NonNull Outcome judge(@NonNull HttpString method, @NonNull Answer answer) {
-        if (!Methods.POST.equals(method)) {
+    public @NonNull Outcome judge(@NonNull Asked asked, @NonNull Answer answer) {
+        if (!Methods.POST.equals(asked.method())) {
             return Outcome.UNKNOWN;
         }
         if (answer.refusedHere()) {

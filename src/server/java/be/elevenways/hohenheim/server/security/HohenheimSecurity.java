@@ -16,6 +16,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.spamservice.client.ReportedVerdicts;
+import be.elevenways.spamservice.client.SiteProbes;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.KnownSecurityEvents;
@@ -219,6 +220,9 @@ public final class HohenheimSecurity {
         Map<String, String> keys = new LinkedHashMap<>();
         keys.put(SecurityEventTypes.DOMAIN_MISS, "domain_miss");
         keys.put(SecurityEventTypes.PROBE, "probe");
+        keys.put(SiteProbes.SECRET_FILE, "secret_file");
+        keys.put(SiteProbes.ATTACK, "site_attack");
+        keys.put(SiteProbes.SUSPECT, "site_suspect");
         keys.put(SecurityEventTypes.SITE_LOGIN_FAILED, "site_login_failed");
         keys.put(SecurityEventTypes.SITE_LOGIN_UNKNOWN_ACCOUNT, "site_login_unknown_account");
         keys.put(SecurityEventTypes.SITE_LOGIN_ATTEMPT, "site_login_attempt");
@@ -325,6 +329,11 @@ public final class HohenheimSecurity {
         return HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of("other_server_unknown_name"));
     }
 
+    /** The reason the sites close for an hour over a secret file another of our servers was asked for, in words. */
+    static @NonNull String secretFileCause() {
+        return HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of("other_server_secret_file"));
+    }
+
     /** @return the event type in words: this application's label, else a description registered for it, else itself */
     private static @NonNull Microcopy labelOf(@Nullable String type) {
         Microcopy own = type == null ? null : EVENT_LABELS.get(type);
@@ -394,6 +403,9 @@ public final class HohenheimSecurity {
         }
         if (SftpLoginEvents.namesNobody(event)) {
             LoginTries.INSTANCE.failedOverSftp(event.remoteIp());
+        }
+        if (SiteProbes.SECRET_FILE.equals(event.type()) && HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL)) {
+            BanService.INSTANCE.secretFileAsked(event.remoteIp());
         }
         // Only literal IPs are scoreable ("local" and friends are never bannable).
         if (!SecurityEventTypes.DOMAIN_MISS.equals(event.type())

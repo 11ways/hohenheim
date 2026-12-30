@@ -241,7 +241,7 @@ public final class ReputationBanPolicy {
         }
 
         long now = this.clock.getAsLong();
-        String actorKey = IpLiterals.subnetKey(ip);
+        String actorKey = ProtectedVisitors.keyOf(ip);
         if (actorKey == null) {
             return;
         }

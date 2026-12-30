@@ -4,7 +4,6 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.protoblast.common.http.ScannedPaths;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
-import io.undertow.util.HttpString;
 import io.undertow.util.Methods;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -30,13 +29,13 @@ public final class ForeignStackProbe implements RequestSignal {
     }
 
     @Override
-    public boolean watches(@NonNull HttpString method, @NonNull String path) {
-        return ScannedPaths.foreignStack(path)
-            || (Methods.POST.equals(method) && WordPressXmlRpc.PATH.equalsIgnoreCase(path));
+    public boolean watches(@NonNull Asked asked) {
+        return ScannedPaths.foreignStack(asked.path()) || ScannedPaths.insidePage(asked.path())
+            || (Methods.POST.equals(asked.method()) && WordPressXmlRpc.PATH.equalsIgnoreCase(asked.path()));
     }
 
     @Override
-    public @Nullable Outcome judge(@NonNull HttpString method, @NonNull Answer answer) {
+    public @Nullable Outcome judge(@NonNull Asked asked, @NonNull Answer answer) {
         return answer.missing() ? PROBED : null;
     }
 }

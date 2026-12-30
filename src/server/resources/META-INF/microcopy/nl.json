@@ -28574,6 +28574,40 @@
     "text": ".match {$days :integer} {$servers :integer}\none one {{Bleef wachtwoorden proberen op websites: {$count :integer} keer, op 1 dag, op 1 server}}\none * {{Bleef wachtwoorden proberen op websites: {$count :integer} keer, op 1 dag, op {$servers :integer} servers}}\n* one {{Bleef wachtwoorden proberen op websites: {$count :integer} keer, over {$days :integer} dagen, op 1 server}}\n* * {{Bleef wachtwoorden proberen op websites: {$count :integer} keer, over {$days :integer} dagen, op {$servers :integer} servers}}",
     "scope": "ban_cause"
   },
+  "secret_file": [
+    {
+      "text": "Vraag naar een wachtwoordbestand, een repository, een dump of een sleutel",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Vroeg naar een bestand waar geen bezoeker naar vraagt}}\n* {{Vroeg naar {$count :integer} bestanden waar geen bezoeker naar vraagt}}",
+      "scope": "ban_cause"
+    }
+  ],
+  "site_attack": [
+    {
+      "text": "Aanval op een site",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Stuurde een verzoek dat alleen een aanval stuurt}}\n* {{Stuurde {$count :integer} verzoeken die alleen een aanval stuurt}}",
+      "scope": "ban_cause"
+    }
+  ],
+  "site_suspect": [
+    {
+      "text": "Leek op een aanval op een site",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Deed iets wat een aanvaller doet}}\n* {{Deed {$count :integer} dingen die een aanvaller doet}}",
+      "scope": "ban_cause"
+    }
+  ],
+  "other_server_secret_file": {
+    "text": "Vroeg een andere server van jou naar een wachtwoordbestand, een repository, een dump of een sleutel",
+    "scope": "ban_cause"
+  },
   "kept_probing": {
     "text": ".match {$days :integer} {$servers :integer}\none one {{Bleef zoeken naar zwakke plekken: {$count :integer} keer, op 1 dag, op 1 server}}\none * {{Bleef zoeken naar zwakke plekken: {$count :integer} keer, op 1 dag, op {$servers :integer} servers}}\n* one {{Bleef zoeken naar zwakke plekken: {$count :integer} keer, over {$days :integer} dagen, op 1 server}}\n* * {{Bleef zoeken naar zwakke plekken: {$count :integer} keer, over {$days :integer} dagen, op {$servers :integer} servers}}",
     "scope": "ban_cause"

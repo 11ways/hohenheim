@@ -320,7 +320,7 @@ public final class CountryGate {
             return HohenheimMicrocopy.BAN.of("countries_" + name + "_unknown");
         }
         IpRangeSet named = IpRangeSet.union(countries.stream().map(now.networks()::get).toList());
-        String mine = here == null ? null : IpLiterals.subnetKey(here);
+        String mine = here == null ? null : ProtectedVisitors.keyOf(here);
         int others = 0;
         for (String address : peopleOf(rule)) {
             IpRanges.Range range = IpLiterals.entryRange(address);

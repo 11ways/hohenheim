@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
 import be.elevenways.hohenheim.server.source.BuildHookHandler;
 import be.elevenways.hohenheim.server.source.GitWebhookHandler;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.spamservice.client.SiteProbes;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 
@@ -77,6 +78,9 @@ public final class ThreatScorer {
     /** So the third probe bans, here and from the shared reputation: nobody asks for a password file by accident. */
     public static final int PROBE_WEIGHT = 9;
 
+    /** The weight of an event that bans by itself. */
+    private static final int ENOUGH = Integer.MAX_VALUE;
+
     /**
      * What one event of a type is worth, and who may have caused it.
      *
@@ -142,6 +146,10 @@ public final class ThreatScorer {
         Map.entry(SecurityEventTypes.PERMISSION_DENIED, new Weighing(1, Doer.PERHAPS_A_PERSON)),
         Map.entry(SecurityEventTypes.DOMAIN_MISS, new Weighing(1, Doer.PROGRAM)),
         Map.entry(SecurityEventTypes.PROBE, new Weighing(PROBE_WEIGHT, Doer.PROGRAM)),
+        Map.entry(SiteProbes.SECRET_FILE, new Weighing(PROBE_WEIGHT, Doer.PROGRAM)),
+        Map.entry(SiteProbes.SUSPECT, new Weighing(PROBE_WEIGHT, Doer.PROGRAM)),
+        // One is enough, whatever the threshold is set to (weightOf).
+        Map.entry(SiteProbes.ATTACK, new Weighing(ENOUGH, Doer.PROGRAM)),
         Map.entry(SecurityEventTypes.SITE_LOGIN_FAILED, new Weighing(3, Doer.TYPED)),
         // Twice a wrong password: whoever has an account there knows its name.
         Map.entry(SecurityEventTypes.SITE_LOGIN_UNKNOWN_ACCOUNT, new Weighing(6, Doer.TYPED)),
@@ -167,7 +175,8 @@ public final class ThreatScorer {
      * AIDEV-NOTE: a guesser that loads one good page per guess earned back what each guess cost and was never banned.
      * A week of six servers' requests held no visitor these would ban (ruling 8, 2026-12-22).
      */
-    private static final Set<String> STANDING = Set.of(SecurityEventTypes.PROBE, SecurityEventTypes.SITE_LOGIN_FAILED,
+    private static final Set<String> STANDING = Set.of(SecurityEventTypes.PROBE,
+        SiteProbes.SECRET_FILE, SiteProbes.SUSPECT, SiteProbes.ATTACK, SecurityEventTypes.SITE_LOGIN_FAILED,
         SecurityEventTypes.SITE_LOGIN_UNKNOWN_ACCOUNT, SecurityEventTypes.SITE_LOGIN_ATTEMPT);
 
     /** The sign-ins a site refused, which one it accepts of the same visitor forgives. */
@@ -433,6 +442,10 @@ public final class ThreatScorer {
     public int weightOf(String type) {
         Weighing weighing = type == null ? null : EVENT_WEIGHTS.get(type);
         if (weighing != null) {
+            if (weighing.weight() == ENOUGH) {
+                refreshSettings();
+                return Math.max(1, banThreshold + 1);
+            }
             return weighing.weight();
         }
         if (type != null && type.startsWith(WS_PREFIX)) {
@@ -459,7 +472,7 @@ public final class ThreatScorer {
      */
     static int reportedWeightOf(@NonNull String type, int threshold) {
         return switch (type) {
-            case SecurityEventTypes.PROBE -> PROBE_WEIGHT;
+            case SecurityEventTypes.PROBE, SiteProbes.SECRET_FILE -> PROBE_WEIGHT;
             case SecurityEventTypes.ATTACKER_BANNED -> Math.max(1, threshold);
             default -> 1;
         };
@@ -477,13 +490,10 @@ public final class ThreatScorer {
         defaultWeight = defaultWeightSource.getAsInt();
     }
 
-    /**
-     * The scoring key of a source address: v6 collapses to its /64 (one actor
-     * controls the whole network), everything else stays as given.
-     */
+    /** The scoring key of a source address ({@link ProtectedVisitors#keyOf}); what is no address stays as given. */
     private static String keyFor(String ip) {
         if (ip != null && ip.indexOf(':') >= 0) {
-            String key = IpLiterals.subnetKey(ip);
+            String key = ProtectedVisitors.keyOf(ip);
             if (key != null) {
                 return key;
             }
@@ -608,6 +618,14 @@ public final class ThreatScorer {
                 name.length() > MISSED_NAME_MAX_LENGTH ? name.substring(0, MISSED_NAME_MAX_LENGTH) : name);
         }
         return score;
+    }
+
+    /** @return whether an actor's request for this very name was counted inside the window */
+    public boolean missedLately(@NonNull String ip, @NonNull String hostname) {
+        refreshSettings();
+        Entry entry = entries.get(keyFor(ip));
+        Misses missed = entry == null ? null : entry.missesSince(ip, clock.getAsLong() - windowSeconds * 1000L);
+        return missed != null && missed.names().contains(hostname.trim().toLowerCase(Locale.ROOT));
     }
 
     /**

@@ -128,12 +128,7 @@ class CountryGateTest {
     }
 
     private Row link(String name, String address, LinkRole role) {
-        Row row = Models.get(LinkedServerModel.class).createEmptyRow();
-        row.set(LinkedServerModel.NAME, name);
-        row.set(LinkedServerModel.BASE_URL, address);
-        row.set(LinkedServerModel.ROLE, role.token());
-        Models.get(LinkedServerModel.class).save(row);
-        return row;
+        return SiblingWire.linked(name, address, role);
     }
 
     private static void pass(Duration time) {

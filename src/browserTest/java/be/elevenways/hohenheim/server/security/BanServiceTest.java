@@ -1146,11 +1146,12 @@ class BanServiceTest {
 
             //    And the name servers this host asks, which nobody named.
             ProtectedVisitors.resolveNames();
-            for (String needed : List.of("198.51.100.131", "2001:db8:131:1::9")) {
+            for (String needed : List.of("198.51.100.131", "2001:db8:131:1::53")) {
                 service.autoBan(needed, "proxy.probe", PROGRAM, "scanned");
                 assertThat(service.blockingNow(needed)).as("step 1: " + needed).isEmpty();
             }
             assertThat(ProtectedVisitors.protects("198.51.100.132")).as("step 1: a comment").isFalse();
+            assertThat(ProtectedVisitors.protects("2001:db8:131:1::9")).as("step 1: beside a name server").isFalse();
 
             // 2. Banned from everything first and named as one's own later: free at the proxy and out of the kernel.
             service.autoBan(ip, "proxy.probe", PROGRAM, "scanned");

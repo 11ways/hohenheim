@@ -31,6 +31,12 @@ public final class NeverBanHostnames extends ResolvedHostnames {
         return "never_ban";
     }
 
+    /** Whoever is named here is somebody at home or in an office, whose whole /64 is theirs. */
+    @Override
+    @Nullable String keyOf(@NonNull String address) {
+        return IpLiterals.subnetKey(address);
+    }
+
     /** The hostname entries of a never_ban value: not blank, no slash, not a literal IP. */
     static @NonNull Set<String> extractHostnames(@Nullable List<String> list) {
         Set<String> hostnames = new LinkedHashSet<>();

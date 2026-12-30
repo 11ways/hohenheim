@@ -45,6 +45,7 @@ decided 883f16ed78e7adca ignores two new keys of the carried read hohenheim:serv
 decided e82a54b9a692b03e ignores (pinned late: they landed unpinned) two new fields of the shared kind hohenheim:storage_area, what a server knows its own area's data by (data_identity) and since when an app waits for it there (away_since), both null for every area before them and read by the server holding the area alone: an older master drops them, and a newer one reads nothing of them
 decided fdf002d3a616ef4d ignores a new call, codes/granted: a master tells a server it found put back to an earlier state how far it granted it code numbers; an older server answers it 404 and goes on numbering as it did, which the master reads as told
 decided 7b83a44d9bf39b10 ignores a new key siblings of the status answer, the base addresses of the other servers a master manages, told to each of them so its firewall lets the others in: an older managed server reads nothing of it and goes on knowing its master alone; an older master sends none, which a newer server reads as nothing said and keeps what it knew
+decided 50f1ef5ac451a356 ignores two new keys of the status answer: holds, the IPv6 addresses the answering server has on its network cards, each with its prefix, and siblings_hold, what a master's other servers hold by their base address. They say whether a /64 is that server's own or shared with strangers, which decides how much of it is spared a ban: an older server reads nothing of them and spares the whole /64 as before; an older one sends none, and a newer server then spares its one address
 shape call /api/cluster/ask
 shape call /api/cluster/call
 shape call /api/cluster/challenge
@@ -195,4 +196,4 @@ shape shared kind hohenheim:watched_thing address:StringField asked_from:StringF
 shape shared row key code title document
 shape shared rows page generationBefore generationAfter rows next
 shape state kind hohenheim:speed_state facts host measuredBefore runs; each run as carried read hohenheim:server_speed kind=run
-shape status answer apps build name protocol siblings sites time token vpn_dns
+shape status answer apps build holds name protocol siblings siblings_hold sites time token vpn_dns

@@ -194,7 +194,7 @@ public final class SharedLifts {
         Map<String, List<Row>> held = new HashMap<>();
         long oldest = Long.MAX_VALUE;
         for (Row ban : BanService.INSTANCE.reputationBans()) {
-            held.computeIfAbsent(ban.get(BanModel.IP), ip -> new ArrayList<>()).add(ban);
+            held.computeIfAbsent(networkOf(ban), ip -> new ArrayList<>()).add(ban);
             oldest = Math.min(oldest, ban.get(BanModel.CREATED_AT).toEpochMilli());
         }
         if (held.isEmpty()) {
@@ -214,7 +214,7 @@ public final class SharedLifts {
         for (SpamserviceClient.Withdrawal withdrawal : takenBack) {
             // An address may be banned over what was reported of the sites and of SSH, and either taken back alone: a
             // ban over everything asks whether the other still earns it. A ban of a scope this build does not know is neither earned nor lost here.
-            List<Row> bans = held.getOrDefault(BanService.normalizeBanTarget(withdrawal.ip()), List.of()).stream()
+            List<Row> bans = held.getOrDefault(IpLiterals.subnetKey(withdrawal.ip()), List.of()).stream()
                 .filter(ban -> concerns(withdrawal, BanScope.fromToken(ban.get(BanModel.SCOPE)))).toList();
             if (bans.isEmpty()) {
                 continue;
@@ -238,11 +238,17 @@ public final class SharedLifts {
                     } else {
                         BanService.INSTANCE.endReputationBan(ban);
                     }
-                    held.get(ban.get(BanModel.IP)).remove(ban);
+                    held.get(networkOf(ban)).remove(ban);
                 }
             }
         }
         this.askFrom = next;
+    }
+
+    /** @return what a withdrawal names a ban's address by: the spam service takes back a whole IPv6 /64, also of a ban of one address in it */
+    private static @NonNull String networkOf(@NonNull Row ban) {
+        String ip = ban.get(BanModel.IP);
+        return Objects.requireNonNullElse(IpLiterals.subnetKey(BanService.addressOf(ip)), ip);
     }
 
     /** @return whether a withdrawal may have taken a ban of the scope its reports */

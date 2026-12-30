@@ -15,7 +15,9 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.typed.eval.Truth;
+import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.spamservice.client.FailedLogins;
+import be.elevenways.spamservice.client.SiteProbes;
 import be.elevenways.spamservice.client.Reputation;
 import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.zenit.common.Zenit;
@@ -70,7 +72,8 @@ import java.util.function.Predicate;
  * /64 network (a single v6 actor controls the whole /64) -- every entry point
  * normalizes v6 targets to the {@code <network>/64} key stored in the ip
  * column, and lookups normalize the incoming address the same way (O(1), no
- * CIDR scans).
+ * CIDR scans). In a /64 a server of ours shares with strangers the key is the
+ * exact v6 address ({@link ProtectedVisitors#keyOf}).
  *
  * AIDEV-NOTE: the proxy calls in from Undertow I/O threads (the ban check on every request,
  * the threat scorer's threshold trigger), so those two entry points never touch the database,
@@ -454,7 +457,7 @@ public final class BanService {
 
     /**
      * O(1) check against the cached active-ban set (app-level enforcement
-     * only): v4 addresses match exactly, v6 addresses match their /64 key.
+     * only): v4 addresses match exactly, v6 addresses match their /64 key or their own.
      *
      * @return whether a ban of the sites or of everything refuses the address, or it is a listed network's
      *         ({@link ListedNetworks}) or a refused country's ({@link CountryGate}), which have no ban
@@ -482,9 +485,19 @@ public final class BanService {
             queueCacheLoad();
             return false;
         }
-        String key = ip.indexOf(':') >= 0 ? IpLiterals.subnetKey(ip) : ip;
-        Refused refused = key == null ? null : bans.get(key);
-        return refused != null && stillBanned(until.apply(refused)) && !ProtectedVisitors.protects(ip);
+        // Both of an IPv6 address: whether its /64 is shared with a server of ours may have changed since the ban.
+        return (refuses(bans.get(ip.indexOf(':') >= 0 ? String.valueOf(IpLiterals.subnetKey(ip)) : ip), until)
+            || ip.indexOf(':') >= 0 && refuses(bans.get(exactly(ip)), until)) && !ProtectedVisitors.protects(ip);
+    }
+
+    private static boolean refuses(@Nullable Refused refused, @NonNull Function<Refused, @Nullable Long> until) {
+        return refused != null && stillBanned(until.apply(refused));
+    }
+
+    /** @return an address alone in the one spelling a ban of it is stored in; text that is none as given */
+    private static @NonNull String exactly(@NonNull String ip) {
+        byte[] address = IpLiterals.parse(ip);
+        return address == null ? ip : IpRanges.format(address);
     }
 
     private static boolean stillBanned(@Nullable Long until) {
@@ -578,7 +591,13 @@ public final class BanService {
             FAILED_LOGINS,
 
             /** One login for a name nobody has, here or at another server: a pause of the ladder's first length. */
-            ONE_UNKNOWN_NAME
+            ONE_UNKNOWN_NAME,
+
+            /** One secret file asked of a site, here or at another server: the sites close for that same pause. */
+            ONE_SECRET_FILE,
+
+            /** Secret files asked for again within the days they count ({@link SiteProbes}). */
+            SECRET_FILES
         }
 
         Reports(@NonNull Duration counted, @Nullable Instant newest) {
@@ -587,7 +606,10 @@ public final class BanService {
 
         /** @return whether any sign-in from the address spares it, a site's too, whatever a program would do */
         private boolean sparesWhoSignedIn() {
-            return this.kind == Kind.KEPT;
+            return switch (this.kind) {
+                case KEPT, ONE_SECRET_FILE, SECRET_FILES -> true;
+                case SEEN, FAILED_LOGINS, ONE_UNKNOWN_NAME, ONLY_ATTACKED -> false;
+            };
         }
 
         /** @return whether it is over logins at SSH or SFTP, which only somebody the house gave an account is spared */
@@ -596,12 +618,17 @@ public final class BanService {
                 case FAILED_LOGINS, ONE_UNKNOWN_NAME -> true;
                 // Another server's word on its SSH may be over a few failed logins.
                 case KEPT, SEEN -> REPUTATION.equals(eventType) && seenAt == BanScope.SSH;
-                case ONLY_ATTACKED -> false;
+                case ONE_SECRET_FILE, SECRET_FILES, ONLY_ATTACKED -> false;
             };
         }
 
         private boolean isPause() {
-            return this.kind == Kind.ONE_UNKNOWN_NAME;
+            return this.kind == Kind.ONE_UNKNOWN_NAME || this.kind == Kind.ONE_SECRET_FILE;
+        }
+
+        /** @return whether it bans only an address known to be one visitor's */
+        private boolean needsOneVisitor() {
+            return this.kind == Kind.ONE_SECRET_FILE || this.kind == Kind.SECRET_FILES;
         }
 
         /** @return how long a person's lift holds a ban over it off */
@@ -625,7 +652,7 @@ public final class BanService {
             return this.shared;
         }
         return switch (reports.kind()) {
-            case ONLY_ATTACKED, FAILED_LOGINS, ONE_UNKNOWN_NAME -> null;
+            case ONLY_ATTACKED, FAILED_LOGINS, ONE_UNKNOWN_NAME, ONE_SECRET_FILE, SECRET_FILES -> null;
             case SEEN, KEPT -> this.own;
         };
     }
@@ -676,6 +703,54 @@ public final class BanService {
         return reports.newest() != null && BanLadder.isPauseOver(reports.newest())
             || this.reportedBan(ip, BanScope.SSH, BanLadder.Suspect.PERHAPS_A_PERSON,
                 new Reports(reports.counted(), reports.newest(), Reports.Kind.ONE_UNKNOWN_NAME), reason);
+    }
+
+    /**
+     * What an address earned by asking a site here for a secret file ({@link SiteProbes}): the sites close for an hour,
+     * and whoever asks again after that hour within the days it counts is refused everything.
+     *
+     * AIDEV-NOTE: the stored pause is the memory of the first question. One asked while the pause is still being made,
+     * or before it ended, came with the first and adds nothing here; three probes ban by their points.
+     */
+    void secretFileAsked(@NonNull String ip) {
+        String normalized = normalizeBanTarget(ip);
+        if (normalized == null) {
+            return;
+        }
+        try {
+            this.writer.execute(() -> this.judgeSecretFile(ip, normalized));
+        } catch (RejectedExecutionException full) {
+            noteDroppedAutoBan(normalized);
+        }
+    }
+
+    private void judgeSecretFile(@NonNull String ip, @NonNull String normalized) {
+        Instant now = Now.instant();
+        List<Row> pauses = Models.get(BanModel.class).find().noCache().where(BanModel.IP.eq(normalized))
+            .where(BanModel.EVENT_TYPE.eq(SiteProbes.SECRET_FILE)).where(BanModel.LIFTED_AT.isNull())
+            .where(BanModel.CREATED_AT.gt(now.minus(SECRET_FILES_COUNT))).all();
+        if (pauses.stream().noneMatch(pause -> pause.get(BanModel.EXPIRES_AT).isAfter(now))) {
+            boolean again = !pauses.isEmpty();
+            this.queueAutoBan(ip, SiteProbes.SECRET_FILE, BanScope.WEB,
+                again ? BanLadder.Suspect.PROGRAM : BanLadder.Suspect.PERHAPS_A_PERSON,
+                new Reports(SECRET_FILES_COUNT, null, again ? Reports.Kind.SECRET_FILES : Reports.Kind.ONE_SECRET_FILE),
+                HohenheimViolations.textOf(HohenheimSecurity.causeOf(SiteProbes.SECRET_FILE, again ? 2 : 1)));
+        }
+    }
+
+    private static final Duration SECRET_FILES_COUNT = Duration.ofDays(SiteProbes.DAYS);
+
+    /**
+     * {@link #secretFileAsked} over what the spam service added up of every server.
+     *
+     * @param again whether it is refused everything; else the sites close for what is left of the hour since
+     * @return as {@link #verdictBan}
+     */
+    boolean secretFilesBan(@NonNull String ip, boolean again, @NonNull Reports reports, @NonNull String reason) {
+        return !again && reports.newest() != null && BanLadder.isPauseOver(reports.newest())
+            || this.reportedBan(ip, BanScope.WEB,
+                again ? BanLadder.Suspect.PROGRAM : BanLadder.Suspect.PERHAPS_A_PERSON, new Reports(reports.counted(),
+                    reports.newest(), again ? Reports.Kind.SECRET_FILES : Reports.Kind.ONE_SECRET_FILE), reason);
     }
 
     /** @return which of the addresses are banned from everything now, as a ban stores them, in one read */
@@ -756,6 +831,10 @@ public final class BanService {
         AddressUse use = this.uses.ask(addressOf(normalized));
         if (reports.kind() == Reports.Kind.KEPT && (use == null || use == AddressUse.DELIVERY_NETWORK)) {
             return use != null;
+        }
+        if (reports.needsOneVisitor() && use != AddressUse.ONE_VISITOR) {
+            // One stranger's question may not close every site to a crowd; three probes still ban it as they did.
+            return use != null || !this.uses.isConnected();
         }
         if (reports.kind() == Reports.Kind.FAILED_LOGINS && use == null && this.uses.isConnected()) {
             // The spam service is there and says nothing now: neither whether a crowd comes through the address nor
@@ -1103,7 +1182,8 @@ public final class BanService {
                 .where(BanModel.LIFTED_AT.isNull())
                 .where(BanModel.EXPIRES_AT.gt(Now.instant().minus(BanLadder.REMEMBERED))).all()) {
             boolean paused = Objects.equals(row.get(BanModel.STEP), BanLadder.PAUSE)
-                && BanScope.isLoginTry(row.get(BanModel.EVENT_TYPE));
+                && (BanScope.isLoginTry(row.get(BanModel.EVENT_TYPE))
+                    || SiteProbes.SECRET_FILE.equals(row.get(BanModel.EVENT_TYPE)));
             if (BanScope.forEventType(row.get(BanModel.EVENT_TYPE)) == seenAt
                     && !REPUTATION.equals(row.get(BanModel.EVENT_TYPE)) && !paused) {
                 count++;
@@ -1248,7 +1328,7 @@ public final class BanService {
     }
 
     /**
-     * @return the key a ban of the address stores: v4 as given, v6 as its /64
+     * @return the key a ban of the address stores: v4 as given, v6 as {@link ProtectedVisitors#keyOf} says
      * @throws IllegalArgumentException when the IP is unparseable or protected
      */
     private static @NonNull String bannableTarget(@NonNull String ip) {
@@ -1286,6 +1366,9 @@ public final class BanService {
                                              boolean rollbackOnNftFailure) {
         Row row = savedBan(bans, normalized, reason, source, eventType, scope, ttl, verdict);
         boolean nftApplied = nft.addBan(scope, normalized, ttlSeconds(ttl));
+        if (!nftApplied && this.overlapsAnother(normalized)) {
+            nftApplied = this.resynced();
+        }
         if (!nftApplied && rollbackOnNftFailure) {
             if (!bans.delete(row)) {
                 throw new IllegalStateException("Could not roll back ban after nftables failure");
@@ -1505,16 +1588,18 @@ public final class BanService {
     }
 
     /**
-     * @return the bans blocking the address now, in every scope, the address normalized as a ban stores it (an IPv6
-     *     address as its /64); none for text no ban could name
+     * @return the bans blocking the address now, in every scope, stored of itself or of its IPv6 /64; none for text no
+     *     ban could name
      */
     public @NonNull List<Row> blockingNow(@NonNull String ip) {
         String normalized = normalizeBanTarget(ip.trim());
         if (normalized == null) {
             return List.of();
         }
+        Set<String> keys = new HashSet<>(List.of(normalized, exactly(ip.trim())));
+        keys.add(IpLiterals.subnetKey(addressOf(normalized)));
         List<Row> result = new ArrayList<>();
-        for (Row row : Models.get(BanModel.class).find().where(BanModel.IP.eq(normalized)).all()) {
+        for (Row row : Models.get(BanModel.class).find().where(BanModel.IP.in(List.copyOf(keys))).all()) {
             if (BanModel.blockedNow(row, Now.instant())) {
                 result.add(row);
             }
@@ -1549,6 +1634,11 @@ public final class BanService {
      * protected after its ban: dropped, it could not even be answered, so the stored ban waits outside the kernel.
      */
     public synchronized void resyncNftables() {
+        this.resynced();
+    }
+
+    /** @return whether the kernel took every ban that belongs in it */
+    private synchronized boolean resynced() {
         List<NftService.ActiveBan> active = new ArrayList<>();
         Set<Integer> left = new HashSet<>();
         this.protections = ProtectedVisitors.version();
@@ -1568,7 +1658,24 @@ public final class BanService {
             active.add(new NftService.ActiveBan(scope, ip, ttl));
         }
         this.spared = left;
-        this.kernelBehind = !nft.resync(active);
+        // The kernel takes no ban inside another of its set. The wider one stands for both, and the sweeps put the
+        // other back once it ends.
+        Set<String> networks = new HashSet<>();
+        active.stream().filter(ban -> ban.ip().indexOf('/') >= 0)
+            .forEach(ban -> networks.add(NftService.setFor(ban.scope(), ban.ip()) + ban.ip()));
+        boolean inside = !networks.isEmpty() && active.removeIf(ban -> ban.ip().indexOf('/') < 0
+            && networks.contains(NftService.setFor(ban.scope(), ban.ip()) + IpLiterals.subnetKey(ban.ip())));
+        boolean applied = nft.resync(active);
+        this.kernelBehind = !applied || inside;
+        return applied;
+    }
+
+    /** @return whether another stored ban is of the /64 this address is in, or of an address in this /64 */
+    private boolean overlapsAnother(@NonNull String normalized) {
+        String network = normalized.indexOf(':') < 0 ? null : IpLiterals.subnetKey(addressOf(normalized));
+        return network != null && listActive().stream().map(ban -> ban.get(BanModel.IP))
+            .anyMatch(ip -> ip != null && !ip.equals(normalized) && (ip.equals(network) || normalized.equals(network)
+                && ip.indexOf(':') >= 0 && network.equals(IpLiterals.subnetKey(addressOf(ip)))));
     }
 
     /**
@@ -1730,9 +1837,9 @@ public final class BanService {
     // -----------------------------------------------------------------------
 
     /**
-     * The stored/enforced key of a ban target: v4 stays the exact (canonical)
+     * The stored/enforced key of a ban target ({@link ProtectedVisitors#keyOf}): v4 stays the exact (canonical)
      * address, a v6 address (or an already-keyed {@code <network>/64}) becomes
-     * its canonical /64 CIDR string.
+     * its canonical /64 CIDR string, or stays itself in a /64 shared with a server of ours.
      *
      * @return the normalized key, or null when the value is not bannable text
      */
@@ -1745,7 +1852,7 @@ public final class BanService {
             return network != null && network.length == 16
                 ? IpLiterals.formatV6Subnet(network) : null;
         }
-        return IpLiterals.subnetKey(trimmed);
+        return ProtectedVisitors.keyOf(trimmed);
     }
 
     /**
@@ -1754,8 +1861,8 @@ public final class BanService {
      * the {@code security.never_ban} allowlist, every linked server) -- a
      * poisoned or misread client IP must not be able to firewall the operator
      * (or the server itself) out. The literal pre-check guarantees no DNS
-     * lookup ever happens on this path. A v6 target is judged as its whole
-     * /64: one protected address inside the range vetoes the range.
+     * lookup ever happens on this path. A whole /64 is refused for one
+     * protected address inside it.
      *
      * @return a refusal reason for the log, or null when the IP may be banned
      */
@@ -1772,8 +1879,10 @@ public final class BanService {
         String key = normalizeBanTarget(ip);
         int slash = key == null ? -1 : key.indexOf('/');
         byte[] address = IpLiterals.parse(slash < 0 ? key : key.substring(0, slash));
-        return address == null ? HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_not_literal")
-            : ProtectedVisitors.refusal(address);
+        if (address == null) {
+            return HohenheimMicrocopy.VIOLATIONS.of("ban_refusal_not_literal");
+        }
+        return slash < 0 ? ProtectedVisitors.refusal(address) : ProtectedVisitors.refusalOfNetwork(address);
     }
 
     // Per-IP refusal-log throttle so a scanning loop cannot flood the log.
