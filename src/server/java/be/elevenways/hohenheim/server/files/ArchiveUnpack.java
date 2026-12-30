@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.files;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
+import be.elevenways.hohenheim.server.util.PermissionBits;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.server.io.BoundedZip;
 import be.elevenways.zenit.common.validation.Violations;
@@ -297,13 +298,13 @@ final class ArchiveUnpack {
                     }
                     if (entry.kind() == Tar.Kind.DIRECTORY) {
                         if (plan.createdFolders().contains(path) && given.add(path)) {
-                            pending.add(new ArchiveTree.Entry(path, Tar.Kind.DIRECTORY, 0, entry.mode() & 0777,
-                                entry.modified(), ""));
+                            pending.add(new ArchiveTree.Entry(path, Tar.Kind.DIRECTORY, 0,
+                                PermissionBits.unpacked(entry.mode()), entry.modified(), ""));
                         }
                         continue;
                     }
-                    pending.add(new ArchiveTree.Entry(path, entry.kind(), entry.size(), entry.mode() & 0777,
-                        entry.modified(), entry.linkTarget()));
+                    pending.add(new ArchiveTree.Entry(path, entry.kind(), entry.size(),
+                        PermissionBits.unpacked(entry.mode()), entry.modified(), entry.linkTarget()));
                 }
                 this.current = pending.removeFirst();
                 return this.current;

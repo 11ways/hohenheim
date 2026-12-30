@@ -92,6 +92,9 @@ public final class BanParts {
     /** The list's state column: enforced, lifted or expired, derived from the stored facts. */
     static final String STATE_COLUMN = "state";
 
+    /** The list's length of a ban, with where it holds when that is not everywhere: the line under its address. */
+    static final String LENGTH_COLUMN = "length";
+
     /** The form-only duration entry's name; it backs no column. */
     private static final String DURATION_NAME = "duration";
 
@@ -152,15 +155,18 @@ public final class BanParts {
         // AIDEV-NOTE: the classification columns are filters too: "which active auto-bans came from the login probe"
         // was a question only answerable by paging.
         TableSpec<Row> table = TableSpec.<Row>builder()
-            // The list reads a ban as the address and why, who blocked it, and until when; which
-            // traffic it refuses, the event that tripped it and when it began stay in the picker and the filters.
+            // The list reads a ban as the address and how long it was banned for, why, who blocked it, and until when;
+            // the event that tripped it and when it began stay in the picker and the filters.
             .column(ColumnSpec.fromField(BanModel.IP).label(HohenheimMicrocopy.BAN.of("address_column"))
-                .filterable().subtext("reason").copyable().build())
-            .column(ColumnSpec.fromField(BanModel.REASON).hidden().build())
+                .filterable().subtext(LENGTH_COLUMN).subtextCounts().copyable().build())
+            // Why has the room the other columns leave and a second line: under the address it was cut after a few
+            // words, and an hour's pause read as a month's ban does.
+            .column(ColumnSpec.fromField(BanModel.REASON).fills().wraps().build())
+            .column(ColumnSpec.virtual(LENGTH_COLUMN, HohenheimMicrocopy.BAN.of("length_column")).hidden().build())
             .column(ColumnSpec.fromField(BanModel.SOURCE).label(HohenheimMicrocopy.BAN.of("by_column")).filterable()
                 .build())
             // WHICH traffic the ban refuses: nearly every row says "Everything", so it stands in the picker, the
-            // filters and the record, never as a badge on each line.
+            // filters and the record, and beside the length where it is less, never as a badge on each line.
             .column(ColumnSpec.fromField(BanModel.SCOPE).filterable().hidden().build())
             // ONE state badge (active / lifted / expired); the `active` filter keeps answering "still enforced?".
             .column(ColumnSpec.virtual(STATE_COLUMN, HohenheimMicrocopy.BAN.of("state"))
@@ -225,6 +231,10 @@ public final class BanParts {
                     filter -> BanModel.BLOCKED_NOW.equals(filter) ? HohenheimMicrocopy.BAN.of("blocked_now") : null)
                 .computed(Objects.requireNonNull(table.column(STATE_COLUMN)), (ban, request) ->
                     StateLineCell.of(BanState.of(ban, Now.instant()), null))
+                .computed(Objects.requireNonNull(table.column(LENGTH_COLUMN)), (ban, request) -> {
+                    Microcopy length = lengthOf(ban);
+                    return length == null ? "" : CmsSupport.resolvedTextOrDefault(length);
+                })
                 // Under the list: who is close to being blocked, and who never is.
                 .widgetsBelow(BanParts::belowList)
                 .build())
@@ -371,6 +381,37 @@ public final class BanParts {
             return cause == null ? null : CmsSupport.resolvedText(cause);
         }
         return null;
+    }
+
+    /**
+     * How long the ban was made for, a lifted one too, and what alone it refuses where that is not everything:
+     * "30 days", "1 hour, SSH". One Hohenheim itself ended or judged again reads as long as it then held.
+     *
+     * @return null for a ban whose making was not stored
+     */
+    static @Nullable Microcopy lengthOf(@NonNull Row ban) {
+        Instant made = ban.get(BanModel.CREATED_AT);
+        Instant ends = ban.get(BanModel.EXPIRES_AT);
+        if (made == null) {
+            return null;
+        }
+        // The end is counted from a moment before the row is stamped: to the nearest minute, an hour is an hour.
+        Microcopy length = ends == null ? HohenheimMicrocopy.BAN.of("duration_permanent")
+            : wordsOf(Duration.between(made, ends).plusSeconds(30).toMinutes());
+        BanScope scope = BanScope.fromToken(ban.get(BanModel.SCOPE));
+        return scope == null || scope == BanScope.EVERYTHING ? length
+            : HohenheimMicrocopy.BAN.of("length_narrow").withArg("length", length).withArg("scope", scope.label());
+    }
+
+    /** @return a length in whole days or whole hours where it is that, never rounded to them */
+    private static @NonNull Microcopy wordsOf(long minutes) {
+        if (minutes > 0 && minutes % Duration.ofDays(1).toMinutes() == 0) {
+            return HohenheimMicrocopy.BAN.of("length_days").withArg("count", Duration.ofMinutes(minutes).toDays());
+        }
+        if (minutes > 0 && minutes % Duration.ofHours(1).toMinutes() == 0) {
+            return HohenheimMicrocopy.BAN.of("length_hours").withArg("count", Duration.ofMinutes(minutes).toHours());
+        }
+        return HohenheimMicrocopy.BAN.of("length").withArg("length", Duration.ofMinutes(minutes));
     }
 
     private static @Nullable String eventLabel(@NonNull Row ban) {

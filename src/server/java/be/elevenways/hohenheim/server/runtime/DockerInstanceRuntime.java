@@ -1984,7 +1984,14 @@ public final class DockerInstanceRuntime
         + " -exec sh -c 'stat -c \"%f %s %Y %u %g %n\" \"$@\"; exit 0' hohenheim-list {} +";
     /** One path's line in the listing's own format ({@link #parseListLine}), what a single stat reads its owner from. */
     private static final String STAT_SCRIPT = "stat -c \"%f %s %Y %u %g %n\" \"$HH_FM_PATH\"";
-    private static final String MKDIR_SCRIPT = "mkdir \"$HH_FM_PATH\"";
+    /**
+     * AIDEV-NOTE: the exec runs as the image's user, root for every image that drops to its own user as it starts, so
+     * a folder made in that app's volume was root's and the app could not write in it (found 2026-12-30). It is given
+     * to the owner of the folder it is made in, as a written file is; a user who may not give it away keeps it, the
+     * app's own.
+     */
+    private static final String MKDIR_SCRIPT = "mkdir \"$HH_FM_PATH\" || exit 1;"
+        + " chown \"$(stat -c '%u:%g' \"$HH_FM_PARENT\")\" \"$HH_FM_PATH\" 2>/dev/null; exit 0";
     /**
      * A rename that never moves anything INTO a folder standing at the target: a plain {@code mv} onto a directory (or a
      * link to one) descends into it, so a folder made there between the caller's check and the move would receive the
@@ -2450,7 +2457,7 @@ public final class DockerInstanceRuntime
     public void makeDirectory(@NonNull String handle, @NonNull String path,
                               @NonNull Map<String, String> ownerLabels) throws IOException {
         requireOurs(handle, ownerLabels, "create a directory in");
-        runFileScript(handle, MKDIR_SCRIPT, Map.of("HH_FM_PATH", path));
+        runFileScript(handle, MKDIR_SCRIPT, Map.of("HH_FM_PATH", path, "HH_FM_PARENT", PosixPaths.parentOf(path)));
     }
 
     @Override

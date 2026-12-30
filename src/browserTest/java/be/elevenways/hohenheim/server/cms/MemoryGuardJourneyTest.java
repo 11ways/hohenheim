@@ -9,6 +9,7 @@ import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -19,10 +20,12 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.task.KeepSshPenalties;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.NodeRoles;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.TrafficFixtures;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -46,6 +49,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -342,11 +346,46 @@ class MemoryGuardJourneyTest extends HohenheimHttpTestBase {
             HostAlerts.of(server).judge("proof", trouble, UsageTrouble.Strain::ofToken, "proof",
                 () -> new HostAlerts.Alarm(NotificationEvents.MEMORY_SHORT, Microcopy.literal("proof"), null), null);
             assertThat(HostAlerts.of(server).judged("proof")).as("step 7: said and moved").isEqualTo("warning");
+
+            // 8. A Hohenheim that runs no apps (Kuifje: proxy, DNS and firewall) reads no server every minute. Its page
+            //    says that nothing is known of the guard, its first minute starts it, and one refused needs attention.
+            Set<Role> booted = NodeRoles.declared();
+            Duration offset = Now.offset();
+            cleanUp.push(() -> Now.setOffset(offset));
+            cleanUp.push(() -> NodeRoles.declare(booted));
+            NodeRoles.declare(EnumSet.of(Role.PROXY, Role.DNS, Role.FIREWALL));
+            int bare = machine("guard-bare-" + tag, cleanUp);
+            Guard alone = new Guard();
+            HostShell.SHELLS.install(one -> one != null && Objects.equals(one.get(HostModel.ID), bare) ? alone
+                : (script, timeout) -> new HostShell.Result(1, "not on this machine"));
+            assertThat(absence(bare)).as("step 8").isEqualTo("Not known: this server has not answered yet");
+            assertThat(line(bare, operator)).as("step 8").contains("whether it does is not known");
+            KeepSshPenalties.sweep();
+            assertThat(alone.calls).as("step 8: THE ASSERTION").containsExactly("write on");
+            assertThat(alone.list).as("step 8: no apps").isEmpty();
+            assertThat(line(bare, operator)).as("step 8").startsWith("Memory guard: on");
+            assertThat(absence(bare)).as("step 8: it runs").isNull();
+            alone.refusal = "this kernel counts no pressure";
+            Now.setOffset(Now.offset().plusHours(1));
+            KeepSshPenalties.sweep();
+            assertThat(AttentionCollector.hosts().stream().filter(item -> item.title().key()
+                .equals("server_memory_guard_down")).map(item -> CoolingWorld.say(item.detail())).toList())
+                .as("step 8: refused").singleElement().asString().contains(alone.refusal);
+            assertThat(judged(bare)).as("step 8: alerted").isEqualTo("warning");
+            assertThat(absence(bare)).as("step 8: said by the trouble on its page").isNull();
+            MemoryGuard.SWITCH.switchTo(CoolingWorld.server(bare), false);
+            assertThat(absence(bare)).as("step 8: off").isEqualTo("Switched off");
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();
             }
         }
+    }
+
+    /** @return what the server's page says of a guard that does not run, null for nothing */
+    private static String absence(int serverId) {
+        Microcopy words = MemoryGuard.absence(CoolingWorld.server(serverId), Now.instant());
+        return words == null ? null : CoolingWorld.say(words);
     }
 
     private static String event(long at, String outcome, String app) {

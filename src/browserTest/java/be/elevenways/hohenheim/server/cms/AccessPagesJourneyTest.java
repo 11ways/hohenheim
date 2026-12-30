@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.security.BanState;
 import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.DataDirectory;
@@ -109,6 +110,27 @@ class AccessPagesJourneyTest extends HohenheimHttpTestBase {
         assertThat(now).as("step 1: a lifted block stays out of the default view").doesNotContain("203.0.113.42");
         assertThat(now.replaceAll("<[^>]+>", " ")).as("step 1: the columns read address, by and until")
             .containsPattern("\\bAddress\\b").containsPattern("\\bBy\\b").containsPattern("\\bUntil\\b");
+        // 1b. How long each was banned for, and where when that is not everywhere, stands under its address; the
+        //     reason has a column of its own, so an hour's pause of SSH and a month's ban of everything differ.
+        Instant made = Now.instant();
+        Row pause = ban("203.0.113.46", "Tried a user name nobody has here", true);
+        pause.set(BanModel.SCOPE, BanScope.SSH.token());
+        pause.set(BanModel.CREATED_AT, made);
+        pause.set(BanModel.EXPIRES_AT, made.plus(Duration.ofHours(1)).minusMillis(40));
+        Models.get(BanModel.class).save(pause);
+        Row month = ban("203.0.113.47", "Asked 26 times for names this server does not serve", true);
+        month.set(BanModel.SCOPE, BanScope.EVERYTHING.token());
+        month.set(BanModel.CREATED_AT, made);
+        month.set(BanModel.EXPIRES_AT, made.plus(Duration.ofDays(30)).minusMillis(40));
+        Models.get(BanModel.class).save(month);
+        String lengths = adminGet("/admin/bans").body().replaceAll("(?s)<script.*?</script>", "")
+            .replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ");
+        assertThat(lengths).as("step 1b: THE ASSERTION, an hour of SSH alone, and why")
+            .containsPattern("203\\.0\\.113\\.46 1 hour, SSH .{0,40}Tried a user name nobody has here");
+        assertThat(lengths).as("step 1b: THE ASSERTION, a month of everything, and why")
+            .containsPattern("203\\.0\\.113\\.47 30 days .{0,40}Asked 26 times for names this server does not serve");
+        assertThat(lengths).as("step 1b: one without an end").containsPattern("203\\.0\\.113\\.44 Permanent");
+
 
         // 2. An automatic block stored with the old score line reads as what tipped it in the current style, from its
         //    stored event type: never as a score, never as "Went over the limit for".

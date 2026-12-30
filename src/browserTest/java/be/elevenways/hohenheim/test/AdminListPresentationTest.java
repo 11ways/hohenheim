@@ -222,24 +222,23 @@ class AdminListPresentationTest extends HohenheimHttpTestBase {
 
         String body = adminGet("/admin/bans?text=203.0.113.201").body();
 
-        // 1. The cell IS a composite: the address with the reason under it.
+        // 1. The cell IS a composite: the address with how long it was banned for under it.
         assertThat(body).as("step 1: the address cell renders both halves")
             .contains("cms-cell-composite")
-            .contains("cms-cell-subtext")
-            .contains("wavea ban reason");
+            .contains("cms-cell-subtext");
+        assertThat(body.replaceAll("<[^>]+>", " ")).as("step 1: the second half is the length")
+            .containsPattern("203\\.0\\.113\\.201\\s+Permanent");
 
         // 2. The chip exists on that column.
         assertThat(body).as("step 2: the address column offers a copy chip")
             .contains("cms-cell-copy");
 
-        // 3. And it carries the bare address -- not the composite, not the reason.
+        // 3. And it carries the bare address -- not the composite, not the length.
         assertThat(body)
             .as("step 3: the chip copies the raw stored address")
             .contains("value=\"203.0.113.201\"");
-        int chip = body.indexOf("cms-cell-copy");
-        assertThat(body.substring(chip, Math.min(body.length(), chip + 400)))
-            .as("step 3: and nothing of the rendered second line rides along with it")
-            .doesNotContain("wavea ban reason");
+        assertThat(body).as("step 3: and nothing of the rendered second line rides along with it")
+            .doesNotContain("value=\"203.0.113.201 ");
     }
 
     /**

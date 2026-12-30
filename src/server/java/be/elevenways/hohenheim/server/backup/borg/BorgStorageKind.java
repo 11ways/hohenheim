@@ -229,10 +229,12 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
 
     @Override
     public void judge(@NonNull Map<String, Object> settings) {
+        String address = String.valueOf(settings.get(ADDRESS.getName()));
         try {
-            BorgAddress.parse(String.valueOf(settings.get(ADDRESS.getName())));
+            BorgAddress.parse(address);
         } catch (IllegalArgumentException unreadable) {
-            throw Violations.ofField(ADDRESS.getName(), null, COPY.of("borg_address_invalid"));
+            throw Violations.ofField(ADDRESS.getName(), null, COPY.of(BorgAddress.namesIpv6(address)
+                ? "borg_address_ipv6" : "borg_address_invalid"));
         }
         String key = textOf(settings.get(PRIVATE_KEY.getName()));
         if (key != null) {

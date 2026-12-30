@@ -161,14 +161,14 @@ class SshPasswordsJourneyTest extends HohenheimHttpTestBase {
             other.older = true;
             HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), again) ? other
                 : server != null && Objects.equals(server.get(HostModel.ID), id) ? box : real.of(server));
-            UsageTrouble.settleSsh(again, Now.instant());
-            UsageTrouble.settleSsh(again, Now.instant());
+            UsageTrouble.settleUnread(again, Now.instant());
+            UsageTrouble.settleUnread(again, Now.instant());
             assertThat(other.calls).as("step 9: " + KeepSshPenalties.class.getSimpleName()).containsExactly("auto");
             assertThat(attention(again)).as("step 9").isEmpty();
             other.older = false;
             HostPreflight.storeCheck(CoolingWorld.server(again), PrivilegedHelperCheck.NAME, PrivilegedHelperCheck.of(
                 new PrivilegedHelper.Standing(PrivilegedHelper.Verb.SSH_PASSWORDS.since()), "level it"));
-            UsageTrouble.settleSsh(again, Now.instant());
+            UsageTrouble.settleUnread(again, Now.instant());
             assertThat(line(again, operator)).as("step 9: a newer helper is told at once").startsWith(
                 "Passwords over SSH: asked for and all refused");
         } finally {

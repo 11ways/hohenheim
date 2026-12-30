@@ -402,16 +402,17 @@ public final class ArtifactDeploys {
                     "artifact_interrupted");
                 continue;
             }
-            BootSettle.underBorrowedHostLease(HostLeases.production(),
-                HostModel.canonicalHostId(application.get(InstanceModel.HOST_ID)), () -> {
-                    InstanceOperationLock.production().exclusive(applicationId,
+            // The claim of a stored record: a deleted application has no live one to hold.
+            settling(applicationId, () -> BootSettle.underBorrowedHostLease(HostLeases.production(),
+                HostModel.canonicalHostId(application.get(InstanceModel.HOST_ID)), () ->
+                    InstanceOperationLock.production().exclusiveStored(applicationId,
                             InstanceOperationLock.Contention.QUEUE, () -> {
                         finish(operation, ArtifactOperationModel.LIFECYCLE.stored(OperationStatus.INTERRUPTED),
                             "artifact_interrupted");
                         cleanupUploads(directoryFor(applicationId).toPath().resolve("uploads"),
                                 BootSettle.processStart());
-                    });
-                });
+                        return null;
+                    })));
         }
         // A killed HTTP upload has no receipt yet. Reclaim those too, under the same host fence.
         for (Row application : Models.get(InstanceModel.class).find().withTrashed()
@@ -419,9 +420,18 @@ public final class ArtifactDeploys {
             int applicationId = application.get(InstanceModel.ID);
             Path uploads = directoryFor(applicationId).toPath().resolve("uploads");
             if (!Files.isDirectory(uploads)) continue;
-            BootSettle.underBorrowedHostLease(HostLeases.production(),
+            settling(applicationId, () -> BootSettle.underBorrowedHostLease(HostLeases.production(),
                 HostModel.canonicalHostId(application.get(InstanceModel.HOST_ID)), () ->
-                    cleanupUploads(uploads, BootSettle.processStart()));
+                    cleanupUploads(uploads, BootSettle.processStart())));
+        }
+    }
+
+    /** Runs one application's part of a start's sweep; its failure is logged and never keeps the next from its own. */
+    private static void settling(int applicationId, @NonNull Runnable part) {
+        try {
+            part.run();
+        } catch (RuntimeException failed) {
+            Blast.log("ARTIFACT: the start left application", applicationId, "as it was -", failed.getMessage());
         }
     }
 
@@ -477,13 +487,13 @@ public final class ArtifactDeploys {
     }
 
     /**
-     * Removes the {@link #superseded} programs of an application, its claim held so no deploy, roll back or backup
-     * reads one meanwhile; one the disk keeps is logged, and is removed with the next.
+     * Removes the {@link #superseded} programs of an application, a deleted one's too, its claim held so no deploy,
+     * roll back or backup reads one meanwhile; one the disk keeps is logged, and is removed with the next.
      *
      * @return how many were removed
      */
     static int removeSuperseded(int applicationId) {
-        return InstanceOperationLock.production().exclusive(applicationId,
+        return InstanceOperationLock.production().exclusiveStored(applicationId,
                 InstanceOperationLock.Contention.QUEUE, () -> {
             int removed = 0;
             try {
@@ -504,16 +514,17 @@ public final class ArtifactDeploys {
 
     /**
      * {@link #removeSuperseded} for every application of this server, deleted ones too: what an earlier version left.
-     * Runs once the interrupted releases are settled, so what serves is known.
+     * Runs once the interrupted releases are settled, so what serves is known. A deleted one keeps the accepted
+     * program, which its restore builds from, until it is deleted for good ({@link #discard}).
      */
     public static void removeSupersededOfAll() {
         for (Row application : Models.get(InstanceModel.class).find().withTrashed()
                 .where(InstanceModel.KIND.eq("hohenheim:application")).all()) {
             int applicationId = application.get(InstanceModel.ID);
             if (!Files.isDirectory(directoryFor(applicationId).toPath().resolve("sha256"))) continue;
-            BootSettle.underBorrowedHostLease(HostLeases.production(),
+            settling(applicationId, () -> BootSettle.underBorrowedHostLease(HostLeases.production(),
                 HostModel.canonicalHostId(application.get(InstanceModel.HOST_ID)), () ->
-                    removeSuperseded(applicationId));
+                    removeSuperseded(applicationId)));
         }
     }
 

@@ -123,7 +123,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("83 21df078d56134d07aeffc2cc97f2f9471f7ea0980f89cba3c1150a22bfa1aeb7");
+            .isEqualTo("84 19614a06d3090379778cd9e60d4f6465606a84ee7fa248215569e2050e9369a8");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -714,6 +714,22 @@ class PrivilegedHelperDriftTest {
         } finally {
             Files.setPosixFilePermissions(area.resolve("2"), PosixFilePermissions.fromString("rwx------"));
         }
+
+        // 34. (2026-12-30) Helper 84: OpenSSH 10.6 spells the keywords of sshd -T as its manual does, older ones in
+        //     lower case. Read case and all, a server exempting every address was said to exempt nothing.
+        int answers = body.indexOf("\nsshd_answers() {\n");
+        String answered = body.substring(answers, body.indexOf("\n}\n", answers) + 3);
+        for (String[] spelled : new String[][] {{"PerSourcePenaltyExemptList", "PerSourcePenalties"},
+                {"persourcepenaltyexemptlist", "persourcepenalties"}}) {
+            assertThat(HostShell.local().run("sshd() { printf '%s\\n' '" + spelled[0] + " 10.0.0.0/8,FE80::/10' '"
+                    + spelled[1] + " crash:90'; }" + answered + "sshd_answers").text().strip())
+                .as("step 34: one spelling, its values as they are")
+                .isEqualTo("persourcepenaltyexemptlist 10.0.0.0/8,FE80::/10\npersourcepenalties crash:90");
+        }
+        assertThat(HostShell.local().run("sshd() { echo '/etc/ssh/sshd_config: Bad option'; return 255; }" + answered
+                + "sshd_answers || echo failed").text().strip()).as("step 34: a refusal fails, in sshd's words")
+            .isEqualTo("/etc/ssh/sshd_config: Bad option\nfailed");
+        assertThat(body).as("step 34: and nothing else reads sshd -T").containsOnlyOnce("$(sshd -T");
 
         // 35. (H1, 2026-12-16) Helper 56: ssh-penalties writes the one drop-in SshPenalties.FILE and takes away the
         //     interim file and nothing else, sshd checks the whole configuration before the reload, and a check or a

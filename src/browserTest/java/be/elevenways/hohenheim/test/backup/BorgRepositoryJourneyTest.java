@@ -382,6 +382,13 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(asked.text()).as("step 1: the key to confirm").contains(HostKeys.keyLineOf(
                 Objects.requireNonNull(hostKey)).split(" ")[1]);
             assertThat(named(name)).as("step 1: nothing saved").isNull();
+            // 1b. A server named by an IPv6 address, in brackets or not, is refused saying what to give instead.
+            for (String ipv6 : List.of("ssh://root@2001:db8::5/./x", "ssh://root@[2001:db8::5]:2222/x")) {
+                assertThat(admin.call("backup_target_set", Map.of("name", name, "kind", "borg", "settings",
+                    Map.of("address", ipv6))).text()).as("step 1b: " + ipv6)
+                    .contains("over IPv4 only. Give the server's host name or its IPv4 address");
+            }
+
 
             // 2. Confirmed, but Hohenheim's key is not let in yet: refused, saying which key to add.
             McpHttpSession.Answer refused = admin.call("backup_target_set", Map.of("name", name, "kind", "borg",

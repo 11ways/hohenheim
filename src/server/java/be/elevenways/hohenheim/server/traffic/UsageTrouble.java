@@ -372,20 +372,10 @@ public final class UsageTrouble {
         } catch (RuntimeException unsettled) {
             Blast.log("LOOP FILES: could not settle those of", server.get(HostModel.NAME), "-", unsettled);
         }
-        // Its sshd told the addresses never banned, where due; one that cannot be told never stops the minute.
-        try {
-            SshPenalties.settle(server, at);
-        } catch (RuntimeException untold) {
-            Blast.log("SSH PENALTIES: could not settle the sshd of", server.get(HostModel.NAME), "-", untold);
-        }
+        settlePenalties(server, at);
         // Its sshd made to refuse every password it asks for, where due; never stops the minute.
         settlePasswords(server, at);
-        // Its memory guard told the apps, and what it did told on; one that cannot be asked never stops the minute.
-        try {
-            MemoryGuard.settle(server, at);
-        } catch (RuntimeException unasked) {
-            Blast.log("MEMORY GUARD: could not settle", server.get(HostModel.NAME), "-", unasked);
-        }
+        settleGuard(server, at);
         AtomicReference<Judgement> judged = new AtomicReference<>();
         List<Finding> before = new ArrayList<>();
         Row saved = ServerRecords.change(serverId, stored -> {
@@ -404,45 +394,68 @@ public final class UsageTrouble {
     }
 
     /**
-     * The sshd's share of {@link #settle} alone (its penalties and its passwords), for a Hohenheim that reads no server every minute (KeepSshPenalties):
-     * told where due, its answer recorded, judged and alerted; every other finding stays as stored.
+     * What {@link #settle} does that needs no reading (sshd's penalties and passwords, the memory guard), for a
+     * Hohenheim that reads no server every minute (KeepSshPenalties): told where due, its answer recorded, judged and
+     * alerted; every other finding stays as stored.
      *
-     * AIDEV-NOTE: the ask is a shell call of up to a minute, so its answer goes on the record as it stands after it.
+     * AIDEV-NOTE: an ask is a shell call of up to minutes, so its answer goes on the record as it stands after it.
      */
-    public static void settleSsh(int serverId, @NonNull Instant at) {
+    public static void settleUnread(int serverId, @NonNull Instant at) {
         ServerRecords.Pass pass = ServerRecords.Pass.over(serverId);
         if (pass == null) {
             return;
         }
         SshPenalties.State penalties = SshPenalties.stateOf(pass.copy());
         SshPasswords.State passwords = SshPasswords.stateOf(pass.copy());
-        SshPenalties.settle(pass.copy(), at);
+        MemoryGuard.State guard = MemoryGuard.stateOf(pass.copy());
+        settlePenalties(pass.copy(), at);
         settlePasswords(pass.copy(), at);
+        settleGuard(pass.copy(), at);
         if (Objects.equals(penalties, SshPenalties.stateOf(pass.copy()))
-                && Objects.equals(passwords, SshPasswords.stateOf(pass.copy()))) {
+                && Objects.equals(passwords, SshPasswords.stateOf(pass.copy()))
+                && Objects.equals(guard, MemoryGuard.stateOf(pass.copy()))) {
             return;
         }
         List<Finding> before = new ArrayList<>();
-        List<Finding> ssh = new ArrayList<>();
+        List<Finding> unread = new ArrayList<>();
         Row saved = ServerRecords.change(serverId, stored -> {
             pass.putOn(stored, at);
             before.addAll(storedOf(stored));
-            judgeSsh(stored, ssh);
-            judgePasswords(stored, ssh);
-            List<Finding> found = new ArrayList<>(ssh);
-            before.stream().filter(other -> !SSH_RULES.contains(other.rule())).forEach(found::add);
+            judgeSsh(stored, unread);
+            judgePasswords(stored, unread);
+            judgeGuard(stored, at, unread);
+            List<Finding> found = new ArrayList<>(unread);
+            before.stream().filter(other -> !UNREAD_RULES.contains(other.rule())).forEach(found::add);
             record(stored, found, at);
         });
         if (saved != null) {
-            for (Rule rule : SSH_RULES) {
-                moveLatch(HostAlerts.of(saved), rule, ssh.stream().filter(one -> one.rule() == rule).findFirst()
+            for (Rule rule : UNREAD_RULES) {
+                moveLatch(HostAlerts.of(saved), rule, unread.stream().filter(one -> one.rule() == rule).findFirst()
                     .orElse(null), before, saved, at);
             }
         }
     }
 
-    /** What no reading measures: a server's own sshd. */
-    private static final List<Rule> SSH_RULES = List.of(Rule.SSH_PENALTIES, Rule.SSH_PASSWORDS);
+    /** What no reading measures, so it is settled and said under every Hohenheim: a server's own sshd, its memory guard. */
+    private static final List<Rule> UNREAD_RULES = List.of(Rule.SSH_PENALTIES, Rule.SSH_PASSWORDS, Rule.MEMORY_GUARD);
+
+    /** Tells its sshd the addresses never banned, where due; one that cannot be told never stops the minute. */
+    private static void settlePenalties(@NonNull Row server, @NonNull Instant at) {
+        try {
+            SshPenalties.settle(server, at);
+        } catch (RuntimeException untold) {
+            Blast.log("SSH PENALTIES: could not settle the sshd of", server.get(HostModel.NAME), "-", untold);
+        }
+    }
+
+    /** Tells its memory guard the apps, and tells on what it did; one that cannot be asked never stops the minute. */
+    private static void settleGuard(@NonNull Row server, @NonNull Instant at) {
+        try {
+            MemoryGuard.settle(server, at);
+        } catch (RuntimeException unasked) {
+            Blast.log("MEMORY GUARD: could not settle", server.get(HostModel.NAME), "-", unasked);
+        }
+    }
 
     private static void settlePasswords(@NonNull Row server, @NonNull Instant at) {
         try {
@@ -934,7 +947,7 @@ public final class UsageTrouble {
 
     /**
      * @return what the server is in trouble by now: its stored findings while its reading is one of now, and its
-     *         sshd's, which no reading measures, until the machine answers otherwise
+     *         sshd's and memory guard's, which no reading measures, until the machine answers otherwise
      */
     public static @NonNull List<Finding> of(@NonNull Row server) {
         List<Finding> stored = storedOf(server);
@@ -942,7 +955,7 @@ public final class UsageTrouble {
             return stored;
         }
         return stored.stream()
-            .filter(finding -> SSH_RULES.contains(finding.rule()) && SshPenalties.drives(server)).toList();
+            .filter(finding -> UNREAD_RULES.contains(finding.rule()) && SshPenalties.drives(server)).toList();
     }
 
     /** @return the server's findings of one rule now */

@@ -8,7 +8,6 @@ import be.elevenways.zenit.sftp.server.SftpSessionInfo;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.HohenheimSettings;
-import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -17,12 +16,12 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.hohenheim.server.instance.InstanceService;
-import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.security.NftService;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.docker.ContainerFolderRemoval;
 import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.live.LiveLane;
@@ -64,6 +63,7 @@ import org.junit.jupiter.api.Test;
 
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.InstanceFileOperations;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.zenit.auth.server.SshKeys;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
@@ -79,6 +79,7 @@ import java.util.Objects;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
@@ -293,7 +294,7 @@ class SftpJourneyTest {
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 }
-                new InstanceService().destroyWithData(id);
+                new InstanceService().destroy(id);
             });
         } finally {
             String handle = handleRef.get();
@@ -444,9 +445,9 @@ class SftpJourneyTest {
                 tar.addDirectory("linked/d", 0755, 0);
                 tar.addSymlink("linked/d/q", ".", 0);
                 tar.addSymlink("linked/e", "d/q/../..", 0);
-                tar.addDirectory("linked/bin", 0755, 0);
+                tar.addDirectory("linked/bin", 0777, 0);
                 tar.addSymlink("linked/bin/tool", "../lib/tool", 0);
-                tar.addFile("linked/lib/tool", 3, 0755, 0, new ByteArrayInputStream("ok\n".getBytes(
+                tar.addFile("linked/lib/tool", 3, 0777, 0, new ByteArrayInputStream("ok\n".getBytes(
                     StandardCharsets.US_ASCII)));
             }));
         }
@@ -462,6 +463,10 @@ class SftpJourneyTest {
                     names(keyed.sftp(), "/data/world2/linked/lib")))
                 .as("step 4c2: and the link that stays inside is written beside the file it names")
                 .containsExactly(List.of("tool"), List.of("tool"));
+            assertThat(List.of(keyed.sftp().stat("/data/world2/linked/bin").getPermissions() & 0777,
+                    keyed.sftp().stat("/data/world2/linked/lib/tool").getPermissions() & 0777))
+                .as("step 4c2: what an archive packed open to all is its owner's and its group's")
+                .containsExactly(0775, 0775);
         }
 
         // 4d. The files sibling the stopped app's unpack ran through sleeps with no healthcheck of the app's image and
@@ -535,7 +540,7 @@ class SftpJourneyTest {
             assertThat(v6.stat("/data/server.jar").getOwner()).as("step 5b: a version 4+ client's stat of the one"
                 + " file names the owner its listing names").isNotBlank().isEqualTo(listedOwner);
         }
-        new InstanceService().destroyWithData(id);
+        new InstanceService().destroy(id);
     }
 
     /** Starts the app's archive unpack as {@code who}, as the Files tab's Extract here does. */
@@ -694,6 +699,13 @@ class SftpJourneyTest {
             write.sftp().rmdir("/data/made");
             assertThat(inContainer(docker, handle, "test -e /data/made && echo yes || echo no"))
                 .as("step 6: delete and rmdir removed both").isEqualTo("no\n");
+            // 6b. A folder is its parent's owner's, whoever the image runs as: made by the image's root it was root's,
+            //     and the app of the folder around it could not write in it.
+            inContainer(docker, handle, "mkdir /data/theirs && chown 1234:1234 /data/theirs");
+            write.sftp().mkdir("/data/theirs/made");
+            assertThat(inContainer(docker, handle, "stat -c '%u:%g %a' /data/theirs/made").trim())
+                .as("step 6b: THE ASSERTION, owned as the folder it is made in, never open to all")
+                .isEqualTo("1234:1234 755");
 
             // 7. Every change wrote the browser's own history verb, by the writer, with origin sftp.
             List<RecordedChanges.Recorded> rows = RecordedChanges.of(Models.get(InstanceModel.class), id).stream()
@@ -702,6 +714,7 @@ class SftpJourneyTest {
                 .as("step 7: one fact per change, under the file manager's verbs")
                 .containsExactlyInAnyOrder(
                     HohenheimActivityAction.FILES_UPLOAD.id().toString(),
+                    HohenheimActivityAction.FILES_MKDIR.id().toString(),
                     HohenheimActivityAction.FILES_MKDIR.id().toString(),
                     HohenheimActivityAction.FILES_RENAME.id().toString(),
                     HohenheimActivityAction.FILES_DELETE.id().toString(),
@@ -819,7 +832,11 @@ class SftpJourneyTest {
         }
     }
 
-    /** Removes what a test left, its volumes too: a failed one's would be the volume of the next run's same app. */
+    /**
+     * Removes what a test left, its volumes too: a failed one's would be the volume of the next run's same app. They go
+     * through a container, as root: a volume given to an app's user is that user's, and this process, which has no
+     * privileged helper, may not delete a subvolume of another's.
+     */
     private static void cleanup(DockerClient docker, String container, Integer id) {
         if (container == null) {
             return;
@@ -835,7 +852,11 @@ class SftpJourneyTest {
             // a deploy that never reached the network has none to remove
         }
         if (id != null) {
-            Db.run(datasource, () -> InstanceVolumes.destroyAll(id, HostModel.nameOf(HostModel.localHostId())));
+            try {
+                ContainerFolderRemoval.remove(Path.of(VolumeBackends.volumeRoot(), String.valueOf(id)));
+            } catch (IOException left) {
+                throw new UncheckedIOException(left);
+            }
         }
     }
 }

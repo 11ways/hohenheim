@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.mcp;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
@@ -31,6 +32,9 @@ final class HohenheimSiteAccessTools {
 
     /** The protected_path_set choice acting on a signed link's secrets instead of changing the path. */
     static final String SIGNED_LINK_SECRET = "signed_link_secret";
+
+    /** The ban_set flag lifting an address's bans instead of setting one. */
+    private static final String REMOVE = "remove";
 
     private HohenheimSiteAccessTools() {
     }
@@ -86,8 +90,12 @@ final class HohenheimSiteAccessTools {
             .route(AccessWrites.CHANGE_PROVIDER, HohenheimMcpAnswers::changed)
             .build();
         // A ban has no code: its address names it.
-        McpHostTool ban = McpCodeTool.single("ban_set", HohenheimTools.words("mcp_tool_ban_set"),
-            HohenheimTools.writes(), AccessWrites.SET_BAN, HohenheimMcpAnswers::said);
+        McpHostTool ban = McpCodeTool.builder("ban_set", HohenheimTools.words("mcp_tool_ban_set"),
+                HohenheimTools.writes())
+            .flag(REMOVE, HohenheimMicrocopy.HELP.of("ban_set_remove"))
+            .routeWithoutRecord(AccessWrites.SET_BAN, HohenheimMcpAnswers::said, REMOVE, "false")
+            .routeWithoutRecord(AccessWrites.LIFT_BANS, HohenheimMcpAnswers::said, REMOVE, "true")
+            .build();
         return List.of(protectedPath, pathRedirect, revisionMark, accessList, accessRule, provider, ban);
     }
 }

@@ -787,7 +787,10 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
             if (this.nodes.containsKey(path)) {
                 return new ExecOutcome(1, "");
             }
-            this.nodes.put(path, new Node(Kind.DIRECTORY, new byte[0], "", 0755));
+            Node made = new Node(Kind.DIRECTORY, new byte[0], "", 0755);
+            Node parent = this.nodes.get(env.get("HH_FM_PARENT"));
+            made.owner = parent == null ? made.owner : parent.owner;
+            this.nodes.put(path, made);
             this.calls.add("exec:mkdir " + path);
             return new ExecOutcome(0, "");
         }

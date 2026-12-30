@@ -43,6 +43,7 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.LoopDirectIo;
+import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
@@ -266,6 +267,12 @@ public final class HostOverviewState {
         List<WidgetFact> programs = programFacts(server, locales, resolver);
         if (!programs.isEmpty()) {
             state.add(FactListWidget.of(programs));
+        }
+        // Why no guard ends a process when it stands still for memory, where that is no trouble the band says.
+        Microcopy noGuard = MemoryGuard.absence(server, judgedAt);
+        if (noGuard != null) {
+            state.add(FactListWidget.of(List.of(WidgetFact.of(HohenheimMicrocopy.SERVER_OVERVIEW
+                .of("memory_guard_switch").resolve(locales, resolver), noGuard.resolve(locales, resolver)))));
         }
 
         if (!trouble.isEmpty()) {

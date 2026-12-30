@@ -25,7 +25,6 @@ import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.SchemaField;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -74,8 +73,6 @@ public final class AccessWrites {
 
     /** The argument naming the group rule a new rule goes inside. */
     public static final String GROUP = "group";
-
-    private static final String REMOVE = SitePartWrites.REMOVE;
 
     /** A create has no subject to key its command by: the request id alone answers the first result. */
     private static final OperationCommand CREATES = OperationCommand.perVerb().onDatasource("default");
@@ -171,7 +168,7 @@ public final class AccessWrites {
         .command(CmsCommands.TRANSACTIONAL)
         .register();
 
-    /** Bans an address from everything or from less, for a while or for good, or lifts every ban of it in force. */
+    /** Bans an address from everything or from less, for a while or for good. */
     public static final Operation<Void, OperationInput.Values, Microcopy> SET_BAN = Operation.declare(
             HohenheimIds.id("set_ban"))
         .label(HohenheimMicrocopy.HOHENHEIM.of("set_ban"))
@@ -188,12 +185,26 @@ public final class AccessWrites {
                 HohenheimMicrocopy.HELP.of("ban_set_duration")))
             .add(PanelRecordWrites.wordEntry(BanParts.REFUSES.getName(), BanParts.REFUSES,
                 HohenheimMicrocopy.HELP.of("ban_set_scope")))
-            .add(Plain.of(BooleanField.builder(REMOVE).defaultValue(false)
-                .help(HohenheimMicrocopy.HELP.of("ban_set_remove")).build()))
             .build()))
         .result(Microcopy.class)
-        // The firewall is programmed after the ban's own transaction commits (BanService.banAgain), and a lift as the
-        // Lift button's own command runs.
+        // The firewall is programmed after the ban's own transaction commits (BanService.banAgain).
+        .command(CREATES.execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .register();
+
+    /** Lifts every ban of an address in force, whatever it refuses, as the Lift button lifts one: told as that is. */
+    public static final Operation<Void, OperationInput.Values, Microcopy> LIFT_BANS = Operation.declare(
+            HohenheimIds.id("lift_bans"))
+        .label(HohenheimMicrocopy.HOHENHEIM.of("lift_bans"))
+        .description(HohenheimMicrocopy.HOHENHEIM.of("lift_bans_description"))
+        .happened(OperationSentences.of("lift_ban"))
+        .noSubject()
+        .gate(HohenheimSources.OPERATOR)
+        .input(OperationInput.derived(FormSpec.builder()
+            .add(Plain.of(StringField.builder(BanModel.IP.getName()).required()
+                .help(HohenheimMicrocopy.HELP.of("ban_set_ip")).build()))
+            .build()))
+        .result(Microcopy.class)
+        // As the Lift button's own command runs.
         .command(CREATES.execution(CommandExecution.OUTSIDE_TRANSACTION))
         .register();
 
@@ -213,6 +224,8 @@ public final class AccessWrites {
                 Objects.requireNonNull(call.access(), "a change has its caller")));
         OperationHandlers.attach(SET_BAN).handle(call -> banSet(Objects.requireNonNull(call.input()),
             Objects.requireNonNull(call.access(), "a ban has its caller")));
+        OperationHandlers.attach(LIFT_BANS).handle(call -> bansLifted(Objects.requireNonNull(call.input()),
+            Objects.requireNonNull(call.access(), "a lift has its caller")));
     }
 
     private AccessWrites() {
@@ -515,29 +528,14 @@ public final class AccessWrites {
     /**
      * Bans the address anew as the Bans page's form bans it, its bans in force that refuse any of the same traffic
      * lifted in the same step so its end is the one asked and it is never unbanned between the two
-     * (BanService.banAgain), or lifts every ban of it in force, whatever it refuses, as the Lift button does.
+     * (BanService.banAgain).
      *
-     * @return when the ban ends, or what was lifted, in the reader's words
-     * @throws Violations for an address no ban may block, or a reason given with remove
+     * @return when the ban ends, in the reader's words
+     * @throws Violations for an address no ban may block
      */
     private static @NonNull Microcopy banSet(OperationInput.@NonNull Values input, @NonNull AccessContext caller) {
-        String ip = Objects.toString(Texts.trimmedOrNull(input.get(BanModel.IP.getName())), "");
+        String ip = addressOf(input);
         String who = caller.principal().displayName();
-        if (Boolean.TRUE.equals(input.get(REMOVE))) {
-            Object reason = input.get(BanModel.REASON.getName());
-            if (reason != null) {
-                throw Violations.ofField(BanModel.REASON.getName(), reason,
-                    HohenheimMicrocopy.VIOLATIONS.of("ban_set_remove_reason"));
-            }
-            List<Row> blocking = BanService.INSTANCE.blockingNow(ip);
-            for (Row ban : blocking) BanService.INSTANCE.lift(ban, who);
-            Microcopy listed = ListedWords.of(ip);
-            if (listed != null) {
-                return HohenheimMicrocopy.HOHENHEIM.of("ban_set_listed").withArg("ip", ip).withArg("listed", listed);
-            }
-            return HohenheimMicrocopy.HOHENHEIM.of(blocking.isEmpty() ? "ban_set_nothing" : "ban_set_lifted")
-                .withArg("ip", ip);
-        }
         // Refused before anything is written, so a refused ban leaves the address as it was.
         BanParts.requireBannable(ip, input.get(BanParts.REFUSES.getName()));
         Row ban = BanParts.banAgain(ip, input.get(BanModel.REASON.getName()), input.get(BanParts.DURATION.getName()),
@@ -546,5 +544,26 @@ public final class AccessWrites {
         String banned = Objects.toString(ban.get(BanModel.IP), ip);
         return ends == null ? HohenheimMicrocopy.HOHENHEIM.of("ban_set_for_good").withArg("ip", banned)
             : HohenheimMicrocopy.HOHENHEIM.of("ban_set_until").withArg("ip", banned).withArg("until", ends);
+    }
+
+    /**
+     * Lifts every ban of the address in force, whatever it refuses, as the Lift button does.
+     *
+     * @return what was lifted, in the reader's words
+     */
+    private static @NonNull Microcopy bansLifted(OperationInput.@NonNull Values input, @NonNull AccessContext caller) {
+        String ip = addressOf(input);
+        List<Row> blocking = BanService.INSTANCE.blockingNow(ip);
+        for (Row ban : blocking) BanService.INSTANCE.lift(ban, caller.principal().displayName());
+        Microcopy listed = ListedWords.of(ip);
+        if (listed != null) {
+            return HohenheimMicrocopy.HOHENHEIM.of("ban_set_listed").withArg("ip", ip).withArg("listed", listed);
+        }
+        return HohenheimMicrocopy.HOHENHEIM.of(blocking.isEmpty() ? "ban_set_nothing" : "ban_set_lifted")
+            .withArg("ip", ip);
+    }
+
+    private static @NonNull String addressOf(OperationInput.@NonNull Values input) {
+        return Objects.toString(Texts.trimmedOrNull(input.get(BanModel.IP.getName())), "");
     }
 }

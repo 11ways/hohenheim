@@ -25,7 +25,9 @@ import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.history.ActionModel;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.server.devtunnel.DevTunnelClient;
 import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -359,6 +361,13 @@ class HohenheimSiteAccessToolsTest extends HohenheimHttpTestBase {
                 .satisfies(ban -> assertThat(ban.get(BanModel.SCOPE)).isEqualTo(BanScope.SSH.token()));
             assertThat(admin.call("ban_set", Map.of("ip", BANNED, "remove", true)).text()).as("step 11: lifted")
                 .contains("lifted");
+            RecordedChanges.Recorded lift = RecordedChanges.of(Models.get(BanModel.class),
+                Models.get(BanModel.class).find().where(BanModel.IP.eq(BANNED)).orderBy(BanModel.ID, SortOrder.DESC)
+                    .first().get(BanModel.ID)).getLast();
+            assertThat(RecordedChanges.heading(lift.action().get(ActionModel.ID), "en"))
+                .as("step 11: THE ASSERTION, told as a lift, never as a ban set").endsWith("lifted the ban on " + BANNED);
+            assertThat(admin.call("ban_set", Map.of("ip", BANNED, "remove", true, "reason", "welcome")).error())
+                .as("step 11: a lift takes no reason").isTrue();
             assertThat(admin.call("ban_set", Map.of("ip", BANNED, "remove", true)).text()).as("step 11: nothing")
                 .contains("Nothing bans");
             McpHttpSession.Answer own = admin.call("ban_set", Map.of("ip", "127.0.0.1"));

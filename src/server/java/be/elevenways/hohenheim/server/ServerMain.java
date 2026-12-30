@@ -355,17 +355,28 @@ public class ServerMain {
         // never replaced), a half-flipped switch is completed and a lost drain is
         // finished. Virtual thread for the same reason as the stack sweep: it
         // does live daemon work and must never hold the listeners off the wire.
-        recover(() -> {
-            ArtifactDeploys.recoverInterrupted();
-            ReleaseEngine.recoverInterrupted();
-            // Its programs follow the releases kept, which the recovery above settled.
-            ArtifactDeploys.removeSupersededOfAll();
+        recover(() -> oneAfterAnother(
+            ArtifactDeploys::recoverInterrupted,
+            ReleaseEngine::recoverInterrupted,
+            // Its programs follow the releases kept, which the recovery above settled; one it could not settle still
+            // has its rows, and no program a row names is removed.
+            ArtifactDeploys::removeSupersededOfAll,
             // After the recovery it depends on: what serves is settled, so the containers taking their image from an
             // app that a stop left behind a switch are restarted on it now.
-            AppImageFollowers.convergeAll();
-        });
+            AppImageFollowers::convergeAll));
         // Preview lifetimes are one-shot record schedules: a deadline missed
         // while down fires at the framework sweeper's next pass, no boot sweep.
+    }
+
+    /** Runs sweeps that need each other's order, never each other's success: one that fails is logged, the next runs. */
+    private static void oneAfterAnother(@NonNull Runnable... sweeps) {
+        for (Runnable sweep : sweeps) {
+            try {
+                sweep.run();
+            } catch (RuntimeException failed) {
+                Blast.log("HOHENHEIM: a boot recovery sweep failed, the next one runs -", failed);
+            }
+        }
     }
 
     /** Queues one recovery sweep of this boot on {@link #BOOT_RECOVERY}; its failure is logged when it ends. */

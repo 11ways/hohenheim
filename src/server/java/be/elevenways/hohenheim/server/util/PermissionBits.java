@@ -29,6 +29,14 @@ public final class PermissionBits {
     }
 
     /**
+     * The permission bits of a file or folder an archive brings, never open for anyone to change: what a packed
+     * {@code chmod 777} leaves is its owner's and its group's.
+     */
+    public static int unpacked(int mode) {
+        return mode & 0775;
+    }
+
+    /**
      * The permission bits of {@code mode} as a JDK set; type and special bits drop.
      *
      * AIDEV-NOTE: relies on {@link PosixFilePermission}'s declared order (owner rwx, group rwx, others rwx), which

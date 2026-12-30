@@ -1382,6 +1382,9 @@ class ApplicationReleaseContractTest {
     void anAppOfUploadedProgramsTellsWhyOneWasRefusedAndThatItWasRolledBackJourney() {
         Db.run(datasource, () -> {
             HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+            // An app deleted earlier, met first by a start's clean-up (step 10).
+            int deletedId = application("deleted-programs");
+            InstanceModel.SOFT_DELETE.trash(Models.get(InstanceModel.class).findById(deletedId));
             int applicationId = application("uploaded-programs");
             Row runtime = Models.get(RuntimeImageModel.class).createEmptyRow();
             runtime.set(RuntimeImageModel.NAME, "uploaded-programs-runtime");
@@ -1520,7 +1523,8 @@ class ApplicationReleaseContractTest {
 
                 // 10. (2026-12-30: 270 programs of 49 GB on one server) The refused program and those an earlier
                 //     version left are what the clean-up of a start names and removes; the serving release's and the
-                //     one a roll back returns to stay, and that roll back still works.
+                //     one a roll back returns to stay, and that roll back still works. A deleted app met before it
+                //     ended that clean-up for every app after it, and the restarts after it: its programs go too.
                 Path programs = ArtifactDeploys.directoryFor(applicationId).toPath().resolve("sha256");
                 try {
                     Path left = Files.createDirectories(programs.resolve("0".repeat(64)));
@@ -1534,7 +1538,11 @@ class ApplicationReleaseContractTest {
                     System.out.println("Superseded programs, named and not yet removed: " + goes);
                     assertThat(goes).as("step 10: the dry list: the old one and the refused one").hasSize(2)
                         .contains(left).doesNotContainAnyElementsOf(kept).allMatch(Files::exists);
+                    Path ofDeleted = Files.createDirectories(ArtifactDeploys.directoryFor(deletedId).toPath()
+                        .resolve("sha256").resolve("f".repeat(64)));
+                    Files.writeString(ofDeleted.resolve("app.jar"), "a program of a deleted app");
                     ArtifactDeploys.removeSupersededOfAll();
+                    assertThat(ofDeleted).as("step 10: THE ASSERTION, a deleted app's program is gone").doesNotExist();
                     try (Stream<Path> stays = Files.list(programs)) {
                         assertThat(stays).as("step 10: THE ASSERTION, exactly the kept releases' programs stay")
                             .containsExactlyInAnyOrderElementsOf(kept);
@@ -1550,6 +1558,7 @@ class ApplicationReleaseContractTest {
                 Models.get(SiteModel.class).delete(siteId);
                 ApplicationReleases.destroyFor(applicationId);
                 ArtifactDeploys.discard(applicationId);
+                ArtifactDeploys.discard(deletedId);
                 local.restore();
             }
         });

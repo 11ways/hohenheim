@@ -2368,7 +2368,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=83
+HELPER_VERSION=84
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -4406,6 +4406,15 @@ SSH_DROP_INS=/etc/ssh/sshd_config.d
 SSH_PENALTIES_FILE=/etc/ssh/sshd_config.d/10-hohenheim-never-penalised.conf
 SSH_PENALTIES_INTERIM=/etc/ssh/sshd_config.d/50-own-addresses-never-penalised.conf
 
+# sshd's configuration as sshd -T answers it, each keyword in lower case (since 84): OpenSSH 10.6 prints them as its
+# manual spells them (PerSourcePenaltyExemptList), where every older one prints them in lower case. Fails as sshd does,
+# with its words as they are. Further arguments are sshd's own (-C, for one account).
+sshd_answers() {
+    local said
+    said="$(sshd -T "$@" 2>&1)" || { printf '%s\n' "$said"; return 1; }
+    printf '%s\n' "$said" | sed 's/^[A-Za-z0-9]*/\L&/'
+}
+
 # Puts back what stood before ssh-penalties wrote, from the folder $1 it was kept in: its own file as it was, or none
 # where there was none, and the interim file; tries every one, and fails saying which it could not put back.
 ssh_penalties_restore() {
@@ -4504,7 +4513,7 @@ ssh_passwords_people() {
     while IFS=: read -r name hash rest; do
         case "$hash" in ''|'!'*|'*'*|x) continue ;; esac
         [ "${#hash}" -ge 13 ] || continue
-        seen="$(sshd -T -C "user=$name,host=localhost,addr=192.0.2.1" 2>/dev/null)" \
+        seen="$(sshd_answers -C "user=$name,host=localhost,addr=192.0.2.1")" \
             || seen=$'passwordauthentication yes\npermitrootlogin yes'
         printf '%s\n' "$seen" | grep -qE '^(password|kbdinteractive)authentication yes$' || continue
         [ "$name" != root ] || printf '%s\n' "$seen" | grep -qx 'permitrootlogin yes' || continue
@@ -4570,7 +4579,7 @@ ssh_passwords_prove() {
     while IFS=: read -r name _ _ _ _ home shell; do
         [ -d "$home" ] || continue
         case "$shell" in */nologin|*/false|'') continue ;; esac
-        files="$(sshd -T -C "user=$name,host=localhost,addr=$SSH_PROOF_AT" 2>/dev/null \
+        files="$(sshd_answers -C "user=$name,host=localhost,addr=$SSH_PROOF_AT" \
             | sed -n 's/^authorizedkeysfile //p')" || continue
         holds=""
         slot=""
@@ -4688,7 +4697,7 @@ ssh_passwords_switch() {
     fi
     said="$(sshd -t 2>&1)" \
         || refuse "sshd's own check refused it, so what stood is back and sshd was not told: ${said##*$'\n'}"
-    after="$(sshd -T 2>/dev/null)" || refuse "sshd does not say its settings after it; what stood is back"
+    after="$(sshd_answers)" || refuse "sshd does not say its settings after it; what stood is back"
     [ "$1" = off ] || ssh_passwords_refused "$after" \
         || refuse "another of sshd's files is read before $SSH_PASSWORDS_FILE and says otherwise; what stood is back"
     SSH_TOLD=yes
@@ -10699,7 +10708,7 @@ case "$verb" in
             exit 0
         fi
         ssh_passwords_alone
-        if ! before="$(sshd -T 2>&1)"; then
+        if ! before="$(sshd_answers)"; then
             refuse "sshd's configuration as it stands does not pass its own check, so nothing was written: ${before##*$'\n'}"
         fi
         case $'\n'"$before" in
@@ -10748,7 +10757,7 @@ case "$verb" in
             rmdir -- "$kept" 2>/dev/null || true
             echo 'written'
         fi
-        after="$(sshd -T 2>&1)" || refuse "sshd -T did not answer after the write: ${after##*$'\n'}"
+        after="$(sshd_answers)" || refuse "sshd -T did not answer after the write: ${after##*$'\n'}"
         (
             set +f
             for conf in "$SSH_CONFIG" "$SSH_DROP_INS"/*.conf; do
@@ -10779,7 +10788,7 @@ case "$verb" in
             exit 0
         fi
         ssh_passwords_alone
-        before="$(sshd -T 2>&1)" \
+        before="$(sshd_answers)" \
             || refuse "sshd's configuration as it stands does not pass its own check, so nothing was written: ${before##*$'\n'}"
         case $'\n'"$before" in
             *$'\n'"pamservicename "*) ;;
@@ -10807,7 +10816,7 @@ case "$verb" in
             fi
             ( ssh_passwords_switch on "$before" )
         fi
-        after="$(sshd -T 2>&1)" || refuse "sshd -T did not answer after it: ${after##*$'\n'}"
+        after="$(sshd_answers)" || refuse "sshd -T did not answer after it: ${after##*$'\n'}"
         if ssh_passwords_refused "$after"; then
             echo 'passwords refused'
         elif printf '%s\n' "$after" | grep -qE '^(password|kbdinteractive)authentication yes$'; then

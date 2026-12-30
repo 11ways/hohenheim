@@ -126,6 +126,14 @@ class SystemSurfacesBrowserTest extends HohenheimTestBase {
                     column("last_backup", 7, true, "")),
                 "the storages list shows the name with its detail line and the last backup, no kind words or failure");
         }
+        // How long a ban was made for stands under its address, and its reason in a column of its own.
+        String bans = ADMIN + "." + BANS + ".operator";
+        for (String list : List.of(bans, bans + ".active", bans + ".lifted")) {
+            stored.changedColumns(list, List.of("ip", "reason"), List.of(SurfaceFact.parse("column ip at=0 shown=true"
+                    + " hidden=false sortable=false filterable=true copyable=true subtext=length relation=false"),
+                    column("reason", 1, true, ""), column("length", 2, false, "")),
+                "the ban list says how long and, without cutting it, why");
+        }
         // Borg became a storage kind: the kind is chosen on cards, in the order local, S3, SFTP, Borg, and the Borg
         // settings form joins the others.
         String local = "zenit:storage_local_folder";

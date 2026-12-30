@@ -56,7 +56,8 @@ import java.util.TreeSet;
  * AIDEV-NOTE: a guard that should run and cannot needs attention (UsageTrouble.Rule#MEMORY_GUARD, judged on
  * {@link State#troubled}): at once where the machine refused it, and once it was found resting for
  * {@link #RESTS_FOR}, as one minute without it (its own restart) mends itself. A helper too old for it is said where
- * helpers are (HostAttention#helpersBehind).
+ * helpers are (HostAttention#helpersBehind). Every other reason for none is a quiet fact of the server's page
+ * ({@link #absence}).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -347,13 +348,49 @@ public final class MemoryGuard {
         HostPreflight.recordKeyed(server, Map.of(KEY, map), at);
     }
 
-    /** @return the line of the server's machine: whether its guard runs, a refusal, what it did last; null for never asked */
-    public static @Nullable Microcopy words(@NonNull Row through) {
-        State state = stateOf(through);
-        if (state == null) {
+    /**
+     * @return why the server's machine has no guard running, for its page; null for one that runs, one this very
+     *         record's page says in trouble already ({@link State#troubled}), or a machine not driven from here
+     */
+    public static @Nullable Microcopy absence(@NonNull Row server, @NonNull Instant now) {
+        Row through = ServerMachines.shellRecord(ServerMachines.recordsOf(server));
+        if (through == null) {
             return null;
         }
+        State state = stateOf(through);
+        boolean on = SWITCH.chosenOf(through).on();
+        String why;
+        if (PrivilegedHelperCheck.runsNone(through)) {
+            why = "unreached";
+        } else if (state != null && state.contained()) {
+            why = "contained";
+        } else if (!on) {
+            why = "off";
+        } else if (state == null || state.runs() == null && state.refusal() == null) {
+            why = "unheard";
+        } else if (state.refusal() == null && state.runs() || state.troubled(now)
+                && Objects.equals(through.get(HostModel.ID), server.get(HostModel.ID))) {
+            return null;
+        } else {
+            why = state.refusal() != null ? "refused" : "rests";
+        }
+        return HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_none_" + why)
+            .withArg("words", state == null ? "" : Objects.toString(state.refusal(), ""));
+    }
+
+    /** @return the line of the server's machine: whether its guard runs, why not, and what it did last */
+    public static @NonNull Microcopy words(@NonNull Row through) {
+        State state = stateOf(through);
+        if (PrivilegedHelperCheck.runsNone(through)) {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_read_unreached");
+        }
         MachineSwitch.Chosen chosen = SWITCH.chosenOf(through);
+        if (state == null) {
+            return chosen.on() || chosen.at() == null ? HohenheimMicrocopy.SERVER_OVERVIEW.of("memory_guard_read_unheard")
+                : HohenheimMicrocopy.SERVER_OVERVIEW.of(chosen.by() == null ? "memory_guard_read_off"
+                    : "memory_guard_read_off_by").withArg("by", Objects.toString(chosen.by(), ""))
+                    .withArg("since", chosen.at());
+        }
         List<Microcopy> said = new ArrayList<>();
         said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of(state.refusal() != null ? "memory_guard_read_refused"
                 : state.contained() ? "memory_guard_read_contained"

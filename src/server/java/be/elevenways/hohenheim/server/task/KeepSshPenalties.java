@@ -17,11 +17,13 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * Keeps every server's sshd told which addresses Hohenheim never bans ({@link UsageTrouble#settleSsh}), on a Hohenheim
- * whose minute reading ({@link ObserveInstanceMemory}) does not run and so does not do it.
+ * Keeps every server's sshd told which addresses Hohenheim never bans and its memory guard running
+ * ({@link UsageTrouble#settleUnread}), on a Hohenheim whose minute reading ({@link ObserveInstanceMemory}) does not run
+ * and so does not do it.
  *
  * AIDEV-NOTE: no role gates this, the firewall role neither: its never-ban list says whose addresses must not be locked
- * out whether bans are enforced here or not. It is retracted where the minute reading runs, which settles the sshd too:
+ * out whether bans are enforced here or not, and a machine without apps stands still for memory as another does. It is
+ * retracted where the minute reading runs, which settles both too:
  * a machine is asked by one task, never by two.
  *
  * @author Jelle De Loecker
@@ -61,7 +63,7 @@ public class KeepSshPenalties extends ScheduledTask {
     }
 
     /**
-     * Settles the sshd of every server; one that cannot be settled never stops the others.
+     * Settles the sshd and the memory guard of every server; one that cannot be settled never stops the others.
      *
      * @throws RuntimeException the first server's failure, once every server had its turn: the run is recorded failed
      */
@@ -69,7 +71,7 @@ public class KeepSshPenalties extends ScheduledTask {
         RuntimeException failed = null;
         for (Row server : Models.get(HostModel.class).find().all()) {
             try {
-                UsageTrouble.settleSsh(server.get(HostModel.ID), Now.instant());
+                UsageTrouble.settleUnread(server.get(HostModel.ID), Now.instant());
             } catch (RuntimeException unsettled) {
                 if (failed == null) {
                     failed = unsettled;

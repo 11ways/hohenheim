@@ -32,6 +32,10 @@ public record BorgAddress(@NonNull String user, @NonNull String host, int port, 
     private static final Pattern HOST = Pattern.compile("[A-Za-z0-9.-]{1,253}");
     private static final Pattern PATH = Pattern.compile("/[A-Za-z0-9._/~-]{1,1023}");
 
+    /** An address naming its server by an IPv6 address, in brackets or not. */
+    private static final Pattern IPV6 = Pattern.compile("ssh://[^/@]*@(?:\\[|[0-9a-f]*:[0-9a-f.]*:).*",
+        Pattern.CASE_INSENSITIVE);
+
     public BorgAddress {
         Objects.requireNonNull(user, "user cannot be null");
         Objects.requireNonNull(host, "host cannot be null");
@@ -63,6 +67,14 @@ public record BorgAddress(@NonNull String user, @NonNull String host, int port, 
             throw new IllegalArgumentException("A repository address names a port from 1 to 65535");
         }
         return new BorgAddress(user, host, port, path);
+    }
+
+    /**
+     * @return whether {@link #parse} refuses the text for naming its server by an IPv6 address: a repository is
+     *         reached over IPv4 alone ({@link BorgRepository#pinned})
+     */
+    static boolean namesIpv6(@NonNull String text) {
+        return IPV6.matcher(text.strip()).matches();
     }
 
     /** @return the address as a person writes it, the port left out when it is ssh's own */

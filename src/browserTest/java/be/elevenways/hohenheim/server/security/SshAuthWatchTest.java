@@ -638,7 +638,7 @@ class SshAuthWatchTest {
                     : new HostShell.Result(0, script.contains("'off'") ? SshPasswords.Sshd.ASKED.line()
                         : (refuses.getAndSet(true) ? "" : "written\n") + SshPasswords.Sshd.REFUSED.line()));
             try {
-                UsageTrouble.settleSsh(here, Now.instant());
+                UsageTrouble.settleUnread(here, Now.instant());
                 Instant since = SshPasswords.refusedHereSince();
                 assertThat(since).as("step 8").isNotNull();
                 told.clear();
@@ -655,7 +655,7 @@ class SshAuthWatchTest {
                 assertThat(service.blockingNow("203.0.113.82")).as("step 8: a key").isEmpty();
                 assertThat(service.blockingNow("203.0.113.23")).as("step 8: who signed in").isEmpty();
                 Now.setOffset(Duration.ofDays(6));
-                UsageTrouble.settleSsh(here, Now.instant());
+                UsageTrouble.settleUnread(here, Now.instant());
                 assertThat(SshPasswords.refusedHereSince()).as("step 8: the look").isEqualTo(since);
                 fails(watcher, "203.0.113.81", 2);
                 refusedEverything(service, "203.0.113.81",
