@@ -665,7 +665,7 @@ public final class SharedFolderParts {
             .deleteConfirmation(DeleteConfirmation.<Row>of(deleteBody(null))
                 .forRow((folder, request) -> deleteBody(folder)))
             // Repair access (FO183 screen 7 draws it on the area's line, not built yet): the folder's own record band.
-            .actions(List.of(SharedFolderActions.placed()))
+            .actions(List.of(SharedFolderActions.placed(), SharedFolderActions.makeAgainPlaced()))
             .tabs(ResourceTabs.<Row>of(List.<RecordTab<Row>>of(new SharedFolderPage())).withHistory()
                 .withContributions())
             .build();

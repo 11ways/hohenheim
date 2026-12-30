@@ -138,11 +138,13 @@ final class HohenheimSetupTools {
             .code(HohenheimTools.words("mcp_code_shared_folder_set"))
             .optionalChoice(REPAIR_ACCESS, HohenheimTools.words("mcp_shared_folder_repair_access"),
                 List.of("preview", "run"))
+            .optionalChoice("make_again", HohenheimTools.words("mcp_shared_folder_make_again"), List.of("empty"))
             .creates(SharedFolderParts.WRITES.create(), null, List.of("server", SharedFolderModel.NAME.getInputName()),
                 HohenheimTools.words("shared_folder_thing"))
             .route(SharedFolderParts.WRITES.change(), HohenheimMcpAnswers::changed)
             .route(SharedFolderActions.PREVIEW_REPAIR, HohenheimMcpAnswers::said, REPAIR_ACCESS, "preview")
             .route(SharedFolderActions.REPAIR, null, REPAIR_ACCESS, "run")
+            .route(SharedFolderActions.MAKE_AGAIN, HohenheimMcpAnswers::said, "make_again", "empty")
             .build();
         // An app's use of a shared folder: given under the app, changed by its code; taken away by the delete tool.
         McpHostTool sharedFolderAppSet = McpCodeTool.builder("shared_folder_app_set",

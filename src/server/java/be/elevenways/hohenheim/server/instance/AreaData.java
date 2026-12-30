@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.RootFacts;
@@ -22,6 +23,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -99,58 +101,164 @@ public final class AreaData {
     static void requireThere(@NonNull Row instance, @NonNull Row host, boolean restoring) {
         require(instance, host, usedBy(instance, host), restoring, "instance_place_away", true);
         if (!restoring) {
-            requireNotLost(instance, host);
+            requireShared(instance, host);
+            requireNotLost(instance, host, false);
         }
+    }
+
+    /**
+     * Refuses the start of an app a shared folder of which is gone from its area: its container would be given an empty
+     * one. Asked of every start, as an app may be given a folder that was gone before.
+     *
+     * @throws Violations {@code shared_folder_gone} naming the app and the folder
+     */
+    private static void requireShared(@NonNull Row instance, @NonNull Row host) {
+        for (Row folder : SharedFolders.localFoldersMountedBy(instance.get(InstanceModel.ID))) {
+            if (Objects.equals(folder.get(SharedFolderModel.SERVER_ID), host.get(HostModel.ID))
+                    && Boolean.TRUE.equals(gone(folder, host))) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_gone")
+                    .withArg("app", nameOfApp(instance)).withArg("folder", folder.get(SharedFolderModel.NAME)));
+            }
+        }
+    }
+
+    /** @return whether a shared folder of the server is gone from its area, null where that could not be read */
+    static @Nullable Boolean gone(@NonNull Row folder, @NonNull Row server) {
+        StorageAreas.Area area = SharedFolders.areaOf(folder, server);
+        String path = SharedFolders.pathOn(area, folder.get(SharedFolderModel.NAME));
+        RootFacts facts = read(server, area, Set.of(path));
+        return facts == null || !facts.gone().contains(path) && !facts.seen().contains(path) ? null
+            : facts.gone().contains(path);
     }
 
     /**
      * Refuses an app marked as having lost its folders with the storage they were on, until each is seen again; then
      * the mark goes.
      *
+     * @param reading whether only its own folders are asked for: a copy of them needs no shared one
      * @throws Violations {@code instance_folders_lost} naming the app and the folders that are not there, or
      *                    {@code instance_place_away} where that could not be read
      */
-    private static void requireNotLost(@NonNull Row instance, @NonNull Row host) {
+    private static void requireNotLost(@NonNull Row instance, @NonNull Row host, boolean reading) {
         int owner = ApplicationReleases.linkOwnerOf(instance);
         Row app = Objects.requireNonNullElse(Models.get(InstanceModel.class).findById(owner), instance);
         if (!RestoreWaits.lost(app)) {
             return;
         }
         List<String> missing = new ArrayList<>();
-        keptOf(owner, host).forEach((area, folders) -> {
-            RootFacts facts = read(host, area, folders.keySet());
-            folders.forEach((path, name) -> {
-                if (facts != null && facts.gone().contains(path)) {
-                    missing.add(name);
-                } else if (facts == null || !facts.seen().contains(path)) {
-                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_place_away")
-                        .withArg("app", InstanceModel.nameOf(app)).withArg("folder", name)
-                        .withArg("reason", Judged.UNKNOWN.why(area, true)));
-                }
-            });
-        });
+        boolean all = true;
+        for (Kept folder : keptOn(host, appsOn(host, true).stream()
+                .filter(each -> ApplicationReleases.linkOwnerOf(each) == owner).toList())) {
+            if (reading && folder.shared()) {
+                all = false;
+                continue;
+            }
+            RootFacts facts = read(host, folder.area(), Set.of(folder.path()));
+            if (facts != null && facts.gone().contains(folder.path())) {
+                missing.add(folder.name());
+            } else if (facts == null || !facts.seen().contains(folder.path())) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_place_away")
+                    .withArg("app", InstanceModel.nameOf(app)).withArg("folder", folder.name())
+                    .withArg("reason", Judged.UNKNOWN.why(folder.area(), true)));
+            }
+        }
         if (!missing.isEmpty()) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_folders_lost")
                 .withArg("app", InstanceModel.nameOf(app)).withArg("folders", String.join(", ", missing)));
         }
-        RestoreWaits.found(owner);
+        if (all) {
+            RestoreWaits.found(owner);
+        }
     }
 
-    /** @return the kept folders of an app that were filled once, by area: each one's path with its name */
-    private static @NonNull Map<StorageAreas.Area, Map<String, String>> keptOf(int appId, @NonNull Row host) {
-        Map<StorageAreas.Area, Map<String, String>> kept = new LinkedHashMap<>();
+    /**
+     * A folder that holds an app's data: one of its own that is kept and was used once, or a shared folder it uses.
+     *
+     * @param app     the app, an application rather than its release
+     * @param running whether a workload of the app runs
+     */
+    private record Kept(int app, StorageAreas.@NonNull Area area, @NonNull String path, @NonNull String name,
+                        boolean shared, boolean running) {
+    }
+
+    /**
+     * @param apps apps of the server, an application's releases beside it
+     * @return every folder that holds data of one of them
+     */
+    private static @NonNull List<Kept> keptOn(@NonNull Row server, @NonNull List<Row> apps) {
+        Map<Integer, List<Row>> workloads = new LinkedHashMap<>();
+        for (Row app : apps) {
+            workloads.computeIfAbsent(ApplicationReleases.linkOwnerOf(app), each -> new ArrayList<>()).add(app);
+        }
+        if (workloads.isEmpty()) {
+            return List.of();
+        }
+        List<Integer> owners = List.copyOf(workloads.keySet());
+        List<Kept> kept = new ArrayList<>();
         for (Row volume : Models.get(InstanceVolumeModel.class).find()
-                .where(InstanceVolumeModel.INSTANCE_ID.eq(appId))
-                .where(InstanceVolumeModel.FILLED_AT.isNotNull()).all()) {
+                .where(InstanceVolumeModel.INSTANCE_ID.in(owners)).all()) {
+            int owner = volume.get(InstanceVolumeModel.INSTANCE_ID);
             // One that is not kept comes back empty by its own declaration: nothing of it is lost.
-            if (!Boolean.FALSE.equals(volume.get(InstanceVolumeModel.KEPT))) {
-                StorageAreas.Area area = StorageAreas.ofVolume(volume, host);
+            if (!Boolean.FALSE.equals(volume.get(InstanceVolumeModel.KEPT))
+                    && wasUsed(volume, workloads.get(owner))) {
+                StorageAreas.Area area = StorageAreas.ofVolume(volume, server);
                 String name = volume.get(InstanceVolumeModel.NAME);
-                kept.computeIfAbsent(area, each -> new LinkedHashMap<>())
-                    .put(InstanceVolumes.pathOn(area, appId, name), name);
+                kept.add(new Kept(owner, area, InstanceVolumes.pathOn(area, owner, name), name, false,
+                    runs(workloads.get(owner))));
+            }
+        }
+        Map<Integer, Row> folders = new HashMap<>();
+        for (Row folder : Models.get(SharedFolderModel.class).find()
+                .where(SharedFolderModel.SERVER_ID.eq(server.get(HostModel.ID))).all()) {
+            if (!RemoteFolders.isRemote(folder)) {
+                folders.put(folder.get(SharedFolderModel.ID), folder);
+            }
+        }
+        if (folders.isEmpty()) {
+            return kept;
+        }
+        for (Row use : Models.get(SharedFolderUseModel.class).findOfApps(owners)) {
+            Row folder = folders.get((Integer) use.get(SharedFolderUseModel.FOLDER_ID));
+            if (folder != null && use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
+                int owner = use.get(SharedFolderUseModel.INSTANCE_ID);
+                StorageAreas.Area area = SharedFolders.areaOf(folder, server);
+                String name = folder.get(SharedFolderModel.NAME);
+                kept.add(new Kept(owner, area, SharedFolders.pathOn(area, name), name, true,
+                    runs(workloads.get(owner))));
             }
         }
         return kept;
+    }
+
+    private static boolean runs(@NonNull List<Row> workloads) {
+        return workloads.stream().anyMatch(each -> InstanceModel.STATUS_RUNNING.equals(each.get(InstanceModel.STATUS)));
+    }
+
+    /**
+     * AIDEV-NOTE: 2026-12-30: FILLED_AT alone is no evidence that a folder was never used: only a plain container's first
+     * deploy, a move and a restore stamp it, never an application's, a database server's, a workspace's or an Incus
+     * guest's, so their servers knew their data by nothing and a new disk would have started their databases empty. A
+     * folder is made at the latest when a workload of its app starts, and is measured only while it is there.
+     */
+    private static boolean wasUsed(@NonNull Row volume, @NonNull List<Row> workloads) {
+        if (volume.get(InstanceVolumeModel.FILLED_AT) != null) {
+            return true;
+        }
+        Instant made = volume.get(InstanceVolumeModel.CREATED_AT);
+        boolean measured = volume.get(InstanceVolumeModel.OBSERVED_AT) != null;
+        for (Row workload : workloads) {
+            Instant started = workload.get(InstanceModel.STARTED_AT);
+            if (started != null && (made == null || !made.isAfter(started))
+                    || measured && !InstanceModel.STATUS_CREATED.equals(workload.get(InstanceModel.STATUS))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static @NonNull String nameOfApp(@NonNull Row instance) {
+        return InstanceModel.nameOf(Objects.requireNonNullElse(Models.get(InstanceModel.class)
+            .findById(ApplicationReleases.linkOwnerOf(instance)), instance));
     }
 
     /**
@@ -178,7 +286,7 @@ public final class AreaData {
             }
         }
         require(instance, host, read, false, "instance_data_not_there", false);
-        requireNotLost(instance, host);
+        requireNotLost(instance, host, true);
     }
 
     private static void require(@NonNull Row instance, @NonNull Row host, @NonNull List<Used> needed,
@@ -197,10 +305,8 @@ public final class AreaData {
             if (!one.there()) {
                 // Before the refusal is stamped: what waits is what was refused since this moment (startWaiting).
                 markAway(used.area());
-                int owner = ApplicationReleases.linkOwnerOf(instance);
-                Row app = Objects.requireNonNullElse(Models.get(InstanceModel.class).findById(owner), instance);
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(refusal)
-                    .withArg("app", InstanceModel.nameOf(app)).withArg("folder", used.name())
+                    .withArg("app", nameOfApp(instance)).withArg("folder", used.name())
                     .withArg("reason", one.why(used.area(), starting)));
             }
         }
@@ -286,14 +392,17 @@ public final class AreaData {
     private static @NonNull Judged judge(@NonNull Row server, StorageAreas.@NonNull Area area, boolean restoring,
                                          boolean recording, @Nullable Set<String> needed) {
         Row row = Models.get(StorageAreaModel.class).findById(area.id());
-        String kept = row == null ? null : row.get(StorageAreaModel.DATA_IDENTITY);
-        Shown shown = shown(server, area, kept == null);
+        // A pool knows its own drives, so its place keeps no identity: it is there while mounted, and holds the data
+        // while the folders are in it (a pool made anew at the same place holds none).
+        boolean place = DiskPools.isPlace(server, area.root());
+        String kept = row == null || place ? null : row.get(StorageAreaModel.DATA_IDENTITY);
+        Shown shown = shown(server, area, kept == null, false);
         RootFacts facts = shown.facts();
         if (facts == null) {
             return Judged.UNKNOWN;
         }
-        if (DiskPools.isPlace(server, area.root())) {
-            return facts.mount().equals(area.root()) ? Judged.THERE : Judged.AWAY;
+        if (place && !facts.mount().equals(area.root())) {
+            return Judged.AWAY;
         }
         if (kept != null) {
             if (shown.identity() == null) {
@@ -309,6 +418,9 @@ public final class AreaData {
         if (!restoring && (gone.size() == shown.made().size()
                 || (needed == null ? !gone.isEmpty() : !Collections.disjoint(gone, needed)))) {
             return Judged.AWAY;
+        }
+        if (place) {
+            return Judged.THERE;
         }
         Set<String> wanted = shown.running().isEmpty() ? shown.made() : shown.running();
         boolean waits = row != null && row.get(StorageAreaModel.AWAY_SINCE) != null;
@@ -332,11 +444,13 @@ public final class AreaData {
         }
     }
 
-    private static @NonNull Shown shown(@NonNull Row server, StorageAreas.@NonNull Area area, boolean withFolders) {
+    /** @param lostToo whether the folders of apps marked as having lost theirs count (RestoreWaits.lose) */
+    private static @NonNull Shown shown(@NonNull Row server, StorageAreas.@NonNull Area area, boolean withFolders,
+                                        boolean lostToo) {
         Set<String> made = new LinkedHashSet<>();
         Set<String> running = new LinkedHashSet<>();
         if (withFolders) {
-            made(server, area, made, running);
+            made(server, area, made, running, lostToo);
         }
         RootFacts facts = read(server, area, made);
         return new Shown(facts, facts == null ? null : facts.identity(), made, running);
@@ -354,36 +468,32 @@ public final class AreaData {
         }
     }
 
-    /** Collects the folders apps of the server had on the area once filled, and those of the apps that run. */
+    /** Collects the folders on the area that hold data of the server's apps, and those of the apps that run. */
     private static void made(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull Set<String> made,
-                             @NonNull Set<String> running) {
-        Map<Integer, Row> apps = new LinkedHashMap<>();
-        for (Row app : appsOn(server)) {
-            apps.put(app.get(InstanceModel.ID), app);
-        }
-        if (apps.isEmpty()) {
-            return;
-        }
-        for (Row volume : Models.get(InstanceVolumeModel.class).find()
-                .where(InstanceVolumeModel.INSTANCE_ID.in(List.copyOf(apps.keySet())))
-                .where(InstanceVolumeModel.FILLED_AT.isNotNull()).all()) {
-            if (StorageAreas.ofVolume(volume, server).id() != area.id()) {
-                continue;
+                             @NonNull Set<String> running, boolean lostToo) {
+        List<Row> apps = appsOn(server, false);
+        Set<Integer> lost = new HashSet<>();
+        for (Row app : apps) {
+            if (!lostToo && app.get(InstanceModel.RESTORE_WAITS) != null && RestoreWaits.lost(app)) {
+                lost.add(app.get(InstanceModel.ID));
             }
-            int owner = volume.get(InstanceVolumeModel.INSTANCE_ID);
-            String path = InstanceVolumes.pathOn(area, owner, volume.get(InstanceVolumeModel.NAME));
-            made.add(path);
-            if (InstanceModel.STATUS_RUNNING.equals(apps.get(owner).get(InstanceModel.STATUS))) {
-                running.add(path);
+        }
+        for (Kept folder : keptOn(server, apps)) {
+            if (folder.area().id() == area.id() && !lost.contains(folder.app())) {
+                made.add(folder.path());
+                if (folder.running()) {
+                    running.add(folder.path());
+                }
             }
         }
     }
 
-    private static @NonNull List<Row> appsOn(@NonNull Row server) {
+    /** @param trashedToo whether apps in the trash count, which may be taken out of it again */
+    private static @NonNull List<Row> appsOn(@NonNull Row server, boolean trashedToo) {
         List<Row> apps = new ArrayList<>();
-        for (Row app : Models.get(InstanceModel.class).find()
+        for (Row app : Models.get(InstanceModel.class).find().noCache().withTrashed()
                 .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all()) {
-            if (!InstanceModel.SOFT_DELETE.isTrashed(app)) {
+            if (trashedToo || !InstanceModel.SOFT_DELETE.isTrashed(app)) {
                 apps.add(app);
             }
         }
@@ -472,7 +582,7 @@ public final class AreaData {
 
     private static boolean holdsFolders(@NonNull Row server, StorageAreas.@NonNull Area area) {
         Set<String> made = new HashSet<>();
-        made(server, area, made, new HashSet<>());
+        made(server, area, made, new HashSet<>(), true);
         return !made.isEmpty();
     }
 
@@ -485,7 +595,7 @@ public final class AreaData {
             .assign(StorageAreaModel.AWAY_SINCE, null).updateAll();
         Set<Integer> engines = new LinkedHashSet<>();
         Set<Integer> others = new LinkedHashSet<>();
-        List<Row> apps = appsOn(server);
+        List<Row> apps = appsOn(server, false);
         Set<Integer> needed = new HashSet<>();
         StartNeeds.of(apps).values().forEach(needs -> needed.addAll(needs.engines()));
         for (Row app : apps) {
@@ -511,9 +621,14 @@ public final class AreaData {
      */
     public static @NonNull Microcopy accept(@NonNull Row server, @NonNull String wanted, boolean fresh) {
         StorageAreas.Area area = StorageAreas.named(server, wanted);
-        Shown shown = shown(server, area, true);
+        Shown shown = shown(server, area, true, true);
         if (shown.facts() == null || shown.identity() == null) {
             throw Violations.ofField("area", wanted, HohenheimMicrocopy.VIOLATIONS.of("storage_area_data_unread")
+                .withArg("area", area.words()));
+        }
+        boolean place = DiskPools.isPlace(server, area.root());
+        if (place && !shown.facts().mount().equals(area.root())) {
+            throw Violations.ofField("area", wanted, HohenheimMicrocopy.VIOLATIONS.of("storage_area_pool_away")
                 .withArg("area", area.words()));
         }
         Row row = Objects.requireNonNull(Models.get(StorageAreaModel.class).findById(area.id()));
@@ -525,40 +640,61 @@ public final class AreaData {
         List<Integer> returned = new ArrayList<>();
         int lost = markLost(server, area, shown.facts(), fresh, returned);
         Instant awaySince = row.get(StorageAreaModel.AWAY_SINCE);
-        Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id()))
-            .assign(StorageAreaModel.DATA_IDENTITY, shown.identity()).updateAll();
+        if (!place) {
+            Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id()))
+                .assign(StorageAreaModel.DATA_IDENTITY, shown.identity()).updateAll();
+        }
         ServerStarts.applyPolicy(server.get(HostModel.ID));
         if (awaySince != null) {
             back(server, area, awaySince);
         }
         // Refused since before this area was last away: the look above (awaySince) does not count them as waiting.
         RemoteFolders.startWaiting(returned, area.root(), server, Instant.EPOCH);
-        return HohenheimMicrocopy.STORAGE_AREA.of("data_accepted").withArg("area", area.words())
+        return HohenheimMicrocopy.STORAGE_AREA.of(fresh ? "new_storage_accepted" : "data_accepted")
+            .withArg("area", area.words())
             .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
             .withArg("seen", shown.facts().seen().size()).withArg("folders", shown.made().size())
             .withArg("lost", lost);
     }
 
     /**
-     * Marks each app of the server a kept folder of which is gone from what the area shows; on storage said to be new
-     * one that is not seen there is enough, as nothing says that it is.
+     * Marks each app of the server a kept or shared folder of which is gone from what the area shows, one in the trash
+     * too; on storage said to be new one that is not seen there is enough, as nothing says that it is.
      *
      * @param returned receives the apps marked before whose folders on the area are all seen
-     * @return how many are marked
+     * @return how many are marked, those in the trash not counted
      */
     private static int markLost(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull RootFacts facts,
                                 boolean fresh, @NonNull List<Integer> returned) {
+        List<Row> apps = appsOn(server, true);
+        Map<Integer, List<Kept>> byApp = new LinkedHashMap<>();
+        for (Kept folder : keptOn(server, apps)) {
+            if (folder.area().id() == area.id()) {
+                byApp.computeIfAbsent(folder.app(), each -> new ArrayList<>()).add(folder);
+            }
+        }
         int lost = 0;
-        for (Row app : appsOn(server)) {
-            int id = app.get(InstanceModel.ID);
-            Set<String> folders = keptOf(id, server).getOrDefault(area, Map.of()).keySet();
-            boolean seen = facts.seen().containsAll(folders);
-            if (fresh ? !seen : !Collections.disjoint(folders, facts.gone())) {
-                RestoreWaits.lose(id);
-                lost++;
-            } else if (seen && !folders.isEmpty() && RestoreWaits.lost(app)) {
+        for (Row app : apps) {
+            List<Kept> folders = byApp.getOrDefault((Integer) app.get(InstanceModel.ID), List.of());
+            boolean own = false;
+            List<String> shared = new ArrayList<>();
+            for (Kept folder : folders) {
+                if (fresh ? !facts.seen().contains(folder.path()) : facts.gone().contains(folder.path())) {
+                    if (folder.shared()) {
+                        shared.add(folder.name());
+                    } else {
+                        own = true;
+                    }
+                }
+            }
+            boolean trashed = InstanceModel.SOFT_DELETE.isTrashed(app);
+            if (own || !shared.isEmpty()) {
+                RestoreWaits.lose(app.get(InstanceModel.ID), own, shared);
+                lost += trashed ? 0 : 1;
+            } else if (!trashed && !folders.isEmpty() && RestoreWaits.lost(app)
+                    && folders.stream().allMatch(folder -> facts.seen().contains(folder.path()))) {
                 // Its start looks at every folder of it, those on other areas too, and lifts the mark (requireNotLost).
-                returned.add(id);
+                returned.add(app.get(InstanceModel.ID));
             }
         }
         return lost;
@@ -572,8 +708,8 @@ public final class AreaData {
             int serverId = row.get(StorageAreaModel.HOST_ID);
             Row server = Models.get(HostModel.class).findById(serverId);
             StorageAreas.Area area = server == null ? null : StorageAreas.byId(server, row.get(StorageAreaModel.ID));
-            // A disk pool's place has its own words and its own way back.
-            if (area != null && !DiskPools.isPlace(server, area.root())) {
+            // The place of a pool that is not open has its own words and its own way back.
+            if (area != null && DiskPools.placeAway(server, area.root()) == null) {
                 away.putIfAbsent(serverId, area);
             }
         }

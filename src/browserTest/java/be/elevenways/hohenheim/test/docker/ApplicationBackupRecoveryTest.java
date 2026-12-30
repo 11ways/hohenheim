@@ -64,6 +64,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.AreaData;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -180,7 +181,12 @@ class ApplicationBackupRecoveryTest {
     /** Every journey keeps its folders in a directory of its own, as a server of its own does on its own disk. */
     @BeforeEach
     void aStorageOfItsOwn() {
-        Db.run(APP.database(), () -> HostFixtures.newStorage(HostModel.localHostId()));
+        Db.run(APP.database(), () -> {
+            HostFixtures.newStorage(HostModel.localHostId());
+            // The apps of the journey before lived on that journey's disk.
+            Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(HostModel.localHostId()))
+                .assign(InstanceModel.HOST_ID, null).updateAll();
+        });
     }
 
     private static final String IMAGE = "sha256:" + "a".repeat(64);
@@ -1117,23 +1123,23 @@ class ApplicationBackupRecoveryTest {
         storage.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(),
             Files.createDirectories(tmp.resolve("new-disk-target")).toString()));
         Models.get(BackupTargetModel.class).save(storage);
-        Row app = Models.get(InstanceModel.class).createEmptyRow();
-        app.set(InstanceModel.NAME, "new-disk-app");
-        app.set(InstanceModel.KIND, ApplicationKind.ID.toString());
-        app.set(InstanceModel.HOST_ID, HostModel.localHostId());
-        app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
-        app.set(InstanceModel.BACKUP_TARGET_ID, storage.get(BackupTargetModel.ID));
-        Models.get(InstanceModel.class).save(app);
-        int appId = app.get(InstanceModel.ID);
+        int appId = appOf("new-disk-app", image, storage);
         InstanceVolumes.declare(appId, "settings", "/data/settings", 8L << 20, false, false, null);
-        Path jar = tmp.resolve("new-disk.jar");
-        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
-            zip.putNextEntry(new ZipEntry("app.txt"));
-            zip.closeEntry();
-        }
-        ArtifactDeploys.restoreSource(appId, jar);
-        ApplicationReleases.restore(appId, onImage(image), ignored -> { });
-        int release = ApplicationReleases.ownedServing(appId).get(InstanceModel.ID);
+        int filmsId = appOf("new-disk-films", image, storage);
+        Row films = Models.get(SharedFolderModel.class).createEmptyRow();
+        films.set(SharedFolderModel.NAME, "films");
+        films.set(SharedFolderModel.SERVER_ID, HostModel.localHostId());
+        Models.get(SharedFolderModel.class).save(films);
+        Row use = Models.get(SharedFolderUseModel.class).createEmptyRow();
+        use.set(SharedFolderUseModel.FOLDER_ID, films.get(SharedFolderModel.ID));
+        use.set(SharedFolderUseModel.INSTANCE_ID, filmsId);
+        use.set(SharedFolderUseModel.CONTAINER_PATH, "/films");
+        use.set(SharedFolderUseModel.WRITES, true);
+        Models.get(SharedFolderUseModel.class).save(use);
+        int release = started(appId, image, tmp);
+        int filmsRelease = started(filmsId, image, tmp);
+        Path shared = volumes.directoryOf(here, SharedFolders.hostPathOf(films));
+        Files.writeString(shared.resolve("film.txt"), "a film");
         Path settings = folderOf(volumes, here, appId, "settings");
         Files.writeString(Files.createDirectories(settings).resolve("conf.txt"), "as backed up");
 
@@ -1148,22 +1154,25 @@ class ApplicationBackupRecoveryTest {
         //    the attention list leads to the server with what to press.
         Path aside = tmp.resolve("the-old-disk");
         Files.move(settings, aside);
+        Path sharedAside = tmp.resolve("the-old-films");
+        Files.move(shared, sharedAside);
         FakeHostVolumes.FILE_SYSTEMS.put(root, "new-disk");
         new InstanceService().stop(release);
+        new InstanceService().stop(filmsRelease);
         assertThat(List.of(said(catchThrowable(() -> new InstanceService().deploy(release)))
                 .contains("another file system is there"), said(catchThrowable(() -> restoredAs(backups, backup,
-                "new-disk-refused"))).contains("Take what is there as its data")))
+                "new-disk-refused"))).contains("This disk is new and empty")))
             .as("step 2: both refused, the restore saying how to go on").containsExactly(true, true);
         assertThat(attention()).as("step 2: THE ASSERTION, on the attention list")
             .anyMatch(line -> line.contains("The data of the apps on " + here + " is not there")
-                && line.contains("This storage is new"));
+                && line.contains("This disk is new and empty"));
 
         // 3. An empty disk is not taken by accident: only with the word that it is new. The app is not started on it.
         assertThat(said(catchThrowable(() -> AreaData.accept(server, root, false))))
             .as("step 3: THE ASSERTION, refused without that word").contains("none of its app folders is there");
         assertThat(identityOf(server)).as("step 3: nothing changed").contains("volumes-of-" + here);
         assertThat(MicrocopyText.say(AreaData.accept(server, root, true)))
-            .as("step 3: taken").contains("One app waits for its folders");
+            .as("step 3: taken").contains("2 apps had data on the old one");
         assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 3: settled").isTrue();
         String code = RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID, String.valueOf(backupId));
         assertThat(attention()).as("step 3: the server is settled, the app names its backup")
@@ -1171,10 +1180,29 @@ class ApplicationBackupRecoveryTest {
             .anyMatch(line -> line.contains("new-disk-app waits for its data") && line.contains(code));
         assertThat(List.of(said(catchThrowable(() -> new InstanceService().deployTelling(release, DeployTrigger.API)))
                 .contains("so it would run on empty ones"), said(catchThrowable(() -> backups.backupNow(appId)))
-                .contains("its folders settings are not on the storage"), backupCount(appId), running(appId),
+                .contains("its folders settings are not on the disk"), backupCount(appId), running(appId),
                 Files.exists(settings)))
             .as("step 3: THE ASSERTION, not started by a person either, no empty copy made, no empty folder")
             .containsExactly(true, true, 1L, false, false);
+
+        // 3a. An app that only uses a shared folder is held the same way, and says what to do; nobody's start and no
+        //     size limit makes the folder, only the press that says so, which starts nothing.
+        assertThat(attention()).as("step 3a: THE ASSERTION, on the attention list")
+            .anyMatch(line -> line.contains("new-disk-films waits for a shared folder") && line.contains("films")
+                && line.contains("Make this folder again"));
+        assertThat(List.of(said(catchThrowable(() -> new InstanceService().deployTelling(filmsRelease,
+                DeployTrigger.API))).contains("the shared folder films it uses is not on its disk"), running(filmsId),
+                Files.exists(shared))).as("step 3a: THE ASSERTION, not started, no empty folder")
+            .containsExactly(true, false, false);
+        assertThat(MicrocopyText.say(SharedFolders.makeAgain(films))).as("step 3a: made").contains("again, empty");
+        assertThat(List.of(Files.isDirectory(shared), running(filmsId), said(catchThrowable(() ->
+                SharedFolders.makeAgain(films))).contains("is there already")))
+            .as("step 3a: there, nothing started, not made twice").containsExactly(true, false, true);
+        new InstanceService().deployTelling(filmsRelease, DeployTrigger.API);
+        assertThat(List.of(running(filmsId), waits(filmsId))).as("step 3a: a person starts it")
+            .containsExactly(true, false);
+        new InstanceService().stop(filmsRelease);
+        Files.delete(shared);
 
         // 4. THE ASSERTION: the archive in, the app and its data back, started.
         int newId = restoredAs(backups, backup, "new-disk-back");
@@ -1185,17 +1213,46 @@ class ApplicationBackupRecoveryTest {
 
         // 5. The disk was only away after all, and comes back: said once, the first app runs on its own folder again.
         Files.move(aside, settings);
+        Files.move(sharedAside, shared);
         FakeHostVolumes.FILE_SYSTEMS.remove(root);
         assertThat(catchThrowable(() -> new InstanceService().deploy(release))).as("step 5: refused until said")
             .isInstanceOf(Violations.class);
         AreaData.accept(server, root, false);
         assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 5: settled").isTrue();
         new InstanceService().deployTelling(release, DeployTrigger.API);
-        assertThat(List.of(running(appId), Files.readString(settings.resolve("conf.txt")),
-                RestoreWaits.waiting().stream().noneMatch(row -> row.get(InstanceModel.ID).equals(appId))))
-            .as("step 5: THE ASSERTION, nothing lost, nothing waits").containsExactly(true, "as backed up", true);
+        assertThat(List.of(running(appId), Files.readString(settings.resolve("conf.txt")), waits(appId)))
+            .as("step 5: THE ASSERTION, nothing lost, nothing waits").containsExactly(true, "as backed up", false);
+        ApplicationReleases.destroyFor(filmsId);
+        ArtifactDeploys.discard(filmsId);
         ApplicationReleases.destroyFor(appId);
         ArtifactDeploys.discard(appId);
+    }
+
+    private static int appOf(String name, Row image, Row storage) {
+        Row app = Models.get(InstanceModel.class).createEmptyRow();
+        app.set(InstanceModel.NAME, name);
+        app.set(InstanceModel.KIND, ApplicationKind.ID.toString());
+        app.set(InstanceModel.HOST_ID, HostModel.localHostId());
+        app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
+        app.set(InstanceModel.BACKUP_TARGET_ID, storage.get(BackupTargetModel.ID));
+        Models.get(InstanceModel.class).save(app);
+        return app.get(InstanceModel.ID);
+    }
+
+    /** @return the release serving the app, from a program of one file */
+    private static int started(int appId, Row image, Path tmp) throws Exception {
+        Path jar = tmp.resolve("new-disk-" + appId + ".jar");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("app.txt"));
+            zip.closeEntry();
+        }
+        ArtifactDeploys.restoreSource(appId, jar);
+        ApplicationReleases.restore(appId, onImage(image), ignored -> { });
+        return ApplicationReleases.ownedServing(appId).get(InstanceModel.ID);
+    }
+
+    private static boolean waits(int appId) {
+        return RestoreWaits.waiting().stream().anyMatch(row -> row.get(InstanceModel.ID).equals(appId));
     }
 
     private static int restoredAs(InstanceBackups backups, Row backup, String name) {

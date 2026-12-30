@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -76,15 +77,21 @@ public final class RestoreWaits {
      *                  null for every other kind
      * @param lost      whether its kept folders were not on the storage that took the place of theirs; an app that is
      *                  only that was restored from nothing, its {@code backupId} 0
+     * @param shared    the shared folders it uses that were not on that storage either
      */
     public record Waits(int backupId, @Nullable Instant taken, @Nullable List<UsedDatabase> databases,
                         @NonNull List<String> variables, ApplicationReleases.@Nullable CarriedImage image,
-                        boolean lost) {
+                        boolean lost, @NonNull List<String> shared) {
 
-        private static final Waits FOLDERS_LOST = new Waits(0, null, List.of(), List.of(), null, true);
+        private static final Waits NOTHING = new Waits(0, null, List.of(), List.of(), null, false, List.of());
 
-        private @NonNull Waits withLost(boolean nowLost) {
-            return new Waits(this.backupId, this.taken, this.databases, this.variables, this.image, nowLost);
+        private @NonNull Waits withLost(boolean own, @NonNull List<String> sharedOnes) {
+            return new Waits(this.backupId, this.taken, this.databases, this.variables, this.image, own, sharedOnes);
+        }
+
+        /** @return whether folders it uses went with the storage they were on */
+        public boolean lostFolders() {
+            return this.lost || !this.shared.isEmpty();
         }
 
         /** @return whether a database holds the app: it used one, may have, or a variable of its own names one */
@@ -130,7 +137,7 @@ public final class RestoreWaits {
         }
         Instant taken = backup.get(InstanceBackupModel.STARTED_AT);
         return new Waits(backup.get(InstanceBackupModel.ID), taken, databases,
-            namingVariables(newId, databases == null ? List.of() : databases, Set.of()), image, false);
+            namingVariables(newId, databases == null ? List.of() : databases, Set.of()), image, false, List.of());
     }
 
     /** Marks the app as waiting for {@code waits}; it never starts by itself from here on. */
@@ -142,18 +149,40 @@ public final class RestoreWaits {
             : waits.databases().stream().map(UsedDatabase::toSummary).toList());
         mark.put("variables", waits.variables());
         mark.put("lost", waits.lost());
+        mark.put("shared", waits.shared());
         mark.put("image", waits.image() == null ? null : waits.image().id());
         mark.put("image_reference", waits.image() == null ? null : waits.image().reference());
         mark.put("image_recipe", waits.image() == null ? null : waits.image().recipe());
-        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+        Models.get(InstanceModel.class).find().withTrashed().where(InstanceModel.ID.eq(appId))
             .assign(InstanceModel.RESTORE_WAITS, Json.line(mark)).updateAll();
     }
 
-    /** Marks the app as having lost its folders with the storage they were on, beside what it waits for already. */
-    static void lose(int appId) {
-        Row app = Models.get(InstanceModel.class).findById(appId);
-        Waits waits = app == null ? null : stored(app);
-        begin(appId, waits == null ? Waits.FOLDERS_LOST : waits.withLost(true));
+    /**
+     * Marks the app as having lost folders with the storage they were on, beside what it waits for already.
+     *
+     * @param own    whether kept folders of its own are gone
+     * @param shared the names of the shared folders it uses that are gone
+     */
+    static void lose(int appId, boolean own, @NonNull List<String> shared) {
+        Row app = Models.get(InstanceModel.class).find().noCache().withTrashed().where(InstanceModel.ID.eq(appId))
+            .first();
+        Waits before = app == null ? null : of(app);
+        Waits waits = before == null ? Waits.NOTHING : before;
+        Set<String> names = new LinkedHashSet<>(waits.shared());
+        names.addAll(shared);
+        begin(appId, waits.withLost(own || waits.lost(), List.copyOf(names)));
+    }
+
+    /** @return the shared folders apps of a server wait for since their storage was replaced, as stored */
+    public static @NonNull Set<String> sharedLostOn(int serverId) {
+        Set<String> names = new HashSet<>();
+        for (Row app : waiting()) {
+            if (Objects.equals(app.get(InstanceModel.HOST_ID), serverId) && lost(app)) {
+                Waits waits = stored(app);
+                names.addAll(waits == null ? List.of() : waits.shared());
+            }
+        }
+        return names;
     }
 
     /** Lifts {@link #lose}: its folders are there; what else it waits for stays. */
@@ -161,7 +190,7 @@ public final class RestoreWaits {
         Row app = Models.get(InstanceModel.class).findById(appId);
         Waits waits = app == null ? null : stored(app);
         if (waits != null && waits.backupId() != 0) {
-            begin(appId, waits.withLost(false));
+            begin(appId, waits.withLost(false, List.of()));
         } else if (waits != null) {
             end(appId);
         }
@@ -171,7 +200,7 @@ public final class RestoreWaits {
     static boolean lost(@NonNull Row app) {
         try {
             Waits waits = stored(app);
-            return waits != null && waits.lost();
+            return waits != null && waits.lostFolders();
         } catch (RuntimeException unreadable) {
             return false;
         }
@@ -216,7 +245,8 @@ public final class RestoreWaits {
         return new Waits(backup.intValue(), taken == null ? null : Instant.parse(taken), databases, variables,
             image == null ? null : new ApplicationReleases.CarriedImage(image,
                 Texts.stringOrNull(mark.get("image_reference")), Texts.stringOrNull(mark.get("image_recipe"))),
-            Boolean.TRUE.equals(mark.get("lost")));
+            Boolean.TRUE.equals(mark.get("lost")), RawValues.list(mark.get("shared")).stream()
+                .map(Texts::stringOrNull).filter(Objects::nonNull).toList());
     }
 
     /**
@@ -332,6 +362,10 @@ public final class RestoreWaits {
                 : HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_waits_lost_backup").withArg("name", name)
                     .withArg("backup", codeOf(backup));
         }
+        if (!waits.shared().isEmpty()) {
+            return HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_waits_shared").withArg("name", name)
+                .withArg("folders", String.join(", ", waits.shared()));
+        }
         Microcopy databases;
         if (waits.databases() == null) {
             databases = HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_waits_unknown").withArg("name", name);
@@ -360,6 +394,10 @@ public final class RestoreWaits {
             Row backup = newestBackup(app);
             return backup == null ? "database_dump_restore of its newest dump, for a database"
                 : "backup_restore code=" + codeOf(backup);
+        }
+        if (!waits.shared().isEmpty()) {
+            return "shared_folder_set make_again=empty for " + String.join(", ", waits.shared())
+                + ", then its files copied back, then deploy";
         }
         String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(
             InstanceModel.ID)));

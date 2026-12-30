@@ -1334,6 +1334,44 @@ public final class SharedFolders {
         }
     }
 
+    /**
+     * Makes a folder that went with its storage again, empty, with its size limit and its group, because a person says
+     * so: its files can then be copied back and the apps using it may start. It starts none of them itself.
+     *
+     * @throws Violations {@code shared_folder_there} for one that is not gone, {@code shared_folder_unread} where its
+     *                    server did not say
+     */
+    public static @NonNull Microcopy makeAgain(@NonNull Row folder) {
+        Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
+        String name = folder.get(SharedFolderModel.NAME);
+        StorageAreas.Area area = areaOf(folder, server);
+        String path = pathOn(area, name);
+        try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(server, path))) {
+            Boolean gone = AreaData.gone(folder, server);
+            if (!Boolean.TRUE.equals(gone)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(gone == null ? "shared_folder_unread"
+                    : "shared_folder_there").withArg("folder", name));
+            }
+            VolumeOperations operations = StorageAreas.operations(server, area);
+            boolean made = operations.create(path);
+            try {
+                int group = operations.claimGroup(path, folder.get(SharedFolderModel.GROUP_ID));
+                Long limit = limitOf(folder);
+                if (limit != null) {
+                    operations.setQuota(path, limit);
+                }
+                operations.share(path, group);
+            } catch (RuntimeException failed) {
+                // A folder left without its group would let its apps start on it.
+                if (made) {
+                    operations.destroy(path);
+                }
+                throw failed;
+            }
+        }
+        return HohenheimMicrocopy.SHARED_FOLDER.of("sf_made_again").withArg("folder", name);
+    }
+
     /** @return the folder's size limit in bytes, null for none */
     private static @Nullable Long limitOf(@NonNull Row folder) {
         Long quota = folder.get(SharedFolderModel.QUOTA_BYTES);

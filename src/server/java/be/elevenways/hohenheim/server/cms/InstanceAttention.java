@@ -495,9 +495,10 @@ public final class InstanceAttention {
             } catch (RuntimeException unreadable) {
                 waits = null;
             }
-            boolean lost = waits != null && waits.lost();
+            boolean lost = waits != null && waits.lostFolders();
             items.add(item(lost ? AttentionSeverity.ERROR : AttentionSeverity.WARNING, lost ? "hard-drive" : "database",
-                HohenheimMicrocopy.ATTENTION_TITLE.of(lost ? "folders_lost_title" : "restore_waits_title")
+                HohenheimMicrocopy.ATTENTION_TITLE.of(!lost ? "restore_waits_title"
+                    : waits.lost() ? "folders_lost_title" : "folders_lost_shared_title")
                     .withArg("name", app.get(InstanceModel.NAME)),
                 waits == null ? null : RestoreWaits.words(app, waits, newest.get(app.get(InstanceModel.ID))),
                 InstanceParts.recordRoute(ADMIN, app, null),

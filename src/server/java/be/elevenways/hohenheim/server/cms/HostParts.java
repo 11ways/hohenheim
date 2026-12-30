@@ -180,6 +180,8 @@ public final class HostParts {
 
     /** Takes what is at a storage area's root now as its data. */
     public static final Operation<Row, ?, Microcopy> ACCEPT_AREA_DATA = StorageAreaActions.ACCEPT;
+    /** Says that the disk at a storage area is new and empty ({@link StorageAreaActions}). */
+    public static final Operation<Row, ?, Microcopy> ACCEPT_NEW_STORAGE = StorageAreaActions.ACCEPT_NEW;
 
     /** Gives a storage area of a host another name. */
     public static final Operation<Row, ?, Microcopy> RENAME_AREA = StorageAreaActions.RENAME;
@@ -349,7 +351,7 @@ public final class HostParts {
     public static @NonNull PanelResource<Row> admin() {
         List<PanelAction<Row>> actions = new ArrayList<>(HostTrustActions.placed());
         actions.addAll(HostLifecycleActions.placed());
-        actions.add(StorageAreaActions.acceptPlaced());
+        actions.addAll(StorageAreaActions.acceptPlaced());
         actions.add(ServerProgramActions.placed());
         actions.add(ServerRestartActions.placed());
         actions.add(SystemOperations.memoryGuardPlaced());

@@ -28,8 +28,15 @@ import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 
+import be.elevenways.hohenheim.server.instance.RestoreWaits;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.zenit.common.peer.HeldRow;
+
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -108,6 +115,13 @@ public final class SharedFolderActions {
             HohenheimMicrocopy.SHARED_FOLDER.of("sf_repair_step"))))
         .register();
 
+    /** Makes a folder that went with a replaced disk again, empty. */
+    public static final Operation<Row, Void, Microcopy> MAKE_AGAIN = onFolder("make_folder_again")
+        .icon(Icon.of("folder-plus"))
+        .result(Microcopy.class)
+        .command(CmsCommands.EXTERNAL)
+        .register();
+
     static {
         OperationHandlers.attach(PREVIEW_REPAIR)
             .applies(folder -> !RemoteFolders.isRemote(folder))
@@ -134,6 +148,10 @@ public final class SharedFolderActions {
                 call.reportOutcome(done);
                 return done;
             });
+        OperationHandlers.attach(MAKE_AGAIN)
+            .applies(folder -> !RemoteFolders.isRemote(folder))
+            .notApplicable(SharedFolderActions::remote)
+            .handle(call -> SharedFolders.makeAgain(call.subject()));
     }
 
     private SharedFolderActions() {
@@ -145,6 +163,21 @@ public final class SharedFolderActions {
         return PanelAction.<Row, Microcopy>placesRun(REPAIR, ActionPlacement.ROW).inlineInRow(false)
             .confirmation(ConfirmationSpec.verb(verb, HohenheimMicrocopy.SHARED_FOLDER.of("sf_repair_confirm"),
                 ActionStyle.DEFAULT))
+            .build();
+    }
+
+    /** @return its placement, there while an app waits for the folder since its storage was replaced */
+    static @NonNull PanelAction<Row> makeAgainPlaced() {
+        return PanelAction.<Row, Microcopy>placesToasting(MAKE_AGAIN, ActionPlacement.ROW, said -> said)
+            .inlineInRow(false)
+            .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.HOHENHEIM.of("make_folder_again"),
+                HohenheimMicrocopy.SHARED_FOLDER.of("sf_make_again_confirm"), ActionStyle.DEFAULT))
+            .hiddenWhenAmong((folders, access) -> {
+                Map<Integer, Set<String>> lost = new HashMap<>();
+                return folder -> folder instanceof HeldRow || !lost.computeIfAbsent(
+                    folder.get(SharedFolderModel.SERVER_ID), RestoreWaits::sharedLostOn)
+                    .contains(folder.get(SharedFolderModel.NAME));
+            })
             .build();
     }
 

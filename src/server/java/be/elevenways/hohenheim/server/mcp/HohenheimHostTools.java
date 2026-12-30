@@ -59,6 +59,7 @@ final class HohenheimHostTools {
     private static final String RENAME = "rename";
     /** The flag taking what is at an area's root now as its data. */
     private static final String ACCEPT_DATA = "accept_data";
+    private static final String NEW_STORAGE = "new_storage";
     private static final String PREVIEW = "preview";
     private static final String ACTION = "action";
     private static final String MAKE = DiskPoolVerbs.MAKE.token();
@@ -128,14 +129,17 @@ final class HohenheimHostTools {
             .flag(REMOVE, HohenheimTools.words("mcp_remove_area"))
             .flag(RENAME, HohenheimTools.words("mcp_rename_area"))
             .flag(ACCEPT_DATA, HohenheimTools.words("mcp_accept_area_data"))
+            .flag(NEW_STORAGE, HohenheimTools.words("mcp_accept_new_storage"))
             .route(HostParts.REGISTER_AREA, HohenheimMcpAnswers::said, REMOVE, "false", RENAME, "false",
-                ACCEPT_DATA, "false")
+                ACCEPT_DATA, "false", NEW_STORAGE, "false")
             .route(HostParts.RENAME_AREA, HohenheimMcpAnswers::said, REMOVE, "false", RENAME, "true",
-                ACCEPT_DATA, "false")
+                ACCEPT_DATA, "false", NEW_STORAGE, "false")
             .route(HostParts.UNREGISTER_AREA, HohenheimMcpAnswers::said, REMOVE, "true", RENAME, "false",
-                ACCEPT_DATA, "false")
+                ACCEPT_DATA, "false", NEW_STORAGE, "false")
             .route(HostParts.ACCEPT_AREA_DATA, HohenheimMcpAnswers::said, REMOVE, "false", RENAME, "false",
-                ACCEPT_DATA, "true")
+                ACCEPT_DATA, "true", NEW_STORAGE, "false")
+            .route(HostParts.ACCEPT_NEW_STORAGE, HohenheimMcpAnswers::said, REMOVE, "false", RENAME, "false",
+                ACCEPT_DATA, "false", NEW_STORAGE, "true")
             .build();
         // A server's Kerberos for the NFS folders of other machines it mounts: realm, domain, KDCs and host keytab.
         McpHostTool kerberosSet = McpCodeTool.builder("server_kerberos_set",
