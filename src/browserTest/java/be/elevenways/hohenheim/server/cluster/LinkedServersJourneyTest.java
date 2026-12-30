@@ -3976,7 +3976,7 @@ class LinkedServersJourneyTest {
             }
         }
         shapes.add("join body " + keys(LinkedServers.joinBody("code", "https://" + MASTER_HOST, "key", "ticket")));
-        shapes.add("status answer " + keys(LinkedServers.ownStatus()));
+        shapes.add("status answer " + keys(LinkedServers.ownStatus((Row) null)));
         shapes.add("carried call " + keys(ClusterCalls.carriedBody("person", "name", MasterWord.of(
             TestAccessContexts.allAllowed(), List.of()).withOrder("order"), McpCarriedCalls.SURFACE, Map.of())));
         shapes.addAll(ClusterSftp.shapes());

@@ -95,6 +95,7 @@ class VisitorLimitTest extends HohenheimTestBase {
     private static final String DEAD = "dead.limit.test";
     /** An address stricter for visitors from China, allowing a verified crawler three at once and four a minute. */
     private static final String CHOOSY = "choosy.limit.test";
+    private static final String REFUSING = "refusing.limit.test";
 
     private static HeldApp app;
     private static ProxyServer proxy;
@@ -119,6 +120,7 @@ class VisitorLimitTest extends HohenheimTestBase {
         address(DEAD, 1, Map.of("limit_at_once", 1));
         address(CHOOSY, app.port(), Map.of("stricter_countries", List.of("cn"), "crawler_limit_at_once", 3,
             "crawler_limit_per_minute", 4));
+        address(REFUSING, app.port(), Map.of("refused_countries", List.of("CN")));
         proxy = startProxy();
     }
 
@@ -404,6 +406,8 @@ class VisitorLimitTest extends HohenheimTestBase {
             // 2. A country is ordinary, but at the address that is stricter for it.
             requireServed("step 2: from China", abroad, PLAIN, 30, asked);
             requireServed("step 2: from China, where that is stricter", abroad, CHOOSY, 20, asked);
+            assertThat(page(abroad, REFUSING)).as("step 2: from China, where that is refused").startsWith("HTTP/1.1 403");
+            assertThat(page(rented, REFUSING)).as("step 2: from elsewhere").startsWith("HTTP/1.1 200");
 
             // 3. A verified crawler has a limit of its own, at once and a minute, hosting network or not; whoever only
             //    calls itself one is an ordinary visitor.
@@ -655,7 +659,24 @@ class VisitorLimitTest extends HohenheimTestBase {
             McpHttpSession.Answer nowhere = admin.call("address_proxy_set", Map.of("code", code, countries,
                 List.of("CN", "Atlantis")));
             assertThat(nowhere.error()).as("step 1: " + nowhere.text()).isTrue();
-            assertThat(nowhere.text()).as("step 1: refused in words").contains("Atlantis is no country code");
+            assertThat(nowhere.text()).as("step 1: refused in words").contains(countries).contains("Choose one of the offered options");
+
+            // 1b. The countries who may log in over SSH, by the same tool: whom they shut out is said first, and it cannot
+            //     be known without their networks. A word that is no country is refused.
+            McpHttpSession.Answer unsure = admin.call("settings_blocking_set", Map.of("ssh_countries", List.of("BE")));
+            assertThat(unsure.error()).as("step 1b: " + unsure.text()).isTrue();
+            assertThat(unsure.text()).as("step 1b").contains("cannot be read now").contains("confirmed");
+            assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.SSH_COUNTRIES)).as("step 1b").isEmpty();
+            McpHttpSession.Answer sure = admin.call("settings_blocking_set", Map.of("ssh_countries", List.of("BE"),
+                "confirmed", 1));
+            assertThat(sure.error()).as("step 1b: " + sure.text()).isFalse();
+            assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.SSH_COUNTRIES)).as("step 1b")
+                .containsExactly("BE");
+            assertThat(admin.call("settings_blocking_set", Map.of("ssh_countries", List.of("Belgium"),
+                "confirmed", 1)).error())
+                .as("step 1b: no code").isTrue();
+            assertThat(admin.call("settings_blocking_set", Map.of("ssh_countries", List.of())).error())
+                .as("step 1b: everywhere again asks nothing").isFalse();
 
             // 2. The settings, by the Blocking tool.
             McpHttpSession.Answer blocking = admin.call("settings_blocking_set", Map.of("visitor_limit_at_once", 60,

@@ -264,7 +264,7 @@ public final class ClusterHandlers {
             if (row == null || LinkedServers.roleOf(row) == LinkRole.MANAGED_BY && !LinkedServers.confirmed(row)) {
                 return unknownKey(conduit);
             }
-            return new JsonResult<>(LinkedServers.ownStatus());
+            return new JsonResult<>(LinkedServers.ownStatus(row));
         });
         ClusterEndpoints.LEAVE.setHandler(conduit -> {
             Row row = LinkedServers.byKey(keyOf(conduit));

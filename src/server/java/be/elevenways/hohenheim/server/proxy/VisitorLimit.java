@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
+import be.elevenways.hohenheim.server.security.CountryGate;
 import be.elevenways.hohenheim.server.security.VisitorFacts;
 import be.elevenways.hohenheim.server.upstream.kinds.SiteVisitorLimits;
 import be.elevenways.zenit.common.http.InFlightLimiter;
@@ -12,6 +13,7 @@ import be.elevenways.zenit.server.http.ExchangeRateLimits;
 import be.elevenways.zenit.server.http.RateLimitRefusals;
 import io.undertow.server.HttpHandler;
 import io.undertow.server.HttpServerExchange;
+import io.undertow.util.StatusCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -73,6 +75,7 @@ public final class VisitorLimit {
     private final Allowance watched;
     private final Allowance crawler;
     private final Set<String> stricterCountries;
+    private final Set<String> refusedCountries;
 
     /**
      * What one class of visitors may ask here, as the settings are now.
@@ -96,6 +99,8 @@ public final class VisitorLimit {
         this.crawler = new Allowance(this.scope + ":crawler", SiteVisitorLimits.CRAWLER_AT_ONCE.at(siteSettings),
             SiteVisitorLimits.CRAWLER_PER_MINUTE.at(siteSettings));
         this.stricterCountries = SiteVisitorLimits.stricterCountriesOf(siteSettings);
+        this.refusedCountries = SiteVisitorLimits.refusedCountriesOf(siteSettings);
+        CountryGate.INSTANCE.need(this.refusedCountries);
     }
 
     /** @return what a visitor of whom this is known may ask; one nothing is known of is an ordinary visitor */
@@ -114,12 +119,17 @@ public final class VisitorLimit {
      * Counts a request that goes on to the address, and goes on with it while it holds one of its visitor's places:
      * against the crawler limit of a verified crawler, the stricter one of a watched network or of a country the
      * address names, else the ordinary one. Never asked for this installation's own visitors (ProtectedVisitors), who
-     * have no limit.
+     * have no limit. A visitor from a country the address refuses is answered 403 before anything is counted.
      *
      * @param admitted goes on with the request, in this call or, once it waited, on its own IO thread
      */
     void admit(@NonNull HttpServerExchange exchange, @NonNull String clientIp, @NonNull HttpHandler admitted)
             throws Exception {
+        if (CountryGate.INSTANCE.refusesAt(clientIp, this.refusedCountries)) {
+            exchange.setStatusCode(StatusCodes.FORBIDDEN);
+            exchange.endExchange();
+            return;
+        }
         Allowance allowance = this.allowanceOf(VisitorFacts.INSTANCE.of(clientIp));
         int perMinute = allowance.perMinute().getAsInt();
         if (perMinute > 0) {

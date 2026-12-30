@@ -4,7 +4,9 @@ import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.security.CountryRules;
 import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.CountryGate;
 import be.elevenways.hohenheim.server.security.ListedNetworks;
 import be.elevenways.hohenheim.server.security.SshAuthWatcher;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
@@ -63,6 +65,21 @@ public final class FirewallAttention {
             HohenheimMicrocopy.ATTENTION_DETAIL.of("listed_networks_old").withArg("taken", state.takenAt())
                 .withArg("until", state.takenAt().plus(ListedNetworks.LET_GO)),
             CmsRoutes.list(ADMIN, HohenheimSlugs.BANS), HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_bans"));
+    }
+
+    /** A rule about countries that is set and closes nothing now, SSH's before the other; null while each does. */
+    static @Nullable AttentionItem countriesOpen(CountryGate.@NonNull State state) {
+        for (CountryRules.Rule rule : CountryRules.Rule.values()) {
+            Microcopy why = CountryWords.notInForce(state, rule);
+            if (why != null) {
+                return item(AttentionSeverity.WARNING, "shield", HohenheimMicrocopy.ATTENTION_TITLE.of(switch (rule) {
+                    case SSH -> "ssh_countries_open";
+                    case REFUSED -> "refused_countries_open";
+                }), why, AttentionCollector.securitySettingsTarget(),
+                    HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings"));
+            }
+        }
+        return null;
     }
 
     /** Surfaces a spam service that is set and does not answer. */

@@ -303,7 +303,7 @@ public class NftService {
         return lines.toString();
     }
 
-    private static void appendElements(@NonNull StringBuilder lines, @NonNull String set, @NonNull List<String> members) {
+    static void appendElements(@NonNull StringBuilder lines, @NonNull String set, @NonNull List<String> members) {
         for (int from = 0; from < members.size(); from += BANS_PER_LINE) {
             lines.append("add element inet ").append(table()).append(' ').append(set).append(" { ")
                 .append(String.join(", ", members.subList(from, Math.min(members.size(), from + BANS_PER_LINE))))
@@ -386,13 +386,18 @@ public class NftService {
      * @return by the chain's name; null when it cannot be known: the rules are gone or could not be read
      */
     public synchronized @Nullable Map<String, Long> packetsOfListed() {
-        Map<String, Long> packets = new LinkedHashMap<>();
         List<String> named = new ArrayList<>(List.of(CHAIN_LISTED));
         this.cards.get().forEach(card -> named.add(CHAIN_LISTED_CARD + card));
+        return this.packetsOf(named);
+    }
+
+    /** @return what each of these chains counted; null when the first is gone or one could not be read */
+    synchronized @Nullable Map<String, Long> packetsOf(@NonNull List<String> named) {
+        Map<String, Long> packets = new LinkedHashMap<>();
         try {
             for (String chain : named) {
                 List<String> lines = this.chains.read(chain);
-                if (lines == null && chain.equals(CHAIN_LISTED)) {
+                if (lines == null && chain.equals(named.getFirst())) {
                     return null;
                 }
                 for (String line : lines == null ? List.<String>of() : lines) {
@@ -403,10 +408,25 @@ public class NftService {
                 }
             }
         } catch (IOException unreadable) {
-            Blast.log("NFT: the packets of listed networks could not be counted -", unreadable.getMessage());
+            Blast.log("NFT: the packets a rule dropped could not be counted -", unreadable.getMessage());
             return null;
         }
         return packets;
+    }
+
+    /** @return the lines of a chain in the kernel, null when it is not there */
+    synchronized @Nullable List<String> chainLines(@NonNull String chain) throws IOException {
+        return this.chains.read(chain);
+    }
+
+    /** @return the network cards whose own hook sees what is not routed here */
+    @NonNull List<String> cards() {
+        return this.cards.get();
+    }
+
+    /** @return whether the kernel took the whole ruleset, as one transaction */
+    synchronized boolean apply(@NonNull String ruleset) {
+        return this.run(List.of("-f", "-"), ruleset);
     }
 
     /** The set a ban belongs in: its scope picks the rule pair, its family the address type. */

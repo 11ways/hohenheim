@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.security.CountryListField;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.coerce.PrimitiveCoercion;
@@ -61,6 +62,9 @@ public final class SiteVisitorLimits {
 
     /** The stored key of the countries whose visitors have the stricter limits here, as two-letter codes. */
     public static final String STRICTER_COUNTRIES = "stricter_countries";
+
+    /** The stored key of the countries whose visitors are refused here, as two-letter codes. */
+    public static final String REFUSED_COUNTRIES = "refused_countries";
 
     /** Past this the value is a mistake: 0 is the way to say "no limit". */
     private static final int MOST = 100_000;
@@ -144,7 +148,16 @@ public final class SiteVisitorLimits {
 
     /** @return the countries an address with these settings is stricter for, in upper case; empty for none */
     public static @NonNull Set<String> stricterCountriesOf(@Nullable Map<String, Object> siteSettings) {
-        Object stored = siteSettings == null ? null : siteSettings.get(STRICTER_COUNTRIES);
+        return countriesOf(siteSettings, STRICTER_COUNTRIES);
+    }
+
+    /** @return the countries an address with these settings refuses, in upper case; empty for none */
+    public static @NonNull Set<String> refusedCountriesOf(@Nullable Map<String, Object> siteSettings) {
+        return countriesOf(siteSettings, REFUSED_COUNTRIES);
+    }
+
+    private static @NonNull Set<String> countriesOf(@Nullable Map<String, Object> siteSettings, @NonNull String key) {
+        Object stored = siteSettings == null ? null : siteSettings.get(key);
         Set<String> countries = new HashSet<>();
         for (String code : PrimitiveCoercion.toTrimmedTextList(stored)) {
             countries.add(BlastString.upper(code));
@@ -152,14 +165,11 @@ public final class SiteVisitorLimits {
         return Set.copyOf(countries);
     }
 
-    private static @NonNull ListField<String> countries() {
-        StringField country = StringField.builder("country").placeholder("CN")
-            .validator(SiteVisitorLimits::refuseNoCountry).build();
-        return ListField.<String>builder(country).name(STRICTER_COUNTRIES)
-            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(STRICTER_COUNTRIES))
-            .help(HohenheimMicrocopy.HELP.of(STRICTER_COUNTRIES))
-            .addLabel(HohenheimMicrocopy.HOHENHEIM_FIELD.of("stricter_countries_add"))
-            .unordered()
+    private static @NonNull ListField<String> countries(@NonNull String key) {
+        StringField country = StringField.builder("country").validator(SiteVisitorLimits::refuseNoCountry).build();
+        return CountryListField.of(country).name(key)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(key))
+            .help(HohenheimMicrocopy.HELP.of(key))
             .build();
     }
 
@@ -178,10 +188,11 @@ public final class SiteVisitorLimits {
         for (Limit limit : LIMITS) {
             schema.addField(limit.field());
         }
-        schema.addField(countries());
+        schema.addField(countries(STRICTER_COUNTRIES));
+        schema.addField(countries(REFUSED_COUNTRIES));
         schema.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.VISITOR_LIMITS,
             HohenheimMicrocopy.FORM_SECTION.of("visitor_limits_description"),
-            Stream.concat(LIMITS.stream().map(Limit::key), Stream.of(STRICTER_COUNTRIES)).toList())
+            Stream.concat(LIMITS.stream().map(Limit::key), Stream.of(STRICTER_COUNTRIES, REFUSED_COUNTRIES)).toList())
             .afterHostSections());
         return schema;
     }

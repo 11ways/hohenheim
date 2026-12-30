@@ -23,6 +23,7 @@ import be.elevenways.hohenheim.site.UnknownHostAnswer;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.validation.UrlPolicy;
 import be.elevenways.hohenheim.net.Hostnames;
+import be.elevenways.hohenheim.security.CountryRules;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.net.IpLiterals;
 import be.elevenways.hohenheim.net.LegacyIpSpellings;
@@ -1102,6 +1103,50 @@ public class HohenheimSettings {
                 + "network that holds an address of this installation, of a server it needs, of a delivery network or "
                 + "of somebody who signed in lately is let in")
             .build();
+
+        public static final SettingDefinition<List<String>> SSH_COUNTRIES = GROUP.buildStringListSetting("ssh_countries")
+            .defaultValue(List.of())
+            .description("Countries, as two-letter codes, that may open a connection to this server's SSH and to "
+                + "Hohenheim's SFTP; nftables drops every other one. Empty lets every country in. Never closed for: "
+                + "never_ban, the server's own and private networks, the VPN, linked servers, delivery networks and "
+                + "addresses somebody signed in from within 30 days. An address of unknown country counts as another "
+                + "country. Without the countries' networks, read from the spam service, nothing is closed")
+            .coercer(Security::coerceCountries)
+            .picks(CountryRules.options())
+            .confirming(countries -> CountryRules.SEAM.require().shutsOut(CountryRules.Rule.SSH, countries))
+            .build();
+
+        public static final SettingDefinition<List<String>> REFUSED_COUNTRIES = GROUP
+            .buildStringListSetting("refused_countries")
+            .defaultValue(List.of())
+            .description("Countries, as two-letter codes, refused entirely: every new connection from there to this "
+                + "server and to every app and guest behind it. Answers to connections made from here still arrive, "
+                + "port 53 stays open where this server answers DNS, "
+                + "and the same addresses as for ssh_countries are always let in. With nftables off, the websites "
+                + "alone refuse them")
+            .coercer(Security::coerceCountries)
+            .picks(CountryRules.options())
+            .confirming(countries -> CountryRules.SEAM.require().shutsOut(CountryRules.Rule.REFUSED, countries))
+            .build();
+
+        /** Codes in capitals, each once; anything that is no two-letter code refuses the list. */
+        private static SettingDefinition.CoercionResult<List<String>> coerceCountries(Object raw) {
+            if (!(raw instanceof List<?> list)) {
+                return SettingDefinition.CoercionResult.rejected();
+            }
+            ArrayList<String> codes = new ArrayList<>();
+            for (Object item : list) {
+                String code = item instanceof String text ? BlastString.upper(text.trim()) : "";
+                if (code.length() != 2 || code.charAt(0) < 'A' || code.charAt(0) > 'Z' || code.charAt(1) < 'A'
+                        || code.charAt(1) > 'Z') {
+                    return SettingDefinition.CoercionResult.rejected();
+                }
+                if (!codes.contains(code)) {
+                    codes.add(code);
+                }
+            }
+            return SettingDefinition.CoercionResult.accepted(List.copyOf(codes));
+        }
 
         public static final SettingDefinition<Boolean> NFTABLES_ENABLED = GROUP.buildSetting("nftables_enabled",
                 Boolean.class)

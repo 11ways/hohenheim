@@ -29,7 +29,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -78,45 +77,6 @@ public final class ListedNetworks {
     }
 
     /**
-     * What the kernel stopped.
-     *
-     * @param since     from when on it is counted
-     * @param packets   how many packets, over restarts of this server and of the machine
-     * @param readings  what each chain's counters said when it was last read; they begin at nothing with every rule
-     */
-    public record Stopped(@NonNull Instant since, long packets, @NonNull Map<String, Long> readings) {
-
-        /** AIDEV-NOTE: chain by chain, or the packets of a card that was taken out would be counted a second time. */
-        private @NonNull Stopped with(@NonNull Map<String, Long> now) {
-            long more = 0;
-            Map<String, Long> read = new LinkedHashMap<>(this.readings);
-            for (Map.Entry<String, Long> chain : now.entrySet()) {
-                long before = Objects.requireNonNullElse(read.put(chain.getKey(), chain.getValue()), 0L);
-                more += chain.getValue() >= before ? chain.getValue() - before : chain.getValue();
-            }
-            return new Stopped(this.since, this.packets + more, read);
-        }
-
-        private @NonNull String kept() {
-            StringBuilder text = new StringBuilder().append(this.since).append(' ').append(this.packets).append('\n');
-            this.readings.forEach((chain, reading) -> text.append(chain).append(' ').append(reading).append('\n'));
-            return text.toString();
-        }
-
-        private static @NonNull Stopped of(@NonNull String kept) {
-            String[] parts = kept.strip().split("\\s+");
-            if (parts.length < 2 || parts.length % 2 != 0) {
-                throw new IllegalArgumentException("not a count: " + kept.strip());
-            }
-            Map<String, Long> readings = new LinkedHashMap<>();
-            for (int i = 2; i < parts.length; i += 2) {
-                readings.put(parts[i], Long.parseLong(parts[i + 1]));
-            }
-            return new Stopped(Instant.parse(parts[0]), Long.parseLong(parts[1]), readings);
-        }
-    }
-
-    /**
      * The list as a page shows it.
      *
      * @param publishedAt when Spamhaus made it; {@code takenAt} when this server last had it from there
@@ -126,7 +86,7 @@ public final class ListedNetworks {
      * @param stopped     null where the kernel counts nothing: the firewall is off, or was not read yet
      */
     public record State(@NonNull Instant publishedAt, @NonNull Instant takenAt, @NonNull String copyright, int networks,
-                        @NonNull Map<String, Microcopy> leftOut, boolean kernel, @Nullable Stopped stopped) {
+                        @NonNull Map<String, Microcopy> leftOut, boolean kernel, @Nullable StoppedPackets stopped) {
 
         public boolean old() {
             return this.takenAt.plus(OLD).isBefore(Now.instant());
@@ -168,7 +128,7 @@ public final class ListedNetworks {
 
     private volatile @Nullable DropList list;
     private volatile InForce inForce = InForce.NOTHING;
-    private volatile @Nullable Stopped stopped;
+    private volatile @Nullable StoppedPackets stopped;
 
     /** Whether the kernel may hold other networks than {@link #inForce}; guarded by this object's monitor. */
     private boolean kernelBehind = true;
@@ -279,8 +239,8 @@ public final class ListedNetworks {
             if (kept != null && !isLetGo(kept, Now.instant()) && (now == null || kept.takenAt().isAfter(now.takenAt()))) {
                 this.list = kept;
             }
-            if (this.stopped == null && Files.exists(this.stoppedFile())) {
-                this.stopped = Stopped.of(Files.readString(this.stoppedFile()));
+            if (this.stopped == null) {
+                this.stopped = StoppedPackets.kept(this.stoppedFile());
             }
         } catch (IOException | RuntimeException unreadable) {
             Blast.log("DROP LIST: what is kept of it could not be read -", unreadable.getMessage());
@@ -416,11 +376,11 @@ public final class ListedNetworks {
             this.reconcile();
             return;
         }
-        Stopped before = this.stopped;
-        Stopped after = before == null ? new Stopped(Now.instant(), 0, readings) : before.with(readings);
+        StoppedPackets before = this.stopped;
+        StoppedPackets after = StoppedPackets.after(before, readings);
         this.stopped = after;
         try {
-            this.keep(this.stoppedFile(), after.kept());
+            after.keep(this.stoppedFile());
         } catch (IOException notKept) {
             Blast.log("DROP LIST: the count of stopped packets could not be kept -", notKept.getMessage());
         }

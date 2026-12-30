@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.security.CountryRules;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
@@ -224,7 +225,10 @@ public enum HohenheimSettingsSections {
         // The recovery archive's storage says, at the end of its row and in the section's read, why it takes no
         // archive now, else whether it shares drives with the database it holds, as an app's storage says it.
         if (this == BLOCKING) {
-            return mount.withStatus(HohenheimSettings.Security.SPAMHAUS_DROP_ENABLED, access -> ListedWords.status());
+            return mount.withStatus(HohenheimSettings.Security.SPAMHAUS_DROP_ENABLED, access -> ListedWords.status())
+                .withStatus(HohenheimSettings.Security.SSH_COUNTRIES, access -> CountryWords.status(CountryRules.Rule.SSH))
+                .withStatus(HohenheimSettings.Security.REFUSED_COUNTRIES,
+                    access -> CountryWords.status(CountryRules.Rule.REFUSED));
         }
         return this == BACKUPS ? mount.withStatus(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET,
             access -> recoveryPlace()) : mount;

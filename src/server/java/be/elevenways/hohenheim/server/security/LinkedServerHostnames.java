@@ -2,8 +2,8 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.SiblingServers;
 import be.elevenways.zenit.common.net.IpRanges;
-import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.net.URI;
@@ -11,7 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 /**
- * The addresses of every Hohenheim this one is linked to, by the host of its base address: a linked server asks this
+ * The addresses of every Hohenheim this one is linked to, and of its master's other servers, by the host of their base address: a linked server asks this
  * one all day, and blocking it would cut the link.
  *
  * AIDEV-NOTE: a linked server that sends from an address its own name does not resolve to (a second uplink) is not
@@ -30,8 +30,10 @@ public final class LinkedServerHostnames extends ResolvedHostnames {
     @Override
     @NonNull Set<String> hostnames() {
         Set<String> hostnames = new LinkedHashSet<>();
-        for (Row server : LinkedServers.all()) {
-            String address = LinkedServers.baseUrlOrNull(server.get(LinkedServerModel.BASE_URL));
+        Set<String> bases = new LinkedHashSet<>(SiblingServers.addresses());
+        LinkedServers.all().forEach(server -> bases.add(server.get(LinkedServerModel.BASE_URL)));
+        for (String base : bases) {
+            String address = LinkedServers.baseUrlOrNull(base);
             if (address != null) {
                 hostnames.add(IpRanges.stripBrackets(URI.create(address).getHost()));
             }

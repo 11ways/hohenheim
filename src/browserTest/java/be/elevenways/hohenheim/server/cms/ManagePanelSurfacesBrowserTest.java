@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -35,7 +36,11 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.microcopy.RegionChoices;
+import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
+import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -268,8 +273,16 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
     /** The limits on one visitor an address's settings offer, in their order, each at its place in the form. */
     private static final List<String> VISITOR_LIMITS = List.of("limit_at_once at=%d" + NUMBER,
         "limit_per_minute at=%d" + NUMBER, "crawler_limit_at_once at=%d" + NUMBER,
-        "crawler_limit_per_minute at=%d" + NUMBER, "stricter_countries at=%d kind=zenitforms:form/array input=text"
-            + " required=false readonly=false options= binding=min:0,max:-1,tags:false,closed:false,unordered");
+        "crawler_limit_per_minute at=%d" + NUMBER, "stricter_countries at=%d" + countries(),
+        "refused_countries at=%d" + countries());
+
+    /** The rest of the control line of a list of countries: every one a reader may pick, by name in his language. */
+    private static String countries() {
+        return " kind=zenitforms:form/array input=text required=false readonly=false options="
+            + String.join(",", RegionChoices.offered(TestAccessContexts.allAllowedReading(
+                LocaleChain.ofTags("en"), ShippedCatalogs.shared())).stream()
+                .map(FieldOption::value).toList()) + " binding=min:0,max:-1,tags:false,closed:true";
+    }
 
     /** Where {@link #VISITOR_LIMITS} start in the make form of each kind of address that has them. */
     private static final Map<String, Integer> VISITOR_LIMITS_AT = Map.of("hohenheim:address", 14,
@@ -301,6 +314,7 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
             "folder_allowed_mb at=45" + NUMBER, "folder_largest_mb at=46" + NUMBER, "shm_size_mb at=47" + NUMBER,
             "process_limit at=48" + NUMBER,
             "backup_while_running at=49" + SWITCH),
+        "hohenheim:database_container", List.of("connection_limit at=8" + NUMBER),
         "hohenheim:release", List.of("shm_size_mb at=14" + NUMBER, "process_limit at=15" + NUMBER),
         "hohenheim:docker_container", List.of("swap_limit_mb at=18" + NUMBER, "start_order at=19" + NUMBER,
             "start_wait_seconds at=20" + DURATION, "capabilities at=21 kind=zenitforms:form/array input=text"

@@ -430,6 +430,7 @@ public final class BanService {
     public void portsChanged() {
         if (nft.isEnabled()) {
             nft.setup(NftService.configuredPorts(), NftService.configuredSshPorts());
+            CountryGate.INSTANCE.enforce();
         }
     }
 
@@ -442,15 +443,17 @@ public final class BanService {
      * only): v4 addresses match exactly, v6 addresses match their /64 key.
      *
      * @return whether a ban of the sites or of everything refuses the address, or it is a listed network's
-     *         ({@link ListedNetworks}), which has no ban
+     *         ({@link ListedNetworks}) or a refused country's ({@link CountryGate}), which have no ban
      */
     public boolean isBanned(@NonNull String ip) {
-        return this.refuses(ip, Refused::sites) || ListedNetworks.INSTANCE.refuses(ip);
+        return this.refuses(ip, Refused::sites) || ListedNetworks.INSTANCE.refuses(ip)
+            || CountryGate.INSTANCE.refuses(ip);
     }
 
     /** @return {@link #isBanned} but for a ban of the sites alone, for traffic no narrower ban refuses */
     public boolean isBannedFromEverything(@NonNull String ip) {
-        return this.refuses(ip, Refused::everything) || ListedNetworks.INSTANCE.refuses(ip);
+        return this.refuses(ip, Refused::everything) || ListedNetworks.INSTANCE.refuses(ip)
+            || CountryGate.INSTANCE.refuses(ip);
     }
 
     /** AIDEV-NOTE: the protections are asked only of an address with a ban: one protected after it is free at once. */

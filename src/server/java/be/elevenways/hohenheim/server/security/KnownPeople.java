@@ -28,9 +28,12 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -91,8 +94,14 @@ public final class KnownPeople {
 
     /** The addresses vouched for since the start, each with the last day that was said of it. */
     private final Map<String, LocalDate> vouched = new ConcurrentHashMap<>();
+    private final List<Runnable> whenNew = new CopyOnWriteArrayList<>();
 
     private KnownPeople() {
+    }
+
+    /** Runs {@code told} in the background each time somebody signs in from an address nobody did lately. */
+    void onNewAddress(@NonNull Runnable told) {
+        this.whenNew.add(told);
     }
 
     /** Notes from now on who uses the panel and the tools while signed in, and reads what is remembered. */
@@ -223,6 +232,9 @@ public final class KnownPeople {
         row.set(atPanel ? KnownAddressModel.PANEL_ON : KnownAddressModel.SITE_ON, day);
         model.save(row);
         loaded.put(address, days.with(atPanel, day));
+        if (days.since(oldestDay()).equals(Days.NONE) && !day.isBefore(oldestDay())) {
+            this.whenNew.forEach(Runnable::run);
+        }
     }
 
     /**
@@ -263,9 +275,19 @@ public final class KnownPeople {
         this.known.refresh(source(), KnownPeople::load);
     }
 
-    /** @return every address somebody signed in from, as a ban names it; may read the database */
+    /**
+     * @return every address somebody signed in from within {@link #REMEMBERED_DAYS} days, as a ban names it; may read
+     *         the database
+     */
     @NonNull Set<String> addresses() {
-        return Set.copyOf(this.remembered().keySet());
+        LocalDate oldest = oldestDay();
+        Set<String> addresses = new HashSet<>();
+        this.remembered().forEach((address, days) -> {
+            if (!days.since(oldest).equals(Days.NONE)) {
+                addresses.add(address);
+            }
+        });
+        return addresses;
     }
 
     private @NonNull Map<String, Days> remembered() {

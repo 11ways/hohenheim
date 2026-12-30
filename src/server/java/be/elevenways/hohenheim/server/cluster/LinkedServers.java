@@ -732,10 +732,12 @@ public final class LinkedServers {
     /**
      * @return what this server answers a linked server's status call: its name, identity, build, link protocol, time,
      *         the two counts its own dashboard and Sites list show (InstallationCounts) and where it answers its VPN
-     *         devices
+     *         devices; to a server it manages, where the others it manages are ({@link SiblingServers})
      */
-    public static @NonNull Map<String, Object> ownStatus() {
-        return ownStatus(null);
+    public static @NonNull Map<String, Object> ownStatus(@Nullable Row asking) {
+        Map<String, Object> status = ownStatus((String) null);
+        status.put(SiblingServers.KEY, SiblingServers.toldTo(asking));
+        return status;
     }
 
     private static @NonNull Map<String, Object> ownStatus(@Nullable String key) {
@@ -980,7 +982,10 @@ public final class LinkedServers {
             .updateAll();
         switch (roleOf(row)) {
             case MANAGES -> ClusterRecords.request(row.get(LinkedServerModel.ID));
-            case MANAGED_BY -> ClusterCodes.ask();
+            case MANAGED_BY -> {
+                SiblingServers.heard(status.get(SiblingServers.KEY));
+                ClusterCodes.ask();
+            }
             case null -> {
             }
         }

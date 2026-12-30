@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.security.ListedNetworks;
+import be.elevenways.hohenheim.server.security.StoppedPackets;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.widget.common.WidgetInstance;
@@ -83,7 +84,7 @@ public final class ListedWords {
     }
 
     private static @NonNull Microcopy stopped(ListedNetworks.@NonNull State state) {
-        ListedNetworks.Stopped stopped = state.stopped();
+        StoppedPackets stopped = state.stopped();
         if (stopped == null) {
             return HohenheimMicrocopy.BAN.of(state.kernel() ? "listed_not_counted_yet" : "listed_not_counted");
         }

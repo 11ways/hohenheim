@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.security;
 
+import be.elevenways.hohenheim.security.CountryRules;
+import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
@@ -94,6 +96,14 @@ public final class HohenheimSecurity {
             });
             HohenheimSettings.Security.SPAMHAUS_DROP_ENABLED.addChangeListener((context, next, previous) ->
                 PROTECTED_REFRESH.offer(() -> inTheKernel(ListedNetworks.INSTANCE::refresh)));
+            CountryRules.SEAM.install(CountryGate.RULES);
+            // SSH opens for whoever signed in from abroad now, not at the next round.
+            KnownPeople.INSTANCE.onNewAddress(() -> inTheKernel(CountryGate.INSTANCE::admittedChanged));
+            for (SettingDefinition<List<String>> countries : List.of(HohenheimSettings.Security.SSH_COUNTRIES,
+                    HohenheimSettings.Security.REFUSED_COUNTRIES)) {
+                countries.addChangeListener((context, next, previous) ->
+                    PROTECTED_REFRESH.offer(() -> inTheKernel(CountryGate.INSTANCE::refresh)));
+            }
             // Nobody names their own addresses twice: what is never banned is never counted by a request limit either.
             OwnAddresses.Named.SEAM.install(ProtectedVisitors::named);
             // The spam service knows this server's client by its id: a connect gives it the name it has by now.
@@ -113,6 +123,7 @@ public final class HohenheimSecurity {
             BanService.INSTANCE.boot();
             LoginTries.INSTANCE.boot();
             ListedNetworks.INSTANCE.boot();
+            CountryGate.INSTANCE.boot();
             SharedVerdicts.INSTANCE.start();
             // The sshd tail is ENFORCEMENT-tier too: it exists to produce bans, and a
             // node that does not enforce them has no reason to read another daemon's log.
@@ -129,8 +140,13 @@ public final class HohenheimSecurity {
 
     /** Resolves the linked servers again once the change is there to read, where one joined, left or moved. */
     private static void linkedServersChanged() {
-        Models.get(LinkedServerModel.class).getResolvedDatasource().afterCommit(() ->
-            PROTECTED_REFRESH.offer(() -> protectionsChanged(LinkedServerHostnames.INSTANCE::refreshIfChanged)));
+        Models.get(LinkedServerModel.class).getResolvedDatasource().afterCommit(
+            HohenheimSecurity::linkedServersMoved);
+    }
+
+    /** Resolves the linked servers again in the background where one is elsewhere now, a master's other server too. */
+    public static void linkedServersMoved() {
+        PROTECTED_REFRESH.offer(() -> protectionsChanged(LinkedServerHostnames.INSTANCE::refreshIfChanged));
     }
 
     /** Resolves what changed, then frees an address protected from now on that the kernel still drops. */
@@ -138,11 +154,13 @@ public final class HohenheimSecurity {
         resolve.run();
         inTheKernel(BanService.INSTANCE::reconcileKernel);
         inTheKernel(ListedNetworks.INSTANCE::reconcile);
+        inTheKernel(CountryGate.INSTANCE::admittedChanged);
     }
 
     private static void enforcementChanged() {
         inTheKernel(BanService.INSTANCE::enforcementChanged);
         inTheKernel(ListedNetworks.INSTANCE::enforce);
+        inTheKernel(CountryGate.INSTANCE::enforce);
     }
 
     private static void inTheKernel(@NonNull Runnable change) {

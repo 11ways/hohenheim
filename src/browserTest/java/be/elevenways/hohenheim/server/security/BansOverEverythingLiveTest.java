@@ -1,5 +1,12 @@
 package be.elevenways.hohenheim.server.security;
 
+import java.util.Map;
+import java.time.temporal.ChronoUnit;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import be.elevenways.zenit.common.net.IpRangeSet;
+import be.elevenways.spamservice.client.CountryNetworks;
+import be.elevenways.hohenheim.security.CountryRules;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.security.AddressUse;
@@ -273,6 +280,54 @@ class BansOverEverythingLiveTest {
         assertThat(ask(ATTACKER)).as("step 13").isEqualTo(NOTHING + "guest-");
         assertThat(lists.admitListed()).as("step 13").isTrue();
         assertThat(ask(ATTACKER)).as("step 13: let go").isEqualTo(ALL + "guest+");
+
+        // 13b. A country refused entirely reaches nothing any more, the guest beside the server neither (over TCP: at the
+        //      card nobody knows whose question a UDP packet answers), but a connection opened before goes on, and the
+        //      server still asks it things and hears the answers. SSH is left to Belgium: the other websites stay.
+        daystrom.guestRun(guest, "systemd-run -q --unit=answers ip netns exec out socat TCP-LISTEN:7100,bind=" + ATTACKER
+            + ",fork,reuseaddr SYSTEM:'echo ok'; systemd-run -q --unit=goeson ip netns exec out bash -c"
+            + " '(while sleep 0.2; do echo tick; done) | socat - TCP:" + SERVER + ":7000,bind=" + ATTACKER
+            + " > /tmp/goeson'; sleep 1", 60);
+        Map<String, List<String>> countries = Map.of("CN", List.of(ATTACKER), "BE", List.of(BANNED));
+        Path folder = Files.createTempDirectory("countries");
+        CountryGate gate = new CountryGate(() -> folder, code -> new CountryNetworks(Now.instant()
+            .truncatedTo(ChronoUnit.DAYS), Map.of(code, IpRangeSet.ofTexts(countries.get(code)))), lists);
+        KnownPeople.INSTANCE.onNewAddress(gate::admittedChanged);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.REFUSED_COUNTRIES, List.of("CN"));
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SSH_COUNTRIES, List.of("BE"));
+        try {
+            gate.refresh();
+            assertThat(ask(ATTACKER)).as("step 13b: refused").isEqualTo(NOTHING + "guest-");
+            assertThat(ask(BANNED)).as("step 13b: from elsewhere").isEqualTo(ALL + "guest+");
+            assertThat(daystrom.guestRun(guest, "timeout 3 socat -u TCP:" + ATTACKER + ":7100,connect-timeout=2 -; ping -c1"
+                + " -W2 " + ATTACKER + " >/dev/null && echo pinged", 30)).as("step 13b: our own questions")
+                .contains("ok").contains("pinged");
+            // 13c. The same country keeps the DNS of a server that answers it, over UDP and TCP, and nothing else.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dns.ENABLED, true);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dns.PORT, 7001);
+            gate.refresh();
+            assertThat(ask(ATTACKER)).as("step 13c: its DNS port alone").isEqualTo("tcp- udp+ icmp- docker- guest-");
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dns.ENABLED, false);
+            gate.refresh();
+            assertThat(ask(ATTACKER)).as("step 13c: no DNS here").isEqualTo(NOTHING + "guest-");
+            assertThat(doors(BANNED)).as("step 13b: Belgium").contains("22+");
+            assertThat(doors(OTHER)).as("step 13b: SSH alone is closed").contains("22-").contains("80+").contains("7000+");
+            KnownPeople.INSTANCE.signedInAtSite(OTHER);
+            KnownPeople.INSTANCE.awaitPendingWrites();
+            assertThat(doors(OTHER)).as("step 13b: signed in").contains("22+");
+            gate.refresh();
+            assertThat(gate.state().rules().get(CountryRules.Rule.REFUSED).stopped().packets()).as("step 13b").isPositive();
+            assertThat(daystrom.guestRun(guest, "a=$(grep -c tick /tmp/goeson); sleep 2; b=$(grep -c tick /tmp/goeson);"
+                + " [ $b -gt $a ] && echo goes on", 30)).as("step 13b: opened before").contains("goes on");
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dns.ENABLED, false);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dns.PORT, 53);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.REFUSED_COUNTRIES, List.of());
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SSH_COUNTRIES, List.of());
+        }
+        gate.refresh();
+        assertThat(ask(ATTACKER)).as("step 13b: let in again").isEqualTo(ALL + "guest+");
+        assertThat(doors(ATTACKER)).as("step 13b").contains("22+");
 
         // 14. Switched off, nothing of it is left in the kernel.
         service.nft().takeDown();

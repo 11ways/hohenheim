@@ -379,6 +379,8 @@ that wrapper):
         "never_ban":                  [],  // one operator IP, CIDR or hostname per item
         "nftables_enabled":           false,
         "spamhaus_drop_enabled":      true,  // refuse the networks on Spamhaus's DROP list
+        "ssh_countries":              [],    // two-letter codes: only these open SSH and SFTP; empty = everywhere
+        "refused_countries":          [],    // two-letter codes: nothing here answers a new connection from them
         "nftables_ports":             "80,443",
         "auto_ban_ttl_hours":         720,
         "auto_ban_person_hours":      1,
