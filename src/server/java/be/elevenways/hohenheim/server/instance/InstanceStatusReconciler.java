@@ -691,7 +691,7 @@ public final class InstanceStatusReconciler {
     /**
      * Redeploys one workload on the calling thread, as its crash policy's automatic restart, for a caller that starts
      * several in an order of its own (RemoteFolders.startWaiting): a refusal becomes the record's ERROR cause
-     * ({@code WORKLOAD_RESTART_REFUSED}).
+     * ({@code InstanceOperationGuard.stampRestartRefused}).
      *
      * @param from the statuses the restart was decided in; a record that left them before the claim came (an operator
      *             stopped or redeployed it meanwhile) is not restarted

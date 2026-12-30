@@ -60,6 +60,7 @@ import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.server.task.TaskRunErrors;
 import be.elevenways.zenit.test.support.DatasourceProbe;
+import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -67,6 +68,7 @@ import org.junit.jupiter.api.Timeout;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -1093,6 +1095,23 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                 .containsExactly(PREFIX + "restart stopped after an error",
                     PREFIX + "restart stopped and its automatic restart was refused",
                     "Technically: App quota reached");
+            // 3b. One that waits for its database server says that, there and in its page's Recent.
+            Row waiting = instance(PREFIX + "waiting", local);
+            cleanup.add(() -> HardDeletes.row(Models.get(InstanceModel.class), waiting));
+            int waitingId = waiting.get(InstanceModel.ID);
+            stopped(waitingId, HohenheimActivityAction.WORKLOAD_DATABASE_AWAITED, "Its database server is away");
+            String waited = PREFIX + "waiting stopped and had to wait for its database server";
+            assertThat(say(rootOf(AttentionCollector.collect(), AttentionSubject.instance(waitingId)).detail()))
+                .as("step 3b: the wait, not a refusal").isEqualTo(waited);
+            navigateToApp("/admin/instances/" + waitingId + "/page/overview");
+            waitForHydration();
+            assertThat(page.locator("main").first().innerText()).as("step 3b: Recent says it").contains(waited)
+                .doesNotContain("its automatic restart was refused");
+            for (int width : new int[] {390, 1440}) {
+                page.setViewportSize(width, 900);
+                page.screenshot(new Page.ScreenshotOptions().setFullPage(true)
+                    .setPath(Path.of("build", "attention-screenshots", "waited-" + width + ".png")));
+            }
 
             // 4. An app whose forced address has no certificate keeps the HTTPS badge: there the address IS the cause.
             Row forcedApp = instance(PREFIX + "forced", local);

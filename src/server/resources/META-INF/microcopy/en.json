@@ -19870,6 +19870,18 @@
     "text": "No copy made yet",
     "scope": "dashboard"
   },
+  "workload_database_awaited": [
+    {
+      "text": "Waited for its database server",
+      "scope": "hohenheim",
+      "target": "history_fact"
+    },
+    {
+      "text": "{$subject} stopped and had to wait for its database server",
+      "scope": "hohenheim",
+      "target": "happened"
+    }
+  ],
   "workload_restart_refused": [
     {
       "text": "Restart refused",

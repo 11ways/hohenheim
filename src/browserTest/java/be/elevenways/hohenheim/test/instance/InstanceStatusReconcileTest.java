@@ -1853,8 +1853,8 @@ class InstanceStatusReconcileTest {
                 Row lasting = Models.get(InstanceModel.class).findById(app);
                 assertThat((String) lasting.get(InstanceModel.STATUS)).as("step 6: an error by now")
                     .isEqualTo(InstanceModel.STATUS_ERROR);
-                assertThat(InstanceModel.stoppageCauseOf(lasting)).as("step 6: as one whose folder is away")
-                    .isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED);
+                assertThat(InstanceModel.stoppageCauseOf(lasting)).as("step 6: for its database server")
+                    .isEqualTo(HohenheimActivityAction.WORKLOAD_DATABASE_AWAITED);
                 assertThat((String) lasting.get(InstanceModel.STOPPAGE_DETAIL)).as("step 6: in words")
                     .contains("wait-app waits for its database server").contains("wait-engine")
                     .endsWith("and starts once it accepts connections.");

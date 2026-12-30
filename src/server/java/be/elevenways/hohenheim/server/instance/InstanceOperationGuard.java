@@ -25,6 +25,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -49,6 +50,10 @@ import java.util.function.UnaryOperator;
  * the record first writes it before it stamps the record, and a rival controller's claim wins over it.
  */
 final class InstanceOperationGuard {
+
+    /** What an automatic restart that was refused records, which a sweep tries again. */
+    private static final Set<HohenheimActivityAction> RESTART_REFUSALS = EnumSet.of(
+        HohenheimActivityAction.WORKLOAD_RESTART_REFUSED, HohenheimActivityAction.WORKLOAD_DATABASE_AWAITED);
 
     private InstanceOperationGuard() {}
 
@@ -267,14 +272,14 @@ final class InstanceOperationGuard {
         }
         if (recorded) {
             leases.requireFence(serverId);
-            stampError(leases, instanceId, serverId, instanceName, HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
+            stampError(leases, instanceId, serverId, instanceName, restartRefusalOf(refused),
                 HohenheimViolations.reasonOf(refused));
             PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
         } else if (startFailedByThisRestart(InstanceModel.stoppageCauseOf(row))) {
             // The restart's own start stamped "could not be started", whose words say the app never got to run: it ran
             // and crashed, and what stayed refused is its automatic restart, for the start failure's own reason.
             leases.requireFence(serverId);
-            stampError(leases, instanceId, serverId, instanceName, HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
+            stampError(leases, instanceId, serverId, instanceName, restartRefusalOf(refused),
                 row.get(InstanceModel.STOPPAGE_DETAIL));
         }
         // Nobody watched this restart: what keeps the workload down must find an operator (R14 U2: it reached none).
@@ -300,12 +305,19 @@ final class InstanceOperationGuard {
     /** @return whether the record is in error because its automatic restart was refused, which a sweep tries again */
     static boolean restartRefused(@NonNull Row row) {
         return InstanceModel.STATUS_ERROR.equals(row.get(InstanceModel.STATUS))
-            && InstanceModel.stoppageCauseOf(row) == HohenheimActivityAction.WORKLOAD_RESTART_REFUSED;
+            && RESTART_REFUSALS.contains(InstanceModel.stoppageCauseOf(row));
+    }
+
+    /** @return the cause verb a refused automatic restart records: the wait for a database server says that */
+    private static @NonNull HohenheimActivityAction restartRefusalOf(@NonNull RuntimeException refused) {
+        return DatabaseWaits.refusedFor(refused) ? HohenheimActivityAction.WORKLOAD_DATABASE_AWAITED
+            : HohenheimActivityAction.WORKLOAD_RESTART_REFUSED;
     }
 
     /**
-     * A refused restart was tried again and refused again: the record keeps its cause and the moment it went down, no
-     * alert and no history line are written, and only a reason that is another now replaces the stored one.
+     * A refused restart was tried again and refused again: the record keeps the moment it went down, no
+     * alert and no history line are written, and only a reason that is another now replaces the stored one, with the
+     * cause it is of.
      *
      * AIDEV-NOTE: the first refusal told an operator (stampRestartRefused); saying it at every retry would bury that.
      */
@@ -319,16 +331,16 @@ final class InstanceOperationGuard {
         leases.requireFence(serverId);
         PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
         String stored = row.get(InstanceModel.STOPPAGE_DETAIL);
-        String said = InstanceModel.stoppageDetailOf(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
-            refused.getMessage());
-        String reason = InstanceModel.stoppageDetailOf(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED,
-            HohenheimViolations.reasonOf(refused));
+        HohenheimActivityAction cause = restartRefusalOf(refused);
+        String said = InstanceModel.stoppageDetailOf(cause, refused.getMessage());
+        String reason = InstanceModel.stoppageDetailOf(cause, HohenheimViolations.reasonOf(refused));
         // The first refusal stored one or the other, as its start got further or not.
         if (Objects.equals(stored, said) || Objects.equals(stored, reason)) {
             return;
         }
         land(leases, instanceId, serverId, instanceName, true, query -> query
             .assign(InstanceModel.UPDATED_AT, Now.instant())
+            .assign(InstanceModel.STOPPAGE_CAUSE, cause.id().getPath())
             .assign(InstanceModel.STOPPAGE_DETAIL, reason), () -> { });
     }
 

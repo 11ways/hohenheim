@@ -18,8 +18,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * When the next automatic start of an app whose restart was refused is due: at the first sweep after the refusal, then
  * spaced by {@link #BACKOFF} for as long as it is refused.
  *
- * AIDEV-NOTE: in memory on purpose. The durable half is the record's own stoppage (WORKLOAD_RESTART_REFUSED and its
- * moment, which a retry keeps); a Hohenheim that starts tries each once at its first sweep, which is what an update
+ * AIDEV-NOTE: in memory on purpose. The durable half is the record's own stoppage
+ * (InstanceOperationGuard.restartRefused and its moment, which a retry keeps); a Hohenheim that starts tries each
+ * once at its first sweep, which is what an update
  * that repaired the refusal's cause wants. There is no last attempt: an app that went down by itself and stays wanted
  * is wanted an hour later too, and a try starts the container it has.
  *

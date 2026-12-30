@@ -19870,6 +19870,18 @@
     "text": "Nog geen kopie gemaakt",
     "scope": "dashboard"
   },
+  "workload_database_awaited": [
+    {
+      "text": "Wachtte op de databaseserver",
+      "scope": "hohenheim",
+      "target": "history_fact"
+    },
+    {
+      "text": "{$subject} stopte en moest wachten op de databaseserver",
+      "scope": "hohenheim",
+      "target": "happened"
+    }
+  ],
   "workload_restart_refused": [
     {
       "text": "Herstart geweigerd",

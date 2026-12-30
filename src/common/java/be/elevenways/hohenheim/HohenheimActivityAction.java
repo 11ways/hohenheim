@@ -159,6 +159,11 @@ public enum HohenheimActivityAction implements ActivityAction {
     /** It stopped and the crash policy's automatic restart was refused; the detail is the refusal's own message. */
     WORKLOAD_RESTART_REFUSED("workload_restart_refused", ErrorCause.MESSAGE),
     /**
+     * It stopped and its automatic restart waits for a database server that does not accept connections; the detail is
+     * that refusal's own message.
+     */
+    WORKLOAD_DATABASE_AWAITED("workload_database_awaited", ErrorCause.MESSAGE),
+    /**
      * A destroy's end (stopped, trashed) failed too often, so its record is left destroying, not ERROR, until an
      * operator's Delete retries it; the detail is the failure's own message.
      */
@@ -578,8 +583,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                  ADMISSION_UNCORDONED, ADMISSION_ADMITTED, FORCED, RESTORE_UNDONE, BACKUP_STOPPED -> FactShape.NONE;
             case WORKLOAD_EXITED, WORKLOAD_CRASH_LOOPED, WORKLOAD_START_FAILED, WORKLOAD_ISOLATION_REFUSED,
                  WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED, WORKLOAD_RESTORE_FAILED,
-                 WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST, WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED,
-                 WORKLOAD_RESTORE_STRANDED, WORKLOAD_PLACE_CLOSED ->
+                 WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST, WORKLOAD_RESTART_REFUSED,
+                 WORKLOAD_DATABASE_AWAITED, DESTROY_UNFINISHED, WORKLOAD_RESTORE_STRANDED, WORKLOAD_PLACE_CLOSED ->
                 switch (this.errorCause) {
                     case EXIT_CODE -> FactShape.of(FactShape.optionalKey(EXIT_CODE_KEY, CoreTypes.TEXT));
                     case MESSAGE -> FactShape.of(FactShape.optionalKey(MESSAGE_KEY, CoreTypes.TEXT));
@@ -657,8 +662,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                  SHELL_OPEN, SHELL_CLOSE, WORKLOAD_EXITED, WORKLOAD_CRASH_LOOPED, WORKLOAD_START_FAILED,
                  WORKLOAD_ISOLATION_REFUSED, WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED,
                  WORKLOAD_RESTORE_FAILED, WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST,
-                 WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED, RESTORE_UNDONE, WORKLOAD_RESTORE_STRANDED,
-                 WORKLOAD_PLACE_CLOSED ->
+                 WORKLOAD_RESTART_REFUSED, WORKLOAD_DATABASE_AWAITED, DESTROY_UNFINISHED, RESTORE_UNDONE,
+                 WORKLOAD_RESTORE_STRANDED, WORKLOAD_PLACE_CLOSED ->
                 List.of(InstanceModel.MODEL_ID);
             case MEMORY_GUARD_ACTED -> List.of(InstanceModel.MODEL_ID, HostModel.MODEL_ID);
             // A database moves with its app (DatabaseServerMoves) and records the same line.
