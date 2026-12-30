@@ -5,6 +5,7 @@ import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BanModel;
+import be.elevenways.hohenheim.security.AddressUse;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.cms.FirewallAttention;
 import be.elevenways.protoblast.common.time.Now;
@@ -14,7 +15,10 @@ import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
+import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.server.security.SecurityEvent;
+import be.elevenways.zenit.server.security.SecurityEventSink;
+import be.elevenways.zenit.server.security.SecurityEvents;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -393,59 +398,289 @@ class SshAuthWatchTest {
             .isNull();
     }
 
-    @Test
-    void eachTryIsToldOnceAndASignInIsNoted() {
-        List<String> told = new ArrayList<>();
-        SshAuthWatcher.Logins logins = new SshAuthWatcher.Logins() {
-            @Override
-            public void failed(String ip) {
-                told.add("failed " + ip);
-            }
+    // -----------------------------------------------------------------------
+    // The rule on failed logins
+    // -----------------------------------------------------------------------
 
-            @Override
-            public void signedIn(String ip, LocalDate day) {
-                told.add("in " + ip + " " + day);
-            }
-        };
-        List<String> scored = new ArrayList<>();
-        String past = "1764600000.123456 host sshd-session[7]: Accepted publickey for root from 203.0.113.40 port 50 ssh2\\n"
-            + "1764600001.5 host sshd[8]: Invalid user Accepted x for y from 203.0.113.41 port 51\\n-- No entries --\\n";
-        SshAuthWatcher watcher = new SshAuthWatcher(() -> {
+    private static final String OF_THE_PAST = "203.0.113.70";
+
+    /** Nobody signed in at another server but from 203.0.113.24, and nobody can say who comes through an address. */
+    private static BanService rule(AddressUses uses) {
+        return new BanService(new NftService((args, stdin) -> new NftRunner.Result(0, "", ""), () -> true), Now::millis,
+            (event, subject, message) -> { }, Runnable::run, "203.0.113.24"::equals,
+            (banId, address, scope, alone, at) -> { }, uses);
+    }
+
+    private static SshAuthWatcher watching(LoginTries tries, String past) {
+        return watching(tries, past, new CountDownLatch(1));
+    }
+
+    /** @param pastKnown counted down once a started watch has read what it was given of before */
+    private static SshAuthWatcher watching(LoginTries tries, String past, CountDownLatch pastKnown) {
+        return new SshAuthWatcher(() -> {
             throw new IOException("not followed here");
-        }, () -> Subprocess.of("printf", past).streamStdout().start(), (type, ip) -> scored.add(ip), logins,
-            Pace.Pause.REAL);
+        }, () -> Subprocess.of("printf", past).streamStdout().start(), (type, ip) -> { }, new SshAuthWatcher.Logins() {
+            @Override
+            public void failed(SshAuthLine.Signal line, Instant at, boolean live) {
+                tries.failed(line, at, live);
+            }
 
-        // 1. The three lines sshd writes of one try are one, two passwords on one connection two; refused keys and
-        //    what is no SSH are none. All are scored as before.
-        for (String line : List.of("Invalid user admin from 203.0.113.5 port 1",
-                "Failed password for invalid user admin from 203.0.113.5 port 1 ssh2",
-                "Connection closed by invalid user admin 203.0.113.5 port 1 [preauth]",
-                "Failed password for root from 203.0.113.6 port 2 ssh2",
-                "Failed password for root from 203.0.113.6 port 2 ssh2",
-                "Connection closed by authenticating user root 203.0.113.6 port 2 [preauth]",
-                "Failed publickey for root from 203.0.113.7 port 3 ssh2: ED25519 SHA256:x",
-                "Invalid user admin from 203.0.113.5 port 4")) {
-            watcher.consume(line);
+            @Override
+            public void left(SshAuthLine.Connection connection, Instant at, boolean live) {
+                tries.left(connection, at, live);
+            }
+
+            @Override
+            public void signedIn(SshAuthLine.Connection connection, Instant at, boolean live) {
+                tries.gotIn(connection, at);
+            }
+
+            @Override
+            public void signedInBefore(Map<String, LocalDate> lastDays) {
+                KnownPeople.INSTANCE.signedInAtServer(lastDays);
+            }
+
+            @Override
+            public void pastKnown() {
+                tries.signInsKnown();
+                pastKnown.countDown();
+            }
+        }, Pace.Pause.REAL);
+    }
+
+    private static void fails(SshAuthWatcher watcher, String ip, int port) {
+        watcher.consume("Failed password for root from " + ip + " port " + port + " ssh2");
+        watcher.consume("Failed password for root from " + ip + " port " + port + " ssh2");
+        watcher.consume("Connection closed by authenticating user root " + ip + " port " + port + " [preauth]");
+    }
+
+    private static void asksForNobody(SshAuthWatcher watcher, String ip, int port) {
+        watcher.consume("Invalid user admin from " + ip + " port " + port);
+        watcher.consume("Failed password for invalid user admin from " + ip + " port " + port + " ssh2");
+        watcher.consume("Connection closed by invalid user admin " + ip + " port " + port + " [preauth]");
+    }
+
+    /** One line as journalctl prints it with its moment. */
+    private static String past(Duration ago, String said) {
+        return Now.instant().minus(ago).getEpochSecond() + ".123456 host sshd-session[7]: " + said + "\\n";
+    }
+
+    private static void refusedEverything(BanService service, String ip, String reason) {
+        // An earlier pause may still be in force beside it.
+        Row ban = service.blockingNow(ip).stream()
+            .filter(row -> BanScope.EVERYTHING.token().equals(row.get(BanModel.SCOPE))).findFirst().orElse(null);
+        assertThat(ban).as(ip).isNotNull();
+        assertThat(Duration.between(Now.instant(), ban.get(BanModel.EXPIRES_AT))).as(ip)
+            .isBetween(Duration.ofDays(30).minusMinutes(1), Duration.ofDays(30));
+        assertThat(ban.get(BanModel.REASON)).as(ip).startsWith(reason);
+    }
+
+    private static void paused(BanService service, String ip) {
+        assertThat(service.blockingNow(ip)).as(ip).singleElement().satisfies(ban -> {
+            assertThat(ban.get(BanModel.SCOPE)).isEqualTo(BanScope.SSH.token());
+            assertThat(Duration.between(Now.instant(), ban.get(BanModel.EXPIRES_AT)))
+                .isBetween(Duration.ofMinutes(59), Duration.ofHours(1));
+        });
+    }
+
+    @Test
+    void theThirdFailedLoginBansAndANameNobodyHasClosesSshAtOnce() throws Exception {
+        BanService service = rule(AddressUses.UNKNOWN);
+        boolean[] pastKnown = {false};
+        LoginTries tries = new LoginTries(service, () -> pastKnown[0]);
+        SshAuthWatcher watcher = watching(tries, "");
+        List<SecurityEvent> told = new CopyOnWriteArrayList<>();
+        SecurityEventSink sink = told::add;
+        SecurityEvents.addSink(sink);
+        try {
+            // 1. A name nobody has, before it is known who signed in here: nobody is banned until it is. Then SSH
+            //    closes for an hour, and the websites stay open. Its three lines are one try, told once.
+            asksForNobody(watcher, "203.0.113.61", 1);
+            assertThat(service.blockingNow("203.0.113.61")).as("step 1").isEmpty();
+            pastKnown[0] = true;
+            tries.signInsKnown();
+            paused(service, "203.0.113.61");
+            assertThat(service.isBanned("203.0.113.61")).as("step 1: the websites").isFalse();
+            assertThat(told).as("step 1").extracting(SecurityEvent::type).containsExactly(BanScope.SSH_UNKNOWN_NAME);
+
+            // 2. The second one, six days later, is refused everything, which every server is told.
+            told.clear();
+            Now.setOffset(Duration.ofDays(6));
+            asksForNobody(watcher, "203.0.113.61", 2);
+            refusedEverything(service, "203.0.113.61", "Tried to log in over SSH or SFTP with a user name nobody has, 2 times");
+            assertThat(activeBan(service, "203.0.113.61").get(BanModel.REASON)).as("step 2: a pause was no ban")
+                .doesNotContain("in a year");
+            assertThat(told).as("step 2").extracting(SecurityEvent::type).containsExactly(BanScope.SSH_UNKNOWN_NAME,
+                BanScope.SSH_ATTACKER_BANNED);
+            assertThat(told.getLast().detail()).as("step 2").containsEntry(SharedReports.EVIDENCE_DETAIL,
+                BanScope.SSH_UNKNOWN_NAME);
+            Now.setOffset(Duration.ZERO);
+
+            // 3. For a name that exists it is the third connection, however many passwords each tried; one unknown
+            //    name among them counts along, and one of over a week ago does not.
+            fails(watcher, "203.0.113.62", 1);
+            fails(watcher, "203.0.113.62", 2);
+            assertThat(service.blockingNow("203.0.113.62")).as("step 3: two").isEmpty();
+            watcher.consume("Failed password for root from 203.0.113.62 port 3 ssh2");
+            refusedEverything(service, "203.0.113.62", "Failed to log in over SSH 3 times");
+            asksForNobody(watcher, "203.0.113.63", 1);
+            fails(watcher, "203.0.113.63", 2);
+            assertThat(service.blockingNow("203.0.113.63")).as("step 3: still the pause").hasSize(1);
+            fails(watcher, "203.0.113.63", 3);
+            refusedEverything(service, "203.0.113.63", "Failed to log in over SSH 3 times");
+            fails(watcher, "203.0.113.64", 1);
+            fails(watcher, "203.0.113.64", 2);
+            Now.setOffset(Duration.ofDays(8));
+            fails(watcher, "203.0.113.64", 3);
+            assertThat(service.blockingNow("203.0.113.64")).as("step 3: over a week").isEmpty();
+            Now.setOffset(Duration.ZERO);
+
+            // 4. Refused keys: a connection that then gets in failed nothing, however many it offered; one that leaves
+            //    is one try. sshd's own limit is a ban at once.
+            for (int port = 1; port <= 4; port++) {
+                for (int key = 0; key < 3; key++) {
+                    watcher.consume("Failed publickey for root from 203.0.113.65 port " + port + " ssh2: RSA SHA256:x");
+                }
+                watcher.consume("Accepted publickey for root from 203.0.113.65 port " + port + " ssh2: RSA SHA256:y");
+            }
+            for (int port = 1; port <= 3; port++) {
+                assertThat(service.blockingNow("203.0.113.66")).as("step 4: %d", port).isEmpty();
+                for (int key = 0; key < 3; key++) {
+                    watcher.consume("Failed publickey for root from 203.0.113.66 port " + port + " ssh2: RSA SHA256:x");
+                }
+                watcher.consume("Disconnected from authenticating user root 203.0.113.66 port " + port + " [preauth]");
+            }
+            assertThat(service.blockingNow("203.0.113.65")).as("step 4: who got in").isEmpty();
+            refusedEverything(service, "203.0.113.66", "Failed to log in over SSH 3 times");
+            watcher.consume("error: maximum authentication attempts exceeded for root from 203.0.113.67 port 1 ssh2 [preauth]");
+            refusedEverything(service, "203.0.113.67", "Ran out of SSH sign-in attempts");
+
+            // 5. Spared: who signed in over SFTP here or at another server, and one's own address.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("203.0.113.25"));
+            KnownPeople.INSTANCE.signedInOverSftp("203.0.113.23");
+            KnownPeople.INSTANCE.awaitPendingWrites();
+            for (int port = 1; port <= 4; port++) {
+                for (String spared : List.of("203.0.113.23", "203.0.113.24", "203.0.113.25")) {
+                    asksForNobody(watcher, spared, port);
+                    assertThat(service.blockingNow(spared)).as("step 5: %s", spared).isEmpty();
+                }
+            }
+
+            // 6. The spam service is there and says nothing: SSH closes for an hour, and the next try asks again.
+            boolean[] answers = {false};
+            BanService asking = rule(new AddressUses() {
+                @Override
+                public AddressUse known(String address) {
+                    return null;
+                }
+
+                @Override
+                public AddressUse ask(String address) {
+                    return answers[0] ? AddressUse.ONE_VISITOR : null;
+                }
+
+                @Override
+                public boolean isConnected() {
+                    return true;
+                }
+            });
+            SshAuthWatcher other = watching(new LoginTries(asking, () -> true), "");
+            for (int port = 1; port <= 3; port++) {
+                fails(other, "203.0.113.68", port);
+            }
+            paused(asking, "203.0.113.68");
+            answers[0] = true;
+            fails(other, "203.0.113.68", 4);
+            refusedEverything(asking, "203.0.113.68", "Failed to log in over SSH 4 times");
+
+            // 7. What this server's SFTP reports comes to the same rule: a name nobody has, not a wrong password.
+            HohenheimSecurity.acceptLocalEvent(new SecurityEvent(SecurityEventTypes.SSH_PASSWORD_FAILED, "203.0.113.69",
+                Now.millis(), Map.of("lane", "sftp")), new ThreatScorer());
+            BanService.INSTANCE.awaitPendingWrites();
+            assertThat(BanService.INSTANCE.blockingNow("203.0.113.69")).as("step 7: a customer").isEmpty();
+            HohenheimSecurity.acceptLocalEvent(new SecurityEvent(SecurityEventTypes.SSH_INVALID_USER, "203.0.113.69",
+                Now.millis(), Map.of("lane", "sftp", "account", "nobody")), new ThreatScorer());
+            BanService.INSTANCE.awaitPendingWrites();
+            paused(BanService.INSTANCE, "203.0.113.69");
+        } finally {
+            SecurityEvents.removeSink(sink);
+            Now.setOffset(Duration.ZERO);
         }
-        assertThat(told).as("step 1").containsExactly("failed 203.0.113.5", "failed 203.0.113.6", "failed 203.0.113.6",
-            "failed 203.0.113.5");
-        assertThat(scored).as("step 1").hasSize(8);
+    }
 
-        // 2. Of before the start only who got in is read, on the day it was; a name somebody typed is none.
-        told.clear();
-        assertThat(watcher.readPast()).as("step 2").isTrue();
-        assertThat(told).as("step 2").containsExactly("in 203.0.113.40 2025-12-01");
-        assertThat(String.join(" ", SshAuthWatcher.PAST_COMMAND)).as("step 2").contains("-g ^Accepted ");
+    @Test
+    void aRestartForgetsNoTryBansNobodyByItselfAndVouchesAsOfTheDay() throws Exception {
+        BanService service = rule(AddressUses.UNKNOWN);
+        LoginTries before = new LoginTries(service, () -> true);
+        before.failedOverSftp("203.0.113.71");
+        paused(service, "203.0.113.71");
+        LocalDate day = LocalDate.ofInstant(Now.instant().minus(Duration.ofDays(20)), OfficeZone.office());
+        LoginTries tries = new LoginTries(service, () -> true);
+        tries.boot();
+        String past = past(Duration.ofDays(25), "Accepted publickey for root from 203.0.113.72 port 9 ssh2")
+            + past(Duration.ofDays(20), "Accepted publickey for root from 203.0.113.72 port 10 ssh2")
+            + past(Duration.ofDays(8), "Invalid user a from 203.0.113.73 port 11")
+            + past(Duration.ofDays(3), "Failed password for root from " + OF_THE_PAST + " port 12 ssh2")
+            + past(Duration.ofDays(3), "Connection closed by authenticating user root " + OF_THE_PAST + " port 12 [preauth]")
+            + past(Duration.ofDays(2), "Failed password for root from " + OF_THE_PAST + " port 13 ssh2")
+            + past(Duration.ofDays(2), "Failed password for root from " + OF_THE_PAST + " port 14 ssh2")
+            + past(Duration.ofDays(2), "Invalid user Accepted x for y from 203.0.113.74 port 15")
+            + "-- No entries --\\n";
+        List<SecurityEvent> told = new CopyOnWriteArrayList<>();
+        SecurityEventSink sink = told::add;
+        SecurityEvents.addSink(sink);
+        try {
+            // 1. Reading bans nobody and tells nobody of a try; who signed in is vouched for once, as of that day.
+            //    Read twice, as after a first reading that broke off, it counts once.
+            SshAuthWatcher watcher = null;
+            for (int reading = 0; reading < 2; reading++) {
+                CountDownLatch pastKnown = new CountDownLatch(1);
+                watcher = watching(tries, past, pastKnown);
+                watcher.start();
+                assertThat(pastKnown.await(5, TimeUnit.SECONDS)).as("step 1").isTrue();
+                watcher.stop();
+            }
+            assertThat(service.blockingNow(OF_THE_PAST)).as("step 1").isEmpty();
+            assertThat(told).as("step 1").singleElement().satisfies(event -> {
+                assertThat(event.type()).isEqualTo(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED);
+                assertThat(event.remoteIp()).isEqualTo("203.0.113.72");
+                assertThat(LocalDate.ofInstant(Instant.ofEpochMilli(event.timestampMs()), OfficeZone.office()))
+                    .isEqualTo(day);
+            });
+            assertThat(KnownPeople.INSTANCE.daysOf("203.0.113.72").panel()).as("step 1").isEqualTo(day);
 
-        // 3. A private server vouches for the address and tells nothing else of its people.
+            // 2. The next try counts on from what was tried before: three and one, a name over SFTP and one over SSH.
+            //    Of over a week ago nothing counts.
+            fails(watcher, OF_THE_PAST, 20);
+            refusedEverything(service, OF_THE_PAST, "Failed to log in over SSH 4 times");
+            assertThat(activeBan(service, OF_THE_PAST).get(BanModel.EVENT_TYPE)).isEqualTo(BanScope.SSH_SERVER_LOGIN_FAILED);
+            asksForNobody(watcher, "203.0.113.71", 21);
+            assertThat(service.isBannedFromEverything("203.0.113.71")).as("step 2").isTrue();
+            asksForNobody(watcher, "203.0.113.73", 22);
+            paused(service, "203.0.113.73");
+            asksForNobody(watcher, "203.0.113.72", 23);
+            asksForNobody(watcher, "203.0.113.72", 24);
+            assertThat(service.blockingNow("203.0.113.72")).as("step 2: who signed in").isEmpty();
+        } finally {
+            SecurityEvents.removeSink(sink);
+        }
+
+        // 3. A journal that cannot be read is said where the server's own trouble stands, until it can.
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SSH_WATCH_ENABLED, true);
+        assertThat(FirewallAttention.sshWatchIssue(new SshAuthWatcher.Snapshot(true, true, null, 0, "no access")))
+            .as("step 3").isNotNull();
+        assertThat(FirewallAttention.sshWatchIssue(new SshAuthWatcher.Snapshot(true, true, null, 0, null)))
+            .as("step 3").isNull();
+
+        // 4. A private server vouches for the address and tells nothing else of its people.
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.REPORTS_NAME_THIS_SERVER, false);
         try {
             SecurityEvent vouch = new SecurityEvent(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, "203.0.113.40", 1,
                 Map.of(SharedReports.VOUCH_DETAIL, "address"));
-            assertThat(SharedReports.INSTANCE.leaves(vouch)).as("step 3").isTrue();
-            assertThat(SharedReports.INSTANCE.detailOf(vouch)).as("step 3").isNull();
+            assertThat(SharedReports.INSTANCE.leaves(vouch)).as("step 4").isTrue();
+            assertThat(SharedReports.INSTANCE.detailOf(vouch)).as("step 4").isNull();
             assertThat(SharedReports.INSTANCE.leaves(new SecurityEvent(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED,
-                "203.0.113.40", 1, Map.of("account", "x")))).as("step 3").isFalse();
+                "203.0.113.40", 1, Map.of("account", "x")))).as("step 4").isFalse();
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.REPORTS_NAME_THIS_SERVER, true);
         }

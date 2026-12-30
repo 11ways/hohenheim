@@ -731,6 +731,15 @@ the SAME threat scorer that bans hostname scanners. Crossing
 `never_ban`, the own-address guard and the auto-ban budget all applying, and no
 fail2ban jail anywhere.
 
+A stricter rule of its own counts the logins that failed (README, "Failed logins over SSH and
+SFTP"): two user names nobody has, or three tries, within seven days over all servers ban an
+address from everything for 30 days. For it the watcher reads the last 30 days of the same
+journal once at each start: who signed in, whom the rule spares, and what failed in the last
+seven. On Merlina (360,000 sshd lines in 30 days) that took 2.4 seconds. Where it cannot, that
+rule bans nobody, the dashboard says so, and it is tried again. Keep at least 30 days of journal
+(`journalctl --disk-usage`, `SystemMaxUse=`): an address is known from its last sign-in that was
+seen, by this program or in the journal.
+
 All three identifiers matter: OpenSSH 9.8 moved per-connection logging (and with
 it every authentication failure) from `sshd` to `sshd-session`, and 10.0 added
 `sshd-auth`. The first deployment tailed `-t sshd` alone and, on Debian 13, saw

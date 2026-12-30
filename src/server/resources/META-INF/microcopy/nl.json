@@ -28522,17 +28522,46 @@
   },
   "ssh_server_login_failed": [
     {
-      "text": "Mislukte aanmelding bij de server via SSH",
+      "text": "Mislukte aanmelding via SSH",
       "scope": "security_event_type"
     },
     {
-      "text": ".match {$count :integer}\none {{Kon zich 1 keer niet aanmelden bij de server via SSH}}\n* {{Kon zich {$count :integer} keer niet aanmelden bij de server via SSH}}",
+      "text": ".match {$count :integer}\none {{Kon zich 1 keer niet aanmelden via SSH}}\n* {{Kon zich {$count :integer} keer in zeven dagen niet aanmelden via SSH}}",
       "scope": "ban_cause"
     },
     {
       "text": "Kon zich niet aanmelden bij de server via SSH",
       "scope": "ban_cause",
       "target": "uncounted"
+    }
+  ],
+  "ssh_unknown_name": [
+    {
+      "text": "Aanmelding via SSH of SFTP met een gebruikersnaam die niemand heeft",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Probeerde zich via SSH of SFTP aan te melden met een gebruikersnaam die niemand heeft}}\n* {{Probeerde zich {$count :integer} keer in zeven dagen via SSH of SFTP aan te melden met een gebruikersnaam die niemand heeft}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Probeerde zich via SSH of SFTP aan te melden met een gebruikersnaam die niemand heeft",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
+  "other_server_unknown_name": {
+    "text": "Probeerde zich op een andere server van jou via SSH of SFTP aan te melden met een gebruikersnaam die niemand heeft",
+    "scope": "ban_cause"
+  },
+  "ssh_past": [
+    {
+      "text": "Mislukte SSH-aanmeldingen blokkeren nog niemand",
+      "scope": "attention_title"
+    },
+    {
+      "text": "Hohenheim kon niet lezen wie zich de laatste 30 dagen via SSH bij deze server aanmeldde, dus het blokkeert niemand om een paar mislukte aanmeldingen: het kan iemand van jullie zelf zijn. Het blijft proberen. Wat er misging: {$error}",
+      "scope": "attention_detail"
     }
   ],
   "ssh_attacker_banned": [

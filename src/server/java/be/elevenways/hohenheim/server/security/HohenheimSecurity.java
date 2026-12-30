@@ -22,10 +22,12 @@ import be.elevenways.zenit.server.http.OwnAddresses;
 import be.elevenways.zenit.server.security.SecurityEvent;
 import be.elevenways.zenit.server.security.SecurityEventSinks;
 import be.elevenways.zenit.server.security.SecurityEvents;
+import be.elevenways.zenit.sftp.server.SftpLoginEvents;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -109,6 +111,7 @@ public final class HohenheimSecurity {
         if (HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL)) {
             KnownPeople.INSTANCE.boot();
             BanService.INSTANCE.boot();
+            LoginTries.INSTANCE.boot();
             ListedNetworks.INSTANCE.boot();
             SharedVerdicts.INSTANCE.start();
             // The sshd tail is ENFORCEMENT-tier too: it exists to produce bans, and a
@@ -203,6 +206,7 @@ public final class HohenheimSecurity {
         keys.put(SecurityEventTypes.ATTACKER_BANNED, "attacker_banned");
         keys.put(BanScope.SSH_ATTACKER_BANNED, "ssh_attacker_banned");
         keys.put(BanScope.SSH_SERVER_LOGIN_FAILED, "ssh_server_login_failed");
+        keys.put(BanScope.SSH_UNKNOWN_NAME, "ssh_unknown_name");
         keys.put(SecurityEventTypes.AUTH_LOGIN_FAILED, "login_failed");
         keys.put(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, "login_succeeded");
         keys.put(SecurityEventTypes.AUTH_LOCKOUT, "lockout");
@@ -289,6 +293,11 @@ public final class HohenheimSecurity {
             .withArg("count", kept.count()).withArg("days", kept.days()).withArg("servers", kept.servers()));
     }
 
+    /** The reason SSH closes for an hour over a login another of our servers saw for a name nobody has, in words. */
+    static @NonNull String unknownNameCause() {
+        return HohenheimViolations.textOf(HohenheimMicrocopy.BAN_CAUSE.of("other_server_unknown_name"));
+    }
+
     /** @return the event type in words: this application's label, else a description registered for it, else itself */
     private static @NonNull Microcopy labelOf(@Nullable String type) {
         Microcopy own = type == null ? null : EVENT_LABELS.get(type);
@@ -353,9 +362,11 @@ public final class HohenheimSecurity {
             scorer.recordSignIn(event.remoteIp(), site);
             KnownPeople.INSTANCE.signedInAtSite(event.remoteIp());
         }
-        if (SecurityEventTypes.AUTH_LOGIN_SUCCEEDED.equals(event.type()) && event.detail() != null
-                && "sftp".equals(event.detail().get("lane"))) {
+        if (SftpLoginEvents.isSignIn(event)) {
             KnownPeople.INSTANCE.signedInOverSftp(event.remoteIp());
+        }
+        if (SftpLoginEvents.namesNobody(event)) {
+            LoginTries.INSTANCE.failedOverSftp(event.remoteIp());
         }
         // Only literal IPs are scoreable ("local" and friends are never bannable).
         if (!SecurityEventTypes.DOMAIN_MISS.equals(event.type())
@@ -377,20 +388,35 @@ public final class HohenheimSecurity {
         scoreVisitor(SCORER, ip, type, null);
     }
 
-    /**
-     * What sshd's journal says of logins: a try that failed is told to the spam service, which adds up every server's
-     * (it was scored here already and weighs nothing more), and who signed in is known from then on.
-     */
+    /** What sshd's journal says of logins: those that failed are counted, and who signed in is known from then on. */
     static final class SshLogins implements SshAuthWatcher.Logins {
 
         @Override
-        public void failed(@NonNull String ip) {
-            SecurityEvents.report(BanScope.SSH_SERVER_LOGIN_FAILED, ip, null);
+        public void failed(SshAuthLine.@NonNull Signal line, @NonNull Instant at, boolean live) {
+            LoginTries.INSTANCE.failed(line, at, live);
         }
 
         @Override
-        public void signedIn(@NonNull String ip, @NonNull LocalDate day) {
-            KnownPeople.INSTANCE.signedInAtServer(ip, day);
+        public void left(SshAuthLine.@NonNull Connection connection, @NonNull Instant at, boolean live) {
+            LoginTries.INSTANCE.left(connection, at, live);
+        }
+
+        @Override
+        public void signedIn(SshAuthLine.@NonNull Connection connection, @NonNull Instant at, boolean live) {
+            LoginTries.INSTANCE.gotIn(connection, at);
+            if (live) {
+                KnownPeople.INSTANCE.signedInAtServer(connection.ip());
+            }
+        }
+
+        @Override
+        public void signedInBefore(@NonNull Map<String, LocalDate> lastDays) {
+            KnownPeople.INSTANCE.signedInAtServer(lastDays);
+        }
+
+        @Override
+        public void pastKnown() {
+            LoginTries.INSTANCE.signInsKnown();
         }
     }
 

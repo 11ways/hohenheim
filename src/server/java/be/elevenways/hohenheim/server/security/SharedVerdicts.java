@@ -8,6 +8,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.spamservice.client.FailedLogins;
 import be.elevenways.spamservice.client.ReportedVerdicts;
 import be.elevenways.spamservice.client.SpamserviceApiException;
 import be.elevenways.spamservice.client.SpamserviceClient;
@@ -25,7 +26,6 @@ import java.util.function.Supplier;
 /**
  * Bans here, before they come, the addresses the other servers sharing the spam service banned over what only a program
  * does: every {@link #ASK_EVERY} it asks which verdicts were reported since the last answer and bans each from
- * everything, wherever the other server saw it ({@link BanScope#ofVerdict}).
  * everything, wherever the other server saw it ({@link BanScope#ofVerdict}). What the service added up over every
  * server's reports ({@link ReportedVerdicts.Kept}) comes with them.
  * AIDEV-NOTE: how far was read is kept in memory only, so the first question after a start or over a new connection
@@ -189,7 +189,8 @@ public final class SharedVerdicts {
     }
 
     /**
-     * Bans over what an address kept doing at every server together, probes only from as many on as ban whoever visits.
+     * Bans over what an address did at every server together: over failed logins as the service added them up, over one
+     * for a name nobody has for what is left of its pause, over probes only from as many on as ban whoever visits.
      *
      * @return whether it was dealt with
      */
@@ -197,6 +198,11 @@ public final class SharedVerdicts {
                             @NonNull Duration counted, ReputationScore.@NonNull Settings settings,
                             @NonNull Set<String> held) {
         String key = BanService.normalizeBanTarget(verdict.ip());
+        BanService.Reports reports = new BanService.Reports(counted, Instant.ofEpochMilli(verdict.at()));
+        if (FailedLogins.UNKNOWN_NAME.equals(verdict.type())) {
+            return key == null || held.contains(key)
+                || this.bans.pause(verdict.ip(), reports, HohenheimSecurity.unknownNameCause());
+        }
         BanScope seenAt = switch (verdict.type()) {
             case ReportedVerdicts.KEPT_FAILING -> BanScope.SSH;
             case ReportedVerdicts.KEPT_PROBING -> kept.count() * ThreatScorer.PROBE_WEIGHT >= settings.threshold()
@@ -204,8 +210,7 @@ public final class SharedVerdicts {
             // Nothing this build knows, so nothing it can say a ban over.
             default -> null;
         };
-        return seenAt == null || key == null || held.contains(key) || this.bans.keptBan(verdict.ip(), seenAt,
-            new BanService.Reports(counted, Instant.ofEpochMilli(verdict.at())),
+        return seenAt == null || key == null || held.contains(key) || this.bans.keptBan(verdict.ip(), seenAt, reports,
             HohenheimSecurity.keptCause(seenAt, kept));
     }
 

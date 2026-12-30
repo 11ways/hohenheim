@@ -53,8 +53,19 @@ public enum BanScope {
      */
     public static final String SSH_ATTACKER_BANNED = "ssh.attacker_banned";
 
-    /** What a server reports of one failed try at its own SSH server, however many lines sshd wrote of it. */
+    /**
+     * What a server reports of one connection to its own SSH that failed to sign in under a name that exists, however
+     * many lines sshd wrote of it.
+     */
     public static final String SSH_SERVER_LOGIN_FAILED = "ssh.server_login_failed";
+
+    /** What a server reports of one connection to its own SSH or its SFTP that asked for a user name nobody has. */
+    public static final String SSH_UNKNOWN_NAME = "ssh.unknown_name";
+
+    /** @return whether an event type is one failed login that is counted, not scored */
+    public static boolean isLoginTry(@Nullable String eventType) {
+        return SSH_SERVER_LOGIN_FAILED.equals(eventType) || SSH_UNKNOWN_NAME.equals(eventType);
+    }
 
     /**
      * The event types whose crossing means the actor was attacking SSH, derived from core's
@@ -68,6 +79,7 @@ public enum BanScope {
         SecurityEventTypes.SSH_MAX_ATTEMPTS,
         SecurityEventTypes.SSH_PROTOCOL_ABUSE,
         SSH_SERVER_LOGIN_FAILED,
+        SSH_UNKNOWN_NAME,
         SSH_ATTACKER_BANNED);
 
     /** What a server reports of an address it banned over what only a program does, by where that was seen. */

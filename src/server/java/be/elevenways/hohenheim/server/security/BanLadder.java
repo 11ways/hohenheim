@@ -3,12 +3,14 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.security.AddressUse;
 import be.elevenways.hohenheim.security.BanScope;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 /**
@@ -97,6 +99,14 @@ public final class BanLadder {
 
     /** How long a ban that ended still counts as an earlier one. */
     static final Duration REMEMBERED = Duration.ofDays(365);
+
+    /** The first step, where a pause always is: it says nothing of who comes back. */
+    static final int PAUSE = 0;
+
+    /** @return whether a pause over something seen at a moment ended by now */
+    static boolean isPauseOver(@NonNull Instant seen) {
+        return !seen.plus(settingOf(PAUSE)).isAfter(Now.instant());
+    }
 
     /** The second step: a day, for whoever came back and may still be a person. */
     private static final int DAY = 1;

@@ -28522,17 +28522,46 @@
   },
   "ssh_server_login_failed": [
     {
-      "text": "Failed login at the server over SSH",
+      "text": "Failed login over SSH",
       "scope": "security_event_type"
     },
     {
-      "text": ".match {$count :integer}\none {{Failed to log in to the server over SSH once}}\n* {{Failed to log in to the server over SSH {$count :integer} times}}",
+      "text": ".match {$count :integer}\none {{Failed to log in over SSH once}}\n* {{Failed to log in over SSH {$count :integer} times within seven days}}",
       "scope": "ban_cause"
     },
     {
       "text": "Failed to log in to the server over SSH",
       "scope": "ban_cause",
       "target": "uncounted"
+    }
+  ],
+  "ssh_unknown_name": [
+    {
+      "text": "Login over SSH or SFTP with a user name nobody has",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Tried to log in over SSH or SFTP with a user name nobody has}}\n* {{Tried to log in over SSH or SFTP with a user name nobody has, {$count :integer} times within seven days}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Tried to log in over SSH or SFTP with a user name nobody has",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
+  "other_server_unknown_name": {
+    "text": "Tried to log in at another of your servers, over SSH or SFTP, with a user name nobody has",
+    "scope": "ban_cause"
+  },
+  "ssh_past": [
+    {
+      "text": "Failed SSH logins ban nobody yet",
+      "scope": "attention_title"
+    },
+    {
+      "text": "Hohenheim could not read who signed in to this server over SSH in the last 30 days, so it bans nobody over a few failed logins: it might be one of your own people. It keeps trying. What went wrong: {$error}",
+      "scope": "attention_detail"
     }
   ],
   "ssh_attacker_banned": [

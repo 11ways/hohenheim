@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.KnownAddressModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
@@ -16,6 +17,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.security.ActingPrincipal;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.time.OfficeZone;
@@ -25,6 +27,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -86,9 +89,8 @@ public final class KnownPeople {
     private final Set<String> queued = ConcurrentHashMap.newKeySet();
     private final Executor writer = BanService.backgroundWriter(JobRunner.createDaemonSerial("known-people"));
 
-    /** What was vouched for since the start, as an address and a day. */
-    private final Set<String> vouched = ConcurrentHashMap.newKeySet();
-    private volatile @Nullable LocalDate vouchedOn;
+    /** The addresses vouched for since the start, each with the last day that was said of it. */
+    private final Map<String, LocalDate> vouched = new ConcurrentHashMap<>();
 
     private KnownPeople() {
     }
@@ -105,8 +107,9 @@ public final class KnownPeople {
         // The spam service may have come after these signed in, or lost them: they are told again at each start.
         LocalDate oldest = oldestDay();
         this.remembered().forEach((address, days) -> {
-            if (days.since(oldest).panel() != null) {
-                this.vouch(address);
+            LocalDate day = days.since(oldest).panel();
+            if (day != null) {
+                this.vouch(address, day);
             }
         });
     }
@@ -127,27 +130,46 @@ public final class KnownPeople {
         this.note(ip, false, today(), true);
     }
 
-    /** Notes that somebody signed in at this server's own SSH, today or on an earlier day. */
-    void signedInAtServer(@Nullable String ip, @NonNull LocalDate day) {
-        if (!day.isBefore(oldestDay())) {
-            this.note(ip, true, day, true);
+    /** Notes that somebody signed in at this server's own SSH just now. */
+    void signedInAtServer(@Nullable String ip) {
+        this.note(ip, true, today(), true);
+    }
+
+    /**
+     * Keeps who signed in at this server's own SSH on earlier days; known once this returns.
+     *
+     * @param lastDays the last day somebody did, by address
+     * @throws RuntimeException when it could not be kept
+     */
+    void signedInAtServer(@NonNull Map<String, LocalDate> lastDays) {
+        if (!isStored()) {
+            throw new IllegalStateException("the database is not open yet");
         }
+        ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.BAN_WRITER, () -> lastDays.forEach((ip, day) -> {
+            String address = IpLiterals.subnetKey(ip);
+            if (address != null && !day.isBefore(oldestDay()) && !ProtectedVisitors.protects(ip)) {
+                this.vouch(address, day);
+                this.remember(address, true, day);
+            }
+        }));
     }
 
     /**
      * Tells the servers sharing the spam service that somebody signed in from an address, once a day: the address and
-     * nothing else, also where this server's reports name nobody ({@link SharedReports}).
+     * the day and nothing else, also where this server's reports name nobody ({@link SharedReports}).
+     *
+     * AIDEV-NOTE: reported as of that day, never of today: a start says everything again, and an address nobody signs in
+     * from any more would stay vouched for past its {@link #REMEMBERED_DAYS} days.
      */
-    private void vouch(@NonNull String address) {
-        LocalDate today = today();
-        if (!today.equals(this.vouchedOn)) {
-            this.vouched.clear();
-            this.vouchedOn = today;
+    private void vouch(@NonNull String address, @NonNull LocalDate day) {
+        if (isNoNews(this.vouched.get(address), day)) {
+            return;
         }
-        if (this.vouched.add(address)) {
-            SecurityEvents.report(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, BanService.addressOf(address),
-                Map.of(SharedReports.VOUCH_DETAIL, "address"));
-        }
+        this.vouched.put(address, day);
+        long at = day.equals(today()) ? Now.millis()
+            : day.atTime(LocalTime.NOON).atZone(OfficeZone.office()).toInstant().toEpochMilli();
+        SecurityEvents.report(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, BanService.addressOf(address),
+            Map.of(SharedReports.VOUCH_DETAIL, "address"), at);
     }
 
     private void note(@Nullable String ip, boolean atPanel, @NonNull LocalDate day, boolean vouches) {
@@ -156,7 +178,7 @@ public final class KnownPeople {
             return;
         }
         if (vouches && !ProtectedVisitors.protects(ip)) {
-            this.vouch(address);
+            this.vouch(address, day);
         }
         Map<String, Days> loaded = this.known.peek(source());
         if (loaded != null && isNoNews(loaded.getOrDefault(address, Days.NONE).at(atPanel), day)) {
@@ -232,6 +254,7 @@ public final class KnownPeople {
     /** Forgets the days over {@link #REMEMBERED_DAYS} days ago and every address left with none (the security sweep). */
     public synchronized void forget() {
         LocalDate oldest = oldestDay();
+        this.vouched.values().removeIf(day -> day.isBefore(oldest));
         KnownAddressModel model = Models.get(KnownAddressModel.class);
         model.find().where(KnownAddressModel.PANEL_ON.lt(oldest)).assign(KnownAddressModel.PANEL_ON, null).updateAll();
         model.find().where(KnownAddressModel.SITE_ON.lt(oldest)).assign(KnownAddressModel.SITE_ON, null).updateAll();

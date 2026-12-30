@@ -28,6 +28,11 @@ interface AddressUses {
     /** @return {@link #known}, else what the spam service says; may take seconds. Null when it cannot be said now */
     @Nullable AddressUse ask(@NonNull String address);
 
+    /** @return whether there is somebody to ask, so a null answer means only that nothing was said now */
+    default boolean isConnected() {
+        return false;
+    }
+
     /** How long the spam service is left alone after a question it did not answer. */
     Duration UNANSWERED = Duration.ofMinutes(1);
 
@@ -55,6 +60,11 @@ interface AddressUses {
 
         /** Until when nobody is asked about, after a question without an answer: every ban waits for this one. */
         private final AtomicLong pausedUntil = new AtomicLong();
+
+        @Override
+        public boolean isConnected() {
+            return SpamserviceConnection.get().client() != null;
+        }
 
         @Override
         public @Nullable AddressUse known(@NonNull String address) {

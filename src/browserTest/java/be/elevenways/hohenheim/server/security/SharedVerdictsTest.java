@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.security.AddressUse;
 import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.spamservice.client.FailedLogins;
 import be.elevenways.spamservice.client.ReportedVerdicts;
 import be.elevenways.spamservice.client.Reputation;
 import be.elevenways.spamservice.client.SpamserviceClient;
@@ -67,7 +68,8 @@ class SharedVerdictsTest {
     void theVocabularyOfVerdictsIsOneOnBothSides() {
         assertThat(Set.copyOf(BanScope.EVERYTHING.verdictTypes()))
             .isEqualTo(ReportedVerdicts.TYPES);
-        assertThat(BanScope.SSH_SERVER_LOGIN_FAILED).isEqualTo(ReportedVerdicts.SERVER_LOGIN_FAILED);
+        assertThat(BanScope.SSH_SERVER_LOGIN_FAILED).isEqualTo(FailedLogins.KNOWN_NAME);
+        assertThat(BanScope.SSH_UNKNOWN_NAME).isEqualTo(FailedLogins.UNKNOWN_NAME);
         // What an event speaks of is told apart alike here and at the spam service, which takes back by it.
         assertThat(HohenheimSecurity.EVENT_LABELS.keySet()).allSatisfy(type ->
             assertThat(ReportedVerdicts.over(type)).as(type).isEqualTo(BanScope.verdictTypeOver(type)));
@@ -172,15 +174,18 @@ class SharedVerdictsTest {
             (banId, address, scope, alone, at) -> { }, USES);
         boolean[] signInsKnown = {false};
         SharedVerdicts asking = new SharedVerdicts(service, () -> this.client, () -> signInsKnown[0]);
-        KnownPeople.INSTANCE.signedInAtServer("198.18.9.21", LocalDate.ofInstant(Now.instant(), OfficeZone.office()).minusDays(29));
+        LocalDate today = LocalDate.ofInstant(Now.instant(), OfficeZone.office());
+        KnownPeople.INSTANCE.signedInAtServer(Map.of("198.18.9.21", today.minusDays(29), "198.18.9.23",
+            today.minusDays(31)));
         KnownPeople.INSTANCE.signedInOverSftp("198.18.9.22");
-        KnownPeople.INSTANCE.signedInAtServer("198.18.9.23", LocalDate.ofInstant(Now.instant(), OfficeZone.office()).minusDays(31));
         KnownPeople.INSTANCE.awaitPendingWrites();
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("198.18.9.25"));
         List<String> told = new ArrayList<>();
         for (int last = 20; last <= 31; last++) {
             told.add(kept("198.18.9." + last, ReportedVerdicts.KEPT_FAILING, 47, 4, 3));
         }
+        // The same address as another server's own ban over failed logins: its word spares who signed in here too.
+        told.add(verdict("198.18.9.22", BanScope.SSH, FailedLogins.KNOWN_NAME));
         told.add(kept("198.18.8.20", ReportedVerdicts.KEPT_PROBING, 3, 2, 1));
         told.add(kept("198.18.8.21", ReportedVerdicts.KEPT_PROBING, 2, 2, 2));
         told.add(kept("198.18.8.22", "mail.kept_failing", 400, 2, 2));
@@ -220,19 +225,41 @@ class SharedVerdictsTest {
         assertThat(service.isBanned("198.18.8.21")).as("step 3").isFalse();
         assertThat(service.isBanned("198.18.8.22")).as("step 3").isFalse();
 
-        // 4. Nothing is said of who comes through an address: it waits, and the same question comes again.
+        // 4. One login somewhere for a name nobody has closes SSH alone, for what is left of the hour since; over
+        //    after it, and for nobody who is known.
+        this.answers.add(page(T + 3, false, unknownName("198.18.9.61", 0), unknownName("198.18.9.62", 50),
+            unknownName("198.18.9.63", 61), unknownName("198.18.9.21", 0)));
+        asking.ask();
+        assertThat(service.isBanned("198.18.9.61")).as("step 4: the websites").isFalse();
+        assertThat(service.blockingNow("198.18.9.61")).as("step 4").singleElement().satisfies(ban -> {
+            assertThat(ban.get(BanModel.SCOPE)).isEqualTo(BanScope.SSH.token());
+            assertThat(ban.get(BanModel.EXPIRES_AT)).isBetween(Now.instant().plus(Duration.ofMinutes(59)),
+                Now.instant().plus(Duration.ofHours(1)));
+        });
+        assertThat(service.blockingNow("198.18.9.62")).as("step 4").singleElement().satisfies(ban ->
+            assertThat(ban.get(BanModel.EXPIRES_AT)).isBefore(Now.instant().plus(Duration.ofMinutes(11))));
+        assertThat(service.blockingNow("198.18.9.63")).as("step 4: over").isEmpty();
+        assertThat(service.blockingNow("198.18.9.21")).as("step 4: known").isEmpty();
+
+        // 5. Nothing is said of who comes through an address: it waits, and the same question comes again.
         this.answers.add(page(T + 4, false, kept("198.18.9.40", ReportedVerdicts.KEPT_FAILING, 47, 4, 3)));
         asking.ask();
-        assertThat(service.isBanned("198.18.9.40")).as("step 4").isFalse();
+        assertThat(service.isBanned("198.18.9.40")).as("step 5").isFalse();
         Now.setOffset(SharedVerdicts.ASK_LATER);
         this.answers.add(page(T + 4, false));
         asking.ask();
-        assertThat(this.asked.getLast()).as("step 4").isEqualTo("since=" + (T + 3));
+        assertThat(this.asked.getLast()).as("step 5").isEqualTo("since=" + (T + 3));
     }
 
     private static String kept(String ip, String type, int count, int days, int servers) {
         return "{\"ip\":\"" + ip + "\",\"type\":\"" + type + "\",\"at\":" + Now.millis() + ",\"kept\":{\"count\":" + count
             + ",\"days\":" + days + ",\"servers\":" + servers + "}}";
+    }
+
+    private static String unknownName(String ip, int minutesAgo) {
+        return "{\"ip\":\"" + ip + "\",\"type\":\"" + FailedLogins.UNKNOWN_NAME + "\",\"at\":"
+            + (Now.millis() - Duration.ofMinutes(minutesAgo).toMillis())
+            + ",\"kept\":{\"count\":1,\"days\":1,\"servers\":1}}";
     }
 
     private Set<String> held(String... addresses) {

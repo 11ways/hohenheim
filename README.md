@@ -955,6 +955,26 @@ event type is declared beside its weight in `ThreatScorer`; an address is a prog
 when more than half of its points are of what only a program does. The ban's reason says
 what was seen and which time this is.
 
+**Failed logins over SSH and SFTP.** Nobody fails those often, so few are enough, and the
+tries at every server count together over seven days (`FailedLogins`, one rule here and at
+the spam service). One try is one connection that did not get in, however many passwords
+or keys it offered. A user name nobody has, at a server's own SSH or at Hohenheim's SFTP,
+closes SSH and SFTP for an hour on every server; the second one is a ban over everything,
+30 days, everywhere. A failed login under a name that exists at a server's own SSH bans
+the same way at the third, unknown names counted along, and sshd's "maximum authentication
+attempts exceeded" at once. A customer's own SFTP account with a wrong password or key is
+not this rule and keeps its weights in `ThreatScorer`, and so does a real password under a
+wrong name or mount. A server bans at the try itself (`LoginTries`); what the others add
+to it comes with the question below. Spared are the server's own, linked and never-ban
+addresses, verified crawlers and every address somebody signed in from within 30 days, at
+any server, site or SFTP; an address the spam service knows many people share keeps its
+short ban. No hourly budget holds these bans back. When a spam service is connected but
+says nothing of the address, SSH closes for an hour instead and the next try asks again.
+Without a spam service a server goes by its own seven days, which it reads back at each
+start from sshd's journal and, for a name asked over SFTP, from the ban that followed.
+Until it could read there who signed in, it bans nobody over this rule and says so on the
+dashboard.
+
 **One server's verdict holds on all.** A ban over what only a program does is reported to
 the spam service as one event: `proxy.attacker_banned` for one from the sites,
 `ssh.attacker_banned` for one from SSH. Every 30 seconds each Hohenheim asks which were
@@ -985,8 +1005,9 @@ bans over it.
 **People we know.** An address (IPv6: its /64) from which somebody signed in used this
 Hohenheim's panel or tools within the last 30 days is never banned automatically, and only
 their sign-ins are reported. One from which somebody got into a served site, here or
-(through the spam service) on another server, is spared what a person could have done, not
-what only a program does. `known_addresses` holds the address and those days, nothing
+(through the spam service) on another server, is spared what a person could have done and every
+ban over logins at SSH, not what else only a program does. The server's own SSH counts as the
+panel, its SFTP as a site. `known_addresses` holds the address and those days, nothing
 about who, and forgets them after 30 days. Such an address is not one of our own: a ban by
 hand works, a site's limits hold, and no server's sshd exempts it.
 

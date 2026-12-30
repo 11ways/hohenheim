@@ -102,7 +102,11 @@ public final class FirewallAttention {
             return null;
         }
         if (snapshot.running() && snapshot.lastError() == null) {
-            return null;
+            // It scores and still bans nobody over a few failed logins: whom that would spare is not known.
+            return snapshot.pastError() == null ? null : item(AttentionSeverity.WARNING, "shield",
+                HohenheimMicrocopy.ATTENTION_TITLE.of("ssh_past"),
+                HohenheimMicrocopy.ATTENTION_DETAIL.of("ssh_past").withArg("error", snapshot.pastError()),
+                CmsRoutes.list(ADMIN, HohenheimSlugs.BANS), HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_bans"));
         }
         Microcopy detail = snapshot.lastError() != null
             ? literal(snapshot.lastError())

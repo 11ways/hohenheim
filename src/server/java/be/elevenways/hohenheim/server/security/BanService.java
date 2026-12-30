@@ -15,6 +15,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.typed.eval.Truth;
+import be.elevenways.spamservice.client.FailedLogins;
 import be.elevenways.spamservice.client.Reputation;
 import be.elevenways.spamservice.client.SpamserviceClient;
 import be.elevenways.zenit.common.Zenit;
@@ -522,17 +523,60 @@ public final class BanService {
     }
 
     /**
+     * The ban or the pause an address earned by logins that failed at this server's SSH or SFTP ({@link LoginTries}).
+     * A sign-in from it within 30 days, at any server or site, spares it; no budget holds it back, since a rule with
+     * so few tries bans hundreds a day and holds nobody who only visits.
+     *
+     * @param whole whether it is refused everything, as a program is; else SSH and SFTP are closed for an hour
+     */
+    void loginBan(@NonNull String ip, @NonNull String eventType, boolean whole, @NonNull String reason) {
+        this.queueAutoBan(ip, eventType, BanScope.SSH,
+            whole ? BanLadder.Suspect.PROGRAM : BanLadder.Suspect.PERHAPS_A_PERSON,
+            whole ? FAILED_LOGINS : FAILED_LOGIN, reason);
+    }
+
+    /**
      * What a ban is made over.
      *
      * @param counted over how long the shared database counts it, zero for what this server saw itself
      * @param newest  when the last of it was seen, null for just now or not told
-     * @param onlyAttacked whether the address was established to do nothing here but attack
-     * @param kept    whether it was added up over days and servers ({@link #keptBan})
+     * @param kind    what it is, for whom it spares and what holds it back
      */
-    record Reports(@NonNull Duration counted, @Nullable Instant newest, boolean onlyAttacked, boolean kept) {
+    record Reports(@NonNull Duration counted, @Nullable Instant newest, @NonNull Kind kind) {
+
+        /** What is known of the evidence beside who may be behind it. */
+        enum Kind {
+
+            /** Seen here, or reported by others. */
+            SEEN,
+
+            /** The address was established to do nothing here but attack ({@link #attackerBan}). */
+            ONLY_ATTACKED,
+
+            /** Added up over days and servers ({@link #keptBan}). */
+            KEPT,
+
+            /** Failed logins here that earned a whole ban ({@link #loginBan}). */
+            FAILED_LOGINS,
+
+            /** One login for a name nobody has, here or at another server: a pause of the ladder's first length. */
+            ONE_UNKNOWN_NAME
+        }
 
         Reports(@NonNull Duration counted, @Nullable Instant newest) {
-            this(counted, newest, false, false);
+            this(counted, newest, Kind.SEEN);
+        }
+
+        /** @return whether any sign-in from the address spares it, a site's too, whatever a program would do */
+        private boolean sparesWhoSignedIn() {
+            return switch (this.kind) {
+                case KEPT, FAILED_LOGINS, ONE_UNKNOWN_NAME -> true;
+                case SEEN, ONLY_ATTACKED -> false;
+            };
+        }
+
+        private boolean isPause() {
+            return this.kind == Kind.ONE_UNKNOWN_NAME;
         }
 
         /** @return how long a person's lift holds a ban over it off */
@@ -542,11 +586,23 @@ public final class BanService {
     }
 
     private static final Reports OWN_EVIDENCE = new Reports(Duration.ZERO, null);
-    private static final Reports ONLY_ATTACKED = new Reports(Duration.ZERO, null, true, false);
+    private static final Reports ONLY_ATTACKED = new Reports(Duration.ZERO, null, Reports.Kind.ONLY_ATTACKED);
+
+    /** A person's lift holds these off for as long as the tries of before it count. */
+    private static final Reports FAILED_LOGINS = new Reports(Duration.ofDays(FailedLogins.DAYS), null,
+        Reports.Kind.FAILED_LOGINS);
+    private static final Reports FAILED_LOGIN = new Reports(Duration.ofDays(FailedLogins.DAYS), null,
+        Reports.Kind.ONE_UNKNOWN_NAME);
 
     /** @return the budget a ban spends, null for one no budget holds back */
     private @Nullable HourlyBudget budgetOf(@Nullable String eventType, @NonNull Reports reports) {
-        return reports.onlyAttacked() ? null : REPUTATION.equals(eventType) ? this.shared : this.own;
+        if (REPUTATION.equals(eventType)) {
+            return this.shared;
+        }
+        return switch (reports.kind()) {
+            case ONLY_ATTACKED, FAILED_LOGINS, ONE_UNKNOWN_NAME -> null;
+            case SEEN, KEPT -> this.own;
+        };
     }
 
     /**
@@ -561,13 +617,17 @@ public final class BanService {
      * @return false when the hour's budget for such bans is spent, so this one is still to be made
      */
     boolean verdictBan(@NonNull String ip, @NonNull BanScope seenAt, @NonNull Reports reports, @NonNull String reason) {
+        return this.reportedBan(ip, seenAt, BanLadder.Suspect.PROGRAM, reports, reason);
+    }
+
+    private boolean reportedBan(@NonNull String ip, @NonNull BanScope seenAt, BanLadder.@NonNull Suspect suspect,
+                                @NonNull Reports reports, @NonNull String reason) {
         String problem = protectionProblem(ip);
         if (problem != null) {
             logRefusalThrottled(ip, problem);
             return true;
         }
-        return writeAutoBan(ip, bannableTarget(ip), REPUTATION, seenAt, BanLadder.Suspect.PROGRAM, reports,
-            reason, false);
+        return writeAutoBan(ip, bannableTarget(ip), REPUTATION, seenAt, suspect, reports, reason, false);
     }
 
     /**
@@ -579,7 +639,18 @@ public final class BanService {
      * @return false when it is still to be made: the hour's budget is spent, or who comes through is not known now
      */
     boolean keptBan(@NonNull String ip, @NonNull BanScope seenAt, @NonNull Reports reports, @NonNull String reason) {
-        return this.verdictBan(ip, seenAt, new Reports(reports.counted(), reports.newest(), false, true), reason);
+        return this.verdictBan(ip, seenAt, new Reports(reports.counted(), reports.newest(), Reports.Kind.KEPT), reason);
+    }
+
+    /**
+     * Closes SSH and SFTP over one login another server saw for a name nobody has, for what is left of the pause since.
+     *
+     * @return as {@link #verdictBan}
+     */
+    boolean pause(@NonNull String ip, @NonNull Reports reports, @NonNull String reason) {
+        return reports.newest() != null && BanLadder.isPauseOver(reports.newest())
+            || this.reportedBan(ip, BanScope.SSH, BanLadder.Suspect.PERHAPS_A_PERSON,
+                new Reports(reports.counted(), reports.newest(), Reports.Kind.ONE_UNKNOWN_NAME), reason);
     }
 
     /** @return which of the addresses are banned from everything now, as a ban stores them, in one read */
@@ -658,13 +729,22 @@ public final class BanService {
         }
         // Outside the monitor: another server may be asked, and an administrator's ban must not wait for its answer.
         AddressUse use = this.uses.ask(addressOf(normalized));
-        if (reports.kept() && (use == null || use == AddressUse.DELIVERY_NETWORK)) {
+        if (reports.kind() == Reports.Kind.KEPT && (use == null || use == AddressUse.DELIVERY_NETWORK)) {
             return use != null;
         }
-        if (findActiveBan(bans, normalized, verdictOn(bans, normalized, eventType, seenAt, suspect, use).scope()) != null) {
+        if (reports.kind() == Reports.Kind.FAILED_LOGINS && use == null && this.uses.isConnected()) {
+            // The spam service is there and says nothing now: neither whether a crowd comes through the address nor
+            // whether somebody signed in at another server. SSH closes for an hour, and the next try asks again.
+            return writeAutoBan(ip, normalized, eventType, seenAt, BanLadder.Suspect.PERHAPS_A_PERSON, FAILED_LOGIN,
+                reason, rollbackOnNftFailure);
+        }
+        if (findActiveBan(bans, normalized,
+                verdictOn(bans, normalized, eventType, seenAt, suspect, use, reports).scope()) != null) {
             return true;
         }
-        String known = whoIsKnownAt(normalized, reports.kept() ? BanLadder.Suspect.PERHAPS_A_PERSON : suspect);
+        // Another server's word on its SSH spares whoever is known here too: it may be over a few failed logins.
+        String known = whoIsKnownAt(normalized, reports.sparesWhoSignedIn()
+            || REPUTATION.equals(eventType) && seenAt == BanScope.SSH ? BanLadder.Suspect.PERHAPS_A_PERSON : suspect);
         if (known != null) {
             logRefusalThrottled(ip, known);
             return true;
@@ -676,7 +756,7 @@ public final class BanService {
             // AIDEV-NOTE: the dedupe asks for a ban at least as wide. It used to find any active row for the
             // address, so a web ban silently suppressed the SSH ban for the same actor's brute force (and
             // vice versa) -- the kernel set for the other scope never got the element.
-            Verdict verdict = verdictOn(bans, normalized, eventType, seenAt, suspect, use);
+            Verdict verdict = verdictOn(bans, normalized, eventType, seenAt, suspect, use, reports);
             if (findActiveBan(bans, normalized, verdict.scope()) != null) {
                 return true;
             }
@@ -685,7 +765,7 @@ public final class BanService {
                 return true;
             }
 
-            Duration length = lengthLeft(bans, normalized, verdict, reports.newest());
+            Duration length = lengthLeft(bans, normalized, verdict, reports);
             if (length == null) {
                 return true;
             }
@@ -785,9 +865,10 @@ public final class BanService {
 
     private static @NonNull Verdict verdictOn(@NonNull BanModel bans, @NonNull String normalized,
                                               @Nullable String eventType, @NonNull BanScope seenAt,
-                                              BanLadder.@NonNull Suspect suspect, @Nullable AddressUse use) {
+                                              BanLadder.@NonNull Suspect suspect, @Nullable AddressUse use,
+                                              @NonNull Reports reports) {
         Earlier earlier = earlierBans(bans, normalized, seenAt);
-        int step = BanLadder.isShared(use)
+        int step = reports.isPause() ? BanLadder.PAUSE : BanLadder.isShared(use)
             ? BanLadder.sharedStep(!endedAt(bans, normalized, seenAt, Integer.MAX_VALUE).isEmpty())
             : REPUTATION.equals(eventType) ? BanLadder.reportedStep(suspect)
             : BanLadder.stepOf(suspect, earlier.step(), earlier.count());
@@ -821,15 +902,16 @@ public final class BanService {
      *
      * AIDEV-NOTE: the shared database counts a report for days, so an address many people come through would be banned
      * again at every visit over what somebody else did there. A report from before its last ban ended was answered by
-     * that ban, and a newer one bans from the moment it was seen, not from the visit of whoever comes next.
+     * that ban, and a newer one bans from the moment it was seen, not from the visit of whoever comes next. A pause
+     * over what another server saw runs from then too.
      *
-     * @param newest when the last of what earns it was seen, null for just now
      * @return null when nothing is left to ban over
      */
     private static @Nullable Duration lengthLeft(@NonNull BanModel bans, @NonNull String normalized,
-                                                 @NonNull Verdict verdict, @Nullable Instant newest) {
+                                                 @NonNull Verdict verdict, @NonNull Reports reports) {
         Duration length = verdict.sentence().length();
-        if (newest == null || !BanLadder.isShared(verdict.use())) {
+        Instant newest = reports.newest();
+        if (newest == null || !BanLadder.isShared(verdict.use()) && !reports.isPause()) {
             return length;
         }
         if (endedAt(bans, normalized, verdict.seenAt(), Integer.MAX_VALUE).stream().anyMatch(end -> !end.isBefore(newest))) {
@@ -933,7 +1015,8 @@ public final class BanService {
         AddressUse use = AddressUse.fromToken(stored.get(BanModel.USED_BY));
         int step = BanLadder.isShared(use)
             ? BanLadder.sharedStep(!endedAt(bans, ip, seenAt, stored.get(BanModel.ID)).isEmpty())
-            : REPUTATION.equals(stored.get(BanModel.EVENT_TYPE)) ? BanLadder.reportedStep(suspect)
+            : REPUTATION.equals(stored.get(BanModel.EVENT_TYPE))
+                && !Objects.equals(stored.get(BanModel.STEP), BanLadder.PAUSE) ? BanLadder.reportedStep(suspect)
             : Objects.requireNonNullElse(stored.get(BanModel.STEP), 0);
         BanLadder.Sentence sentence = BanLadder.sentenceOf(use, suspect, seenAt, step);
         Instant now = Now.instant();
@@ -977,6 +1060,7 @@ public final class BanService {
      * AIDEV-NOTE: a ban a person lifted was a mistake and counts for nothing, a person's own ban says nothing of what
      * the address did here, one over a shared reputation says what it did at another server, and a ban from before the
      * ladder counts as its lowest step, how sure it was not being stored; their number still counts (BanLadder.stepOf).
+     * A pause over failed logins is no earlier ban: a mistyped name now and then may not make the first ban a year.
      */
     private static @NonNull Earlier earlierBans(@NonNull BanModel bans, @NonNull String normalized,
                                                 @NonNull BanScope seenAt) {
@@ -985,8 +1069,10 @@ public final class BanService {
         for (Row row : bans.find().where(BanModel.IP.eq(normalized)).where(BanModel.SOURCE.eq(BanModel.SOURCE_AUTO))
                 .where(BanModel.LIFTED_AT.isNull())
                 .where(BanModel.EXPIRES_AT.gt(Now.instant().minus(BanLadder.REMEMBERED))).all()) {
+            boolean paused = Objects.equals(row.get(BanModel.STEP), BanLadder.PAUSE)
+                && BanScope.isLoginTry(row.get(BanModel.EVENT_TYPE));
             if (BanScope.forEventType(row.get(BanModel.EVENT_TYPE)) == seenAt
-                    && !REPUTATION.equals(row.get(BanModel.EVENT_TYPE))) {
+                    && !REPUTATION.equals(row.get(BanModel.EVENT_TYPE)) && !paused) {
                 count++;
                 step = Math.max(step, Objects.requireNonNullElse(row.get(BanModel.STEP), 0));
             }

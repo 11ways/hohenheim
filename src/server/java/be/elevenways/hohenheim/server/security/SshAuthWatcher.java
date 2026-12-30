@@ -3,7 +3,6 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.protoblast.common.Blast;
-import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Backoff;
@@ -12,7 +11,6 @@ import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.RunningProcess;
 import be.elevenways.protoblast.server.process.Subprocess;
-import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.time.OfficeZone;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -24,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -83,16 +82,19 @@ public final class SshAuthWatcher {
     }
 
     /**
-     * Reads who signed in over the days a sign-in speaks for its address, and nothing else.
+     * Reads of before the start who signed in, over the days that speaks for its address, and which logins failed,
+     * over the days those count.
      *
-     * AIDEV-NOTE: the ACCEPTED lines alone, never a failure: see the class note on replays. Without -q, which hides
-     * that this user may not read the system's journal.
+     * AIDEV-NOTE: what failed before is only counted ({@link LoginTries}), never scored: see the class note on replays.
+     * Without -q, which hides that this user may not read the system's journal.
      */
     static final List<String> PAST_COMMAND = buildPastCommand();
 
     private static @NonNull List<String> buildPastCommand() {
         List<String> command = new java.util.ArrayList<>(List.of(ServerPrograms.JOURNALCTL.command(), "--no-pager",
-            "-o", "short-unix", "--since", "-" + KnownPeople.REMEMBERED_DAYS + "d", "-g", "^Accepted "));
+            "-o", "short-unix", "--since", "-" + KnownPeople.REMEMBERED_DAYS + "d", "-g", "^(Accepted |Failed "
+                + "|Invalid user |error: maximum authentication |Connection (closed|reset) by (invalid|authenticating) "
+                + "|Disconnected from authenticating )"));
         for (String identifier : IDENTIFIERS) {
             command.add("-t");
             command.add(identifier);
@@ -101,12 +103,6 @@ public final class SshAuthWatcher {
     }
 
     private static final Backoff PAST_AGAIN = Backoff.exponential(Duration.ofMinutes(1), 2, Duration.ofHours(1));
-
-    /** How many connections {@link #isNewTry} remembers what it told of. */
-    private static final int CONNECTIONS_KEPT = 2_000;
-
-    /** Past what sshd leaves a connection to sign in: a port seen again later is another connection. */
-    private static final long CONNECTION_AGE_MS = 10 * 60_000L;
 
     private static final Backoff SUPERVISION =
             Backoff.exponential(Duration.ofSeconds(1), 2, Duration.ofSeconds(60));
@@ -125,30 +121,32 @@ public final class SshAuthWatcher {
     /** What the watch tells besides each line to score. */
     interface Logins {
 
-        /** One try that failed, once however many lines sshd wrote of it. */
-        void failed(@NonNull String ip);
+        /**
+         * One line of a login that did not work, of which sshd writes several.
+         *
+         * @param live whether it was written just now, false for one of before the start
+         */
+        default void failed(SshAuthLine.@NonNull Signal line, @NonNull Instant at, boolean live) {
+        }
+
+        /** A connection left before it signed in. */
+        default void left(SshAuthLine.@NonNull Connection connection, @NonNull Instant at, boolean live) {
+        }
 
         /** Somebody signed in. */
-        void signedIn(@NonNull String ip, @NonNull LocalDate day);
+        default void signedIn(SshAuthLine.@NonNull Connection connection, @NonNull Instant at, boolean live) {
+        }
+
+        /** Who signed in before the start, all at once with the last day of each; kept once this returns. */
+        default void signedInBefore(@NonNull Map<String, LocalDate> lastDays) {
+        }
+
+        /** Nothing of before the start is unknown any more. */
+        default void pastKnown() {
+        }
 
         Logins NOBODY = new Logins() {
-            @Override
-            public void failed(@NonNull String ip) {
-            }
-
-            @Override
-            public void signedIn(@NonNull String ip, @NonNull LocalDate day) {
-            }
         };
-    }
-
-    /**
-     * What one connection was told of.
-     *
-     * @param passwords how many wrong passwords sshd wrote of it
-     * @param told      how many tries were told
-     */
-    private record Tries(int passwords, int told) {
     }
 
     private final Journal journal;
@@ -158,10 +156,10 @@ public final class SshAuthWatcher {
     private final Pace.Pause pause;
     private final AtomicLong signals = new AtomicLong();
 
-    /** The last connections that failed, by address and port; touched by the thread that reads the journal alone. */
-    private final Cache<String, Tries> connections = new Cache<>(CONNECTIONS_KEPT, CONNECTION_AGE_MS);
-
     private volatile boolean pastUnknown;
+
+    /** Why the last reading of before the start failed, null for none. */
+    private volatile @Nullable String pastError;
     private volatile @Nullable RunningProcess pastChild;
 
     private volatile boolean running;
@@ -212,10 +210,10 @@ public final class SshAuthWatcher {
         this.running = true;
         JobRunner runner = JobRunner.create("ssh-auth-watch", JobRunner.CallerContext.DETACHED);
         this.threads = runner;
-        // A pipe read, so a platform thread.
+        this.pastUnknown = this.past != null;
+        // Pipe reads, so platform threads.
         runner.startBlockingThread(this::supervise);
         if (this.past != null) {
-            this.pastUnknown = true;
             runner.startBlockingThread(this::learnThePast);
         }
         Blast.slog("hohenheim.ssh_watch_started", Map.of("command", String.join(" ", COMMAND)));
@@ -244,14 +242,18 @@ public final class SshAuthWatcher {
         }
     }
 
-    /** What the firewall-role health surface reports. */
+    /**
+     * What the firewall-role health surface reports.
+     *
+     * @param pastError why it is not known who signed in before the start, so nobody is banned over failed logins
+     */
     public record Snapshot(boolean configured, boolean running, @Nullable String lastError,
-                           long signals) {}
+                           long signals, @Nullable String pastError) {}
 
     public @NonNull Snapshot snapshot() {
         return new Snapshot(
             HohenheimSettings.isOn(HohenheimSettings.Security.SSH_WATCH_ENABLED), this.running, this.lastError,
-            this.signals.get());
+            this.signals.get(), this.pastUnknown ? this.pastError : null);
     }
 
     /** Test seam: the number of recognized lines that reached the scorer. */
@@ -289,11 +291,15 @@ public final class SshAuthWatcher {
                 return;
             }
         }
-        this.pastUnknown = this.pastUnknown && !this.running;
+        if (this.running) {
+            this.pastUnknown = false;
+            this.logins.pastKnown();
+        }
     }
 
-    /** @return whether every sign-in the journal holds was told; journalctl ends with 1 where nothing matched */
+    /** @return whether all the journal holds was told; journalctl ends with 1 where nothing matched */
     boolean readPast() {
+        Map<String, LocalDate> lastSignIns = new HashMap<>();
         try {
             RunningProcess process = Objects.requireNonNull(this.past).start();
             this.pastChild = process;
@@ -304,45 +310,75 @@ public final class SshAuthWatcher {
                     new InputStreamReader(process.stdout(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    this.consumePast(line);
+                    this.consumePast(line, lastSignIns);
                 }
             }
             ProcessOutcome outcome = process.await();
             String error = outcome.stderr().text().trim();
             boolean partly = error.contains("not seeing messages") || error.contains("insufficient permissions");
             if (!partly && (outcome.exitCode() == 0 || outcome.exitCode() == 1 && error.isEmpty())) {
+                this.logins.signedInBefore(lastSignIns);
+                this.pastError = null;
                 return true;
             }
-            if (this.running) {
-                Blast.log("SSH WATCH: who signed in before is not known, journalctl exited", outcome.exitCode(), "-",
-                    error);
-            }
+            this.pastFailed("journalctl exited " + outcome.exitCode() + ": " + (error.isEmpty() ? "no error output" : error));
         } catch (IOException | RuntimeException failure) {
-            if (this.running) {
-                Blast.log("SSH WATCH: who signed in before is not known -", failure.getMessage());
-            }
+            this.pastFailed(String.valueOf(failure.getMessage()));
         } finally {
             this.pastChild = null;
         }
         return false;
     }
 
-    /** One line of {@link #PAST_COMMAND}: seconds since 1970, the host, the program, then what sshd wrote. */
-    private void consumePast(@NonNull String line) {
-        int said = line.indexOf("]: ");
-        int dot = line.indexOf('.');
-        String ip = said < 0 || dot < 1 || dot > said ? null : SshAuthLine.acceptedFrom(line.substring(said + 3));
-        if (ip != null) {
-            try {
-                this.logins.signedIn(ip, dayOf(Instant.ofEpochSecond(Long.parseLong(line.substring(0, dot)))));
-            } catch (NumberFormatException unreadable) {
-                Blast.log("SSH WATCH: a sign-in without a readable moment was passed over");
-            }
+    private void pastFailed(@NonNull String why) {
+        this.pastError = why;
+        if (this.running) {
+            Blast.log("SSH WATCH: who signed in before is not known, so no failed login bans yet -", why);
         }
     }
 
-    private static @NonNull LocalDate dayOf(@NonNull Instant moment) {
-        return LocalDate.ofInstant(moment, OfficeZone.office());
+    /** One line of {@link #PAST_COMMAND}: seconds since 1970, the host, the program, then what sshd wrote. */
+    private void consumePast(@NonNull String line, @NonNull Map<String, LocalDate> lastSignIns) {
+        int said = line.indexOf("]: ");
+        int dot = line.indexOf('.');
+        if (said < 0 || dot < 1 || dot > said) {
+            return;   // journalctl's own words, such as that nothing matched
+        }
+        Instant at;
+        try {
+            at = Instant.ofEpochSecond(Long.parseLong(line.substring(0, dot)));
+        } catch (NumberFormatException unreadable) {
+            Blast.log("SSH WATCH: a line without a readable moment was passed over");
+            return;
+        }
+        SshAuthLine.Connection in = this.tell(line.substring(said + 3), at, false);
+        if (in != null) {
+            lastSignIns.merge(in.ip(), LocalDate.ofInstant(at, OfficeZone.office()),
+                (one, other) -> one.isAfter(other) ? one : other);
+        }
+    }
+
+    /**
+     * Tells what one line says of a login.
+     *
+     * @return the connection it says somebody signed in over, null for every other line
+     */
+    private SshAuthLine.@Nullable Connection tell(@NonNull String line, @NonNull Instant at, boolean live) {
+        SshAuthLine.Connection in = SshAuthLine.accepted(line);
+        if (in != null) {
+            this.logins.signedIn(in, at, live);
+            return in;
+        }
+        SshAuthLine.Connection left = SshAuthLine.leftUnsigned(line);
+        if (left != null) {
+            this.logins.left(left, at, live);
+            return null;
+        }
+        SshAuthLine.Signal signal = SshAuthLine.parse(line);
+        if (signal != null) {
+            this.logins.failed(signal, at, live);
+        }
+        return null;
     }
 
     /**
@@ -400,41 +436,15 @@ public final class SshAuthWatcher {
 
     /** Score one journal line; unrecognized lines are ignored silently by design. */
     void consume(@Nullable String line) {
-        String accepted = SshAuthLine.acceptedFrom(line);
-        if (accepted != null) {
-            this.logins.signedIn(accepted, dayOf(Now.instant()));
-            return;
-        }
         SshAuthLine.Signal signal = SshAuthLine.parse(line);
-        if (signal == null) {
-            return;
+        if (signal != null) {
+            this.signals.incrementAndGet();
+            clearProblem();
+            this.sink.accept(signal.eventType(), signal.ip());
         }
-        this.signals.incrementAndGet();
-        clearProblem();
-        this.sink.accept(signal.eventType(), signal.ip());
-        if (this.isNewTry(signal)) {
-            this.logins.failed(signal.ip());
+        if (line != null) {
+            this.tell(line, Now.instant(), true);
         }
-    }
-
-    /**
-     * Whether a line is a try not told yet: each wrong password is one, and a connection that ended or named nobody
-     * who exists without one is one.
-     *
-     * AIDEV-NOTE: a refused key is none, an agent offers every key it holds; what is no SSH at all is no login.
-     */
-    private boolean isNewTry(SshAuthLine.@NonNull Signal signal) {
-        if (SecurityEventTypes.SSH_PUBLICKEY_FAILED.equals(signal.eventType())
-                || SecurityEventTypes.SSH_PROTOCOL_ABUSE.equals(signal.eventType())) {
-            return false;
-        }
-        String connection = signal.ip() + " " + signal.port();
-        Tries before = Objects.requireNonNullElse(this.connections.get(connection), new Tries(0, 0));
-        int passwords = before.passwords()
-            + (SecurityEventTypes.SSH_PASSWORD_FAILED.equals(signal.eventType()) ? 1 : 0);
-        boolean tells = Math.max(1, passwords) > before.told();
-        this.connections.set(connection, new Tries(passwords, before.told() + (tells ? 1 : 0)));
-        return tells;
     }
 
     /**

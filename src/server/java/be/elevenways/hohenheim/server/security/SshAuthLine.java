@@ -23,9 +23,17 @@ public final class SshAuthLine {
     /**
      * One recognized authentication signal: the core event type plus its source address.
      *
-     * @param port the client's port, which with the address names the connection
+     * @param unknownName whether the login asked for a user name this server does not have
      */
-    public record Signal(@NonNull String eventType, @NonNull String ip, @NonNull String port) {}
+    public record Signal(@NonNull String eventType, @NonNull Connection connection, boolean unknownName) {
+
+        public @NonNull String ip() {
+            return this.connection.ip();
+        }
+    }
+
+    /** One client's connection, which its address and port name while it lasts. */
+    public record Connection(@NonNull String ip, @NonNull String port) {}
 
     private SshAuthLine() {
     }
@@ -42,18 +50,33 @@ public final class SshAuthLine {
         if (type == null) {
             return null;
         }
-        String[] tokens = line.trim().split("\\s+");
-        int source = sourceIn(tokens);
-        return source < 0 ? null : new Signal(type, clean(tokens[source]), clean(tokens[source + 2]));
+        Connection connection = connectionIn(line);
+        // Whoever types these words as a user name says no more than that it is none.
+        return connection == null ? null : new Signal(type, connection,
+            line.contains("nvalid user "));
     }
 
     /**
-     * @return the address a line says somebody signed in from, null for every other line
+     * @return the connection a line says somebody signed in over, null for every other line
      *
      * AIDEV-NOTE: sshd's own word opens the line; anywhere later it may be a user name somebody typed.
      */
-    public static @Nullable String acceptedFrom(@Nullable String line) {
-        return line != null && line.startsWith("Accepted ") && line.contains(" for ") ? extractIp(line) : null;
+    public static @Nullable Connection accepted(@Nullable String line) {
+        return line != null && line.startsWith("Accepted ") && line.contains(" for ") ? connectionIn(line) : null;
+    }
+
+    /**
+     * @return the connection a line says left politely before it signed in under a name that exists, null for every
+     *         other line. No signal by itself: it may only have looked, or had its failures written already
+     */
+    public static @Nullable Connection leftUnsigned(@Nullable String line) {
+        return line != null && line.startsWith("Disconnected from authenticating user ") ? connectionIn(line) : null;
+    }
+
+    private static @Nullable Connection connectionIn(@NonNull String line) {
+        String[] tokens = line.trim().split("\\s+");
+        int source = sourceIn(tokens);
+        return source < 0 ? null : new Connection(clean(tokens[source]), clean(tokens[source + 2]));
     }
 
     /**
@@ -102,9 +125,8 @@ public final class SshAuthLine {
      * @return the literal v4 or v6 address, or null when the line carries no source triple
      */
     static @Nullable String extractIp(@NonNull String line) {
-        String[] tokens = line.trim().split("\\s+");
-        int source = sourceIn(tokens);
-        return source < 0 ? null : clean(tokens[source]);
+        Connection connection = connectionIn(line);
+        return connection == null ? null : connection.ip();
     }
 
     /** @return where the source address of {@link #extractIp} stands, -1 for none */
