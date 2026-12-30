@@ -220,6 +220,7 @@ public final class HohenheimSecurity {
         keys.put(SecurityEventTypes.DOMAIN_MISS, "domain_miss");
         keys.put(SecurityEventTypes.PROBE, "probe");
         keys.put(SecurityEventTypes.SITE_LOGIN_FAILED, "site_login_failed");
+        keys.put(SecurityEventTypes.SITE_LOGIN_UNKNOWN_ACCOUNT, "site_login_unknown_account");
         keys.put(SecurityEventTypes.SITE_LOGIN_ATTEMPT, "site_login_attempt");
         keys.put(SecurityEventTypes.ATTACKER_BANNED, "attacker_banned");
         keys.put(BanScope.SSH_ATTACKER_BANNED, "ssh_attacker_banned");

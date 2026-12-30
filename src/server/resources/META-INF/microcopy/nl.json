@@ -5268,6 +5268,21 @@
       "target": "uncounted"
     }
   ],
+  "site_login_unknown_account": [
+    {
+      "text": "Aanmelding op een site met een account dat niet bestaat",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Probeerde 1 keer aan te melden op een site, met een account dat niet bestaat}}\n* {{Probeerde {$count :integer} keer aan te melden op een site, met accounts die niet bestaan}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Probeerde aan te melden op een site, met accounts die niet bestaan",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
   "site_login_attempt": [
     {
       "text": "Aanmeldpoging op een site",

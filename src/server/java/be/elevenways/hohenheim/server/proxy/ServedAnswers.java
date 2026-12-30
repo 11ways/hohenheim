@@ -19,9 +19,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * What a visitor's request earns once it is answered: a signal it set off is a security event, a good answer the site
- * gave to a request no signal watched forgives what a good answer may forgive (never a signal's own points), and
- * everything else counts for nothing.
+ * What a visitor's request earns once it is answered: what the site's app says of it itself ({@link AppWord}) and a
+ * signal it set off are security events, a good answer the site gave to a request no signal watched forgives what a
+ * good answer may forgive (never a signal's own points), and everything else counts for nothing.
  *
  * AIDEV-NOTE: judged at the exchange's completion, never at the route's choice. Forgiving there gave a password guesser
  * two points back for every guess, before the site had refused it. What each unusual answer is worth:
@@ -91,6 +91,11 @@ final class ServedAnswers {
         } else if (!served || REFUSALS.contains(status)) {
             AnsweredVisitors.INSTANCE.refused(clientIp, hostname, asked.canonical());
         }
+        String told = AppWord.eventType(exchange);
+        if (told != null) {
+            report(told, AppWord.SIGNAL.toString(), status, asked, hostname, clientIp);
+            return;
+        }
         RequestSignals.Judged judged = RequestSignals.judge(method, asked.canonical(),
             new Answer(status, exchange.getResponseHeaders(), !bySite && (status == 401 || status == 403)));
         if (judged == null) {
@@ -101,12 +106,17 @@ final class ServedAnswers {
         }
         String type = judged.outcome().eventType();
         if (type != null) {
-            Map<String, String> detail = new LinkedHashMap<>();
-            detail.put(ThreatScorer.SITE_DETAIL, hostname);
-            detail.put("path", SignedPathTokens.redactPath(asked.raw()));
-            detail.put("status", String.valueOf(status));
-            detail.put(SharedReports.SIGNAL_DETAIL, judged.signal().id().toString());
-            SecurityEvents.report(type, clientIp, detail);
+            report(type, judged.signal().id().toString(), status, asked, hostname, clientIp);
         }
+    }
+
+    private static void report(@NonNull String type, @NonNull String signal, int status, @NonNull RequestPath asked,
+                               @NonNull String hostname, @NonNull String clientIp) {
+        Map<String, String> detail = new LinkedHashMap<>();
+        detail.put(ThreatScorer.SITE_DETAIL, hostname);
+        detail.put("path", SignedPathTokens.redactPath(asked.raw()));
+        detail.put("status", String.valueOf(status));
+        detail.put(SharedReports.SIGNAL_DETAIL, signal);
+        SecurityEvents.report(type, clientIp, detail);
     }
 }

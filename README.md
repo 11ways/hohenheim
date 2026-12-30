@@ -839,6 +839,20 @@ is a new class):
 | posts to `/wp-login.php` | 200, the form again | `auth.site_login_failed` | 3 |
 | posts to `/xmlrpc.php` | 200, which WordPress says to a right and a wrong password alike | `site.login_attempt` | 2 |
 | posts to either | 401 or 403 by the address's own access rule | `site.login_attempt` | 2 |
+| signs in at an app that says itself how it ended | a header saying so, whatever the status | `auth.site_login_failed` for a wrong password or a locked account | 3 |
+| the same, to an account nobody has | the same | `auth.site_login_unknown_account` | 6 |
+| sends a form with no valid token to such an app | the same | `http.csrf_failure` | 2 |
+
+**Apps that say it themselves.** A Zenit app knows what its answer does not show: a wrong password, an account
+nobody has. The proxy asks every app with `X-Zenit-Tell-Security-Events` and takes `X-Zenit-Security-Events` out of
+every answer (`proxy/AppWord`), so no visitor reads it or can ask for it. A container with a TCP port gets two
+variables when it is made, unless the app sets them itself: `ZENIT__NETWORK__TRUSTED_PROXIES` (this server's address on
+the container's own network, so the app sees who its visitors are) and `ZENIT__SECURITY_EVENTS__TELL_PROXY`. They come
+with an app's next
+deploy; an app that already runs is not restarted for them. An app outside a container (in a virtual machine or a system
+container, or at an address elsewhere) gets neither: set both there, and only while nobody reaches it but through
+this proxy. An app that sends its events to a spam service itself, as a mail server does, says nothing here. Never put
+a stream before such an app's HTTP port: a stream is passed on unread, headers included.
 
 A page load forgives none of these three; they only leave with the window. A
 sign-in the site accepts forgives that visitor's own failed ones at that site.

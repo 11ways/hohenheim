@@ -5268,6 +5268,21 @@
       "target": "uncounted"
     }
   ],
+  "site_login_unknown_account": [
+    {
+      "text": "Sign-in at a site to an account that does not exist",
+      "scope": "security_event_type"
+    },
+    {
+      "text": ".match {$count :integer}\none {{Tried to sign in to a site once, to an account that does not exist}}\n* {{Tried to sign in to a site {$count :integer} times, to accounts that do not exist}}",
+      "scope": "ban_cause"
+    },
+    {
+      "text": "Tried to sign in to a site, to accounts that do not exist",
+      "scope": "ban_cause",
+      "target": "uncounted"
+    }
+  ],
   "site_login_attempt": [
     {
       "text": "Sign-in attempt at a site",

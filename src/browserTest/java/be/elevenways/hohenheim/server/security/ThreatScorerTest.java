@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.zenit.common.security.KnownSecurityEvents;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
-import be.elevenways.zenit.server.security.SecurityEvent;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -369,12 +368,13 @@ class ThreatScorerTest {
         assertThat(scorer.weightOf(SecurityEventTypes.WS_AUTH_REFUSED))
             .as("step 5: ws.auth_refused rides the same rule").isEqualTo(2);
 
-        // 5b. What a served site's answers are worth: the third probe, the ninth refused sign-in and the thirteenth
-        //     untold one cross a threshold of 25, each one before it does not.
+        // 5b. What a served site's answers are worth: the third probe, the ninth refused sign-in, the fifth to an
+        //     account nobody has and the thirteenth untold one cross a threshold of 25, each one before it does not.
         assertThat(List.of(scorer.weightOf(SecurityEventTypes.PROBE),
             scorer.weightOf(SecurityEventTypes.SITE_LOGIN_FAILED),
+            scorer.weightOf(SecurityEventTypes.SITE_LOGIN_UNKNOWN_ACCOUNT),
             scorer.weightOf(SecurityEventTypes.SITE_LOGIN_ATTEMPT)))
-            .as("step 5b: probe, refused sign-in, untold sign-in").containsExactly(9, 3, 2);
+            .as("step 5b: probe, refused sign-in, nobody's account, untold sign-in").containsExactly(9, 3, 6, 2);
 
         // 6. A permission refusal is an authenticated, accountable actor: the lightest
         //    weight there is, never the operator-tunable default (raised to 5 here).
@@ -403,8 +403,7 @@ class ThreatScorerTest {
         // 2. A sign-in the site accepts forgives that visitor's own failed ones there, not those at another site.
         for (int wrong = 0; wrong < 3; wrong++) scorer.recordEvent(person, SecurityEventTypes.SITE_LOGIN_FAILED, shop);
         scorer.recordEvent(person, SecurityEventTypes.SITE_LOGIN_FAILED, blog);
-        HohenheimSecurity.acceptLocalEvent(new SecurityEvent(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, person,
-            now.get(), shop), scorer);
+        scorer.recordSignIn(person, "shop.example");
         assertThat(scorer.scoreOf(person)).as("step 2: only the blog's stands").isEqualTo(3);
 
         // 3. Probes stand; unknown names are forgiven as before, and a flood of forgiven ones pushes no probe out.

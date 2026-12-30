@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.instance.RestoreCapacity;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.WorkloadStop;
+import be.elevenways.hohenheim.server.security.WorkloadNetwork;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.util.PortProbe;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
@@ -26,8 +27,13 @@ import be.elevenways.hohenheim.server.util.PermissionBits;
 import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.ServerZenitRuntime;
+import be.elevenways.zenit.server.http.ProxyTelling;
+import be.elevenways.zenit.server.http.TrustedProxies;
 import be.elevenways.zenit.server.io.FileOwner;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
+import be.elevenways.zenit.server.setting.EnvSettingsSource;
+import be.elevenways.zenit.server.setting.ServerSettings;
 
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.StreamRead;
@@ -266,8 +272,8 @@ public final class DockerInstanceRuntime
                 freshVolume = true;
             }
         }
-        this.docker.createContainer(spec.handle(), buildSpec(this.numbered(spec), network, kept), spec.hardening(),
-            spec.limits().processCap());
+        this.docker.createContainer(spec.handle(), buildSpec(this.numbered(spec), network, kept,
+            this.proxyFacts(spec, network)), spec.hardening(), spec.limits().processCap());
         // An extra card joins after the create and before the first start, never as its default route, under the
         // name a card Hohenheim sets up has inside (NetworkCard.nameInside), so its connection stays eth0.
         for (NetworkCard card : spec.networkCards()) {
@@ -3343,7 +3349,7 @@ public final class DockerInstanceRuntime
         this.docker.ensureImage(spec.image(), null);
         OwnerLabels.removeHelperIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
         Map<String, Object> containerSpec = buildSpec(spec.asOneShot(List.of(String.valueOf(FILES_SIBLING_SECONDS)),
-            Map.of()), null, imageVolumes);
+            Map.of()), null, imageVolumes, Map.of());
         containerSpec.put("Entrypoint", List.of("sleep"));
         @SuppressWarnings("unchecked")
         Map<String, Object> hostConfig = (Map<String, Object>) containerSpec.get("HostConfig");
@@ -3698,7 +3704,8 @@ public final class DockerInstanceRuntime
         this.docker.ensureImage(spec.image(), null);
         String handle = OneShot.PRE_DEPLOY.beside(spec.handle());
         OwnerLabels.removeHelperIfOwnedBy(this.docker, handle, owner.model(), owner.id());
-        return runToCompletion(handle, buildSpec(spec.asOneShot(argv, env), network, this.siblingImageVolumes(spec)),
+        return runToCompletion(handle,
+            buildSpec(spec.asOneShot(argv, env), network, this.siblingImageVolumes(spec), Map.of()),
             spec.hardening(), spec.limits().processCap(), timeoutMs, tailLines, beforeStart, "pre-deploy",
             this::endByPoll);
     }
@@ -3986,9 +3993,39 @@ public final class DockerInstanceRuntime
         return publication;
     }
 
-    /** @param keptImageVolumes the volumes at the paths the image declares, by name ({@link #imageVolumeMounts}) */
+    /**
+     * What a Zenit app has to know of the proxy in front of it, given to every container the proxy can reach, as only
+     * its create knows it: the proxy's requests come from the server's own address on the container's network
+     * ({@code network.trusted_proxies}), and the proxy takes out what it asks to be told ({@link ProxyTelling}).
+     *
+     * AIDEV-NOTE: never part of the spec: each release has a network of its own, so the address changes with every
+     * create, and a spec holding it would read as changed each time. A value the app sets itself stands.
+     */
+    private @NonNull Map<String, String> proxyFacts(@NonNull InstanceSpec spec, @Nullable String network)
+            throws IOException {
+        NetworkCard main = NetworkCard.mainOf(spec.networkCards());
+        if (main == null && (network == null || spec.publications().stream()
+                .noneMatch(port -> PortPublication.TCP.equals(port.protocol())))) {
+            return Map.of();
+        }
+        String gateway = main != null ? main.gateway()
+            : WorkloadNetwork.fromInspect(this.docker.inspectNetwork(network)).ipv4Gateway();
+        return Map.of(TRUSTED_PROXIES_VARIABLE, TrustedProxies.DEFAULT_TOKENS + "," + gateway,
+            TELL_PROXY_VARIABLE, "true");
+    }
+
+    private static final String TRUSTED_PROXIES_VARIABLE = EnvSettingsSource.variableFor(
+        ServerZenitRuntime.ENV_PREFIX, ServerSettings.Network.TRUSTED_PROXIES);
+    private static final String TELL_PROXY_VARIABLE = EnvSettingsSource.variableFor(
+        ServerZenitRuntime.ENV_PREFIX, ServerSettings.SecurityEvents.TELL_PROXY);
+
+    /**
+     * @param keptImageVolumes the volumes at the paths the image declares, by name ({@link #imageVolumeMounts})
+     * @param proxyFacts       {@link #proxyFacts}
+     */
     private static Map<String, Object> buildSpec(InstanceSpec spec, String network,
-                                                 Map<String, String> keptImageVolumes) {
+                                                 Map<String, String> keptImageVolumes,
+                                                 Map<String, String> proxyFacts) {
         Map<String, Object> containerSpec = new LinkedHashMap<>();
         containerSpec.put("Image", spec.image());
         containerSpec.put("Labels", spec.ownerLabels());
@@ -4040,6 +4077,11 @@ public final class DockerInstanceRuntime
             containerSpec.put("User", String.valueOf(spec.runUser()));
         }
         List<String> env = environmentOf(spec);
+        proxyFacts.forEach((name, value) -> {
+            if (!spec.env().containsKey(name)) {
+                env.add(name + "=" + value);
+            }
+        });
         if (!env.isEmpty()) {
             containerSpec.put("Env", env);
         }

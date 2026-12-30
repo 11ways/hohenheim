@@ -143,6 +143,8 @@ public final class ThreatScorer {
         Map.entry(SecurityEventTypes.DOMAIN_MISS, new Weighing(1, Doer.PROGRAM)),
         Map.entry(SecurityEventTypes.PROBE, new Weighing(PROBE_WEIGHT, Doer.PROGRAM)),
         Map.entry(SecurityEventTypes.SITE_LOGIN_FAILED, new Weighing(3, Doer.TYPED)),
+        // Twice a wrong password: whoever has an account there knows its name.
+        Map.entry(SecurityEventTypes.SITE_LOGIN_UNKNOWN_ACCOUNT, new Weighing(6, Doer.TYPED)),
         // The outcome is unknown, so only bulk bans: the thirteenth inside the window, past what a phone app sends.
         Map.entry(SecurityEventTypes.SITE_LOGIN_ATTEMPT, new Weighing(2, Doer.PROGRAM)),
         // This server's own verdict, already a ban here: worth nothing more here, everything to the others.
@@ -165,8 +167,12 @@ public final class ThreatScorer {
      * AIDEV-NOTE: a guesser that loads one good page per guess earned back what each guess cost and was never banned.
      * A week of six servers' requests held no visitor these would ban (ruling 8, 2026-12-22).
      */
-    private static final Set<String> STANDING = Set.of(SecurityEventTypes.PROBE,
-        SecurityEventTypes.SITE_LOGIN_FAILED, SecurityEventTypes.SITE_LOGIN_ATTEMPT);
+    private static final Set<String> STANDING = Set.of(SecurityEventTypes.PROBE, SecurityEventTypes.SITE_LOGIN_FAILED,
+        SecurityEventTypes.SITE_LOGIN_UNKNOWN_ACCOUNT, SecurityEventTypes.SITE_LOGIN_ATTEMPT);
+
+    /** The sign-ins a site refused, which one it accepts of the same visitor forgives. */
+    private static final Set<String> REFUSED_AT_A_SITE = Set.of(SecurityEventTypes.SITE_LOGIN_FAILED,
+        SecurityEventTypes.SITE_LOGIN_UNKNOWN_ACCOUNT);
 
     /** The event detail naming the site (its hostname) a visitor's sign-in was seen at. */
     public static final String SITE_DETAIL = "domain";
@@ -377,7 +383,7 @@ public final class ThreatScorer {
 
         synchronized void forgiveSignIns(String site) {
             for (int i = 0; i < this.at.length; i++) {
-                if (SecurityEventTypes.SITE_LOGIN_FAILED.equals(this.types[i]) && site.equals(this.sites[i])) {
+                if (site.equals(this.sites[i]) && REFUSED_AT_A_SITE.contains(this.types[i])) {
                     this.points[i] = 0;
                 }
             }
@@ -552,7 +558,7 @@ public final class ThreatScorer {
         Entry entry = entries.computeIfAbsent(key,
             k -> new Entry(Math.max(64, banThreshold * 2)));
         long windowStart = now - windowSeconds * 1000L;
-        entry.addEvents(now, windowStart, type, SecurityEventTypes.SITE_LOGIN_FAILED.equals(type) ? site : null,
+        entry.addEvents(now, windowStart, type, REFUSED_AT_A_SITE.contains(type) ? site : null,
             weight, Math.min(events, entry.at.length));
 
         if (entries.size() > MAX_ENTRIES) {

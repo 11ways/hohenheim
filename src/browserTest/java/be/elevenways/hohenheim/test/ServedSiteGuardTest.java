@@ -87,6 +87,8 @@ class ServedSiteGuardTest {
     private static final String CLOSED = "closed.test";
     /** A site whose visitors sign in before it, which its address asks for. */
     private static final String DOOR = "door.test";
+    /** A site whose app says itself how a sign-in ended, and what else somebody makes it say. */
+    private static final String TELLING = "telling.test";
 
     private static HttpServer upstream;
     private static ProxyServer proxy;
@@ -100,7 +102,7 @@ class ServedSiteGuardTest {
         upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         upstream.createContext("/", ServedSiteGuardTest::answer);
         upstream.start();
-        for (String host : List.of(WORDPRESS, PLAIN, GENEROUS, BROKEN)) {
+        for (String host : List.of(WORDPRESS, PLAIN, GENEROUS, BROKEN, TELLING)) {
             setupSiteWithDomain("hohenheim:address", host, "exact", upstreamAt(upstream.getAddress().getPort()));
         }
         setupSiteWithDomain("hohenheim:address", DEAD, "exact", upstreamAt(1));
@@ -163,6 +165,17 @@ class ServedSiteGuardTest {
         Models.get(ProtectedPathModel.class).save(closed);
     }
 
+    /** What the telling site's app says at each path. */
+    private static final Map<String, List<String>> WORDS = Map.of(
+        "/wrong", List.of("auth.login_failed;account=known"),
+        "/nobody", List.of("auth.login_failed;account=unknown"),
+        "/locking", List.of("auth.lockout", "auth.login_failed;account=known"),
+        "/locked", List.of("auth.lockout"),
+        "/stale-form", List.of("http.csrf_failure"),
+        "/crash", List.of("auth.login_failed"),
+        "/right", List.of("auth.login_succeeded"),
+        "/verdict", List.of("proxy.attacker_banned", "vouch.signed_in"));
+
     /** What the served sites answer, by the name they are asked under. */
     private static void answer(HttpExchange exchange) throws IOException {
         String path = exchange.getRequestURI().getPath();
@@ -178,6 +191,15 @@ class ServedSiteGuardTest {
                 default -> 404;
             };
             default -> path.equals("/") || path.equals("/about") ? 200 : 404;
+            // Its page is the same whatever it says, and says whether it was asked, once, by the proxy.
+            case TELLING -> {
+                if (List.of("1").equals(exchange.getRequestHeaders().get("X-Zenit-Tell-Security-Events"))) {
+                    for (String told : WORDS.getOrDefault(path, List.of())) {
+                        exchange.getResponseHeaders().add("X-Zenit-Security-Events", told);
+                    }
+                }
+                yield path.equals("/crash") ? 500 : 200;
+            }
         };
         if (status == 302) {
             exchange.getResponseHeaders().add("Set-Cookie", "wordpress_test_cookie=1; path=/");
@@ -241,6 +263,7 @@ class ServedSiteGuardTest {
             long body = 0;
             for (String header = this.line(); !header.isEmpty(); header = this.line()) {
                 String lower = header.toLowerCase(Locale.ROOT);
+                assertThat(lower).as("no visitor reads what an app tells the proxy").doesNotContain("security-events");
                 assertThat(!bodiless && lower.startsWith("transfer-encoding"))
                     .as("every answer with a body states its length").isFalse();
                 if (!bodiless && lower.startsWith("content-length:")) {
@@ -519,6 +542,64 @@ class ServedSiteGuardTest {
             refused.askTimes(1, "POST", CLOSED, "/xmlrpc.php", 403);
             assertThat(refused.banned()).as("step 3: the thirteenth")
                 .isEqualTo("Tried to sign in to a site 13 times in a short time");
+        }
+    }
+
+    /** An app that says itself how a sign-in ended: counted as WordPress's form is, and never read by the visitor. */
+    @Test
+    void whatAnAppTellsOfItsSignInsCounts() throws Exception {
+        List<SecurityEvent> reported = new CopyOnWriteArrayList<>();
+        SecurityEventSink sink = reported::add;
+        SecurityEvents.addSink(sink);
+        try (Visitor visitor = new Visitor("203.0.113.90"); Visitor guesser = new Visitor("203.0.113.91")) {
+            // 1. A wrong password counts as WordPress's form shown again, an account nobody has double; the one that
+            //    locks the account is one try. Each is reported once, by its site.
+            Map<String, Integer> worth = new LinkedHashMap<>();
+            worth.put("/wrong", 3);
+            worth.put("/nobody", 6);
+            worth.put("/locking", 3);
+            worth.put("/locked", 3);
+            worth.put("/stale-form", 2);
+            int score = 0;
+            for (Map.Entry<String, Integer> told : worth.entrySet()) {
+                visitor.askTimes(1, "POST", TELLING, told.getKey(), 200);
+                assertThat(visitor.score()).as("step 1: %s", told.getKey()).isEqualTo(score += told.getValue());
+            }
+            visitor.askTimes(1, "POST", TELLING, "/crash", 500);
+            assertThat(visitor.score()).as("step 1: said in an answer that failed").isEqualTo(score += 3);
+            assertThat(reported).extracting(SecurityEvent::type).as("step 1: one event a request").containsExactly(
+                SecurityEventTypes.SITE_LOGIN_FAILED, SecurityEventTypes.SITE_LOGIN_UNKNOWN_ACCOUNT,
+                SecurityEventTypes.SITE_LOGIN_FAILED, SecurityEventTypes.SITE_LOGIN_FAILED,
+                SecurityEventTypes.CSRF_FAILURE, SecurityEventTypes.SITE_LOGIN_FAILED);
+            assertThat(reported.get(1).detail()).as("step 1: of its site").containsEntry("domain", TELLING)
+                .containsEntry("signal", "hohenheim:told_by_app");
+
+            // 2. A ban or a server's word is nothing an app can say: that page is a good answer like any other.
+            visitor.askTimes(1, "GET", TELLING, "/verdict", 200);
+            assertThat(visitor.score()).as("step 2: forgiven, as for any page").isEqualTo(score - 2);
+            assertThat(reported).as("step 2: and nothing reported").hasSize(6);
+
+            // 3. A visitor's own question is no question: the app answers the proxy's alone, once.
+            assertThat(visitor.ask("GET", TELLING, "/nobody", "X-Zenit-Tell-Security-Events: 0\r\n"
+                + "x-zenit-tell-security-events: please\r\n")).as("step 3").isEqualTo(200);
+            visitor.score();
+            assertThat(reported).as("step 3: the proxy heard it").hasSize(7);
+
+            // 4. A sign-in that worked forgives the refused ones there and makes the address known at a site only.
+            visitor.askTimes(1, "POST", TELLING, "/right", 200);
+            assertThat(visitor.score()).as("step 4: nothing stands").isZero();
+            KnownPeople.INSTANCE.awaitPendingWrites();
+            assertThat(known("203.0.113.90").get(KnownAddressModel.SITE_ON)).as("step 4: the day").isNotNull();
+            assertThat(known("203.0.113.90").get(KnownAddressModel.PANEL_ON)).as("step 4: not of the panel").isNull();
+
+            // 5. Four accounts nobody has stay under the threshold, the fifth bans, in words.
+            guesser.askTimes(4, "POST", TELLING, "/nobody", 200);
+            assertThat(guesser.banned()).as("step 5: four").isNull();
+            guesser.askTimes(1, "POST", TELLING, "/nobody", 200);
+            assertThat(guesser.banned()).as("step 5: the fifth").isEqualTo("Tried to sign in to a site 5 times, to"
+                + " accounts that do not exist, faster than a person types");
+        } finally {
+            SecurityEvents.removeSink(sink);
         }
     }
 

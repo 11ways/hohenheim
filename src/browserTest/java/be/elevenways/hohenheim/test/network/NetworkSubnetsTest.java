@@ -2,12 +2,17 @@ package be.elevenways.hohenheim.test.network;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
+import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.PublicPorts;
@@ -57,6 +62,11 @@ class NetworkSubnetsTest {
         + "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
         + "eth1\t2000C70A\t00000000\t0001\t0\t0\t0\tE0FFFFFF\t0\t0\t0\n";
 
+    private static InstanceSpec.Builder anApp(Map<String, String> owner) {
+        return InstanceSpec.builder("hohenheim-subnets-app", "an-app:1", ResourceLimits.of(256, 1.0),
+            ContainerHardening.STRICT, owner);
+    }
+
     @Test
     void aHostWithSpentPoolsStillGetsSmallNetworksUntilTheRangeIsFull() throws Exception {
         FakeDockerDaemon daemon = new FakeDockerDaemon();
@@ -84,6 +94,22 @@ class NetworkSubnetsTest {
             .as("step 2: the app firewall accepts the own block before it drops every private range")
             .containsSubsequence("ip saddr 10.199.0.64/27 ip daddr 10.199.0.64/27 accept",
                 "ip saddr 10.199.0.64/27 ip daddr 10.0.0.0/8 drop");
+
+        // 2b. The app made on it is told where its proxy asks from, that block's own address, and that it may tell it
+        //     of its sign-ins; what somebody set for the app itself stands, and what no proxy reaches is told nothing.
+        DockerInstanceRuntime runtime = new DockerInstanceRuntime(docker, policy);
+        PortPublication web = PortPublication.of(new PublishedPort("web", null, 8080, "tcp", true));
+        runtime.create(anApp(owner).publications(List.of(web))
+            .env(Map.of("GREETING", "hello")).build());
+        assertThat(daemon.envOf("hohenheim-subnets-app")).as("step 2b: its proxy").isEqualTo(Map.of("GREETING", "hello",
+            "ZENIT__NETWORK__TRUSTED_PROXIES", "loopback,10.199.0.65", "ZENIT__SECURITY_EVENTS__TELL_PROXY", "true"));
+        runtime.create(anApp(owner).publications(List.of(web))
+            .env(Map.of("ZENIT__NETWORK__TRUSTED_PROXIES", "private", "ZENIT__SECURITY_EVENTS__TELL_PROXY", "false"))
+            .build());
+        assertThat(daemon.envOf("hohenheim-subnets-app")).as("step 2b: its own values").isEqualTo(Map.of(
+            "ZENIT__NETWORK__TRUSTED_PROXIES", "private", "ZENIT__SECURITY_EVENTS__TELL_PROXY", "false"));
+        runtime.create(anApp(owner).build());
+        assertThat(daemon.envOf("hohenheim-subnets-app")).as("step 2b: no port").isEmpty();
 
         // 3. Its database link takes the next block.
         String link = new DockerInstanceRuntime(docker, policy)

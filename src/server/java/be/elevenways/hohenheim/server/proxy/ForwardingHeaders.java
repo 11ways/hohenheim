@@ -172,6 +172,7 @@ final class ForwardingHeaders {
         // After the hop-by-hop pass, so a visitor's Connection token cannot drop the headers once they are set.
         OwnHeaders.remove(requestHeaders, own, entry, clientIp);
         IdentityHeader.apply(requestHeaders, ProxySessionSupport.signedIn(exchange));
+        AppWord.ask(requestHeaders);
 
         requestHeaders.put(X_FORWARDED_PROTO, ProxyScheme.effectiveScheme(exchange));
         requestHeaders.put(X_FORWARDED_HOST,

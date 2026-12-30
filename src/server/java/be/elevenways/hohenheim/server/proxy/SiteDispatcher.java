@@ -687,7 +687,10 @@ public class SiteDispatcher implements HttpHandler {
     /** @param publicPath the path the visitor asked, before strip_path, that the site's sharing is declared against */
     private void dispatchToRoute(RouteEntry entry, HttpServerExchange exchange, String publicPath) {
         ServedAnswers.reachedSite(exchange);
-        exchange.addResponseCommitListener(ex -> ResponseMutations.apply(entry, ex, publicPath));
+        exchange.addResponseCommitListener(ex -> {
+            AppWord.take(ex);
+            ResponseMutations.apply(entry, ex, publicPath);
+        });
 
         // Only an address's own request timeout limits the whole exchange; an event stream trades even that for its
         // silence bound. The header is read only where it changes something.
