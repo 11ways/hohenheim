@@ -65,6 +65,7 @@
   "stands_silent": {"text": "It said nothing for five minutes, while the server itself answers.", "scope": "ssh_sign_in"},
   "stands_back": {"text": "What is started after a sign-in is recorded again.", "scope": "ssh_sign_in"},
   "ssh_recording_silent": [{"text": "{$server} no longer says all that is started over SSH", "scope": "alert"}, {"text": "A server no longer says what is started over SSH, or says it again", "scope": "notification_event"}],
+  "ssh_recording_gap": {"text": "{$server} missed a part of what was started over SSH", "scope": "alert"},
   "ssh_recording_ended": {"text": "{$server} stopped recording what is started over SSH", "scope": "alert"},
   "ssh_recording_back": {"text": "{$server} says again what is started over SSH", "scope": "alert"},
   "capability_not_declarable": {

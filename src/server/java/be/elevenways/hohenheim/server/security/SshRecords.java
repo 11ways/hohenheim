@@ -569,13 +569,17 @@ public final class SshRecords {
         String told = recorder.get(SshRecorderModel.TOLD);
         recorder.set(SshRecorderModel.STATE, now.token());
         boolean ended = now == Standing.OFF && before != null && before != Standing.OFF && before != Standing.NONE;
-        boolean back = now == Standing.ON && told != null;
+        Standing toldOf = Standing.of(told);
+        boolean back = now == Standing.ON && toldOf != null && !toldOf.passed();
+        if (now == Standing.ON && !back) {
+            recorder.set(SshRecorderModel.TOLD, null);
+        }
         if (!back && !(now.trouble() || ended) || now.token().equals(told)) {
             return;
         }
         recorder.set(SshRecorderModel.TOLD, back || ended ? null : now.token());
         Microcopy title = HohenheimMicrocopy.ALERT.of(back ? "ssh_recording_back" : ended ? "ssh_recording_ended"
-            : "ssh_recording_silent");
+            : now.passed() ? "ssh_recording_gap" : "ssh_recording_silent");
         Microcopy why = HohenheimMicrocopy.SSH_SIGN_IN.of(back ? "stands_back" : "stands_" + now.token());
         if (server == null) {
             Alerts.trySend(NotificationEvents.SSH_RECORDING_SILENT, "ssh_recording",

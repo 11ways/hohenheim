@@ -65,6 +65,7 @@
   "stands_silent": {"text": "Er kwam vijf minuten lang geen bericht, terwijl de server zelf antwoordt.", "scope": "ssh_sign_in"},
   "stands_back": {"text": "Wat na een aanmelding gestart wordt, wordt weer opgenomen.", "scope": "ssh_sign_in"},
   "ssh_recording_silent": [{"text": "{$server} zegt niet meer alles wat via SSH gestart wordt", "scope": "alert"}, {"text": "Een server zegt niet meer wat via SSH gestart wordt, of zegt het weer", "scope": "notification_event"}],
+  "ssh_recording_gap": {"text": "{$server} miste een deel van wat via SSH gestart werd", "scope": "alert"},
   "ssh_recording_ended": {"text": "{$server} neemt niet meer op wat via SSH gestart wordt", "scope": "alert"},
   "ssh_recording_back": {"text": "{$server} zegt weer wat via SSH gestart wordt", "scope": "alert"},
   "capability_not_declarable": {

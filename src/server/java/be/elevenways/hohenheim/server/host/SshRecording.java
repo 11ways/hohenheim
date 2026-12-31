@@ -67,6 +67,11 @@ public final class SshRecording {
             return this.trouble;
         }
 
+        /** @return whether it is over by the time it is said: the recorder runs, and a gap is behind it */
+        public boolean passed() {
+            return this == AGAIN || this == LOST;
+        }
+
         public @NonNull String token() {
             return this.name().toLowerCase(Locale.ROOT);
         }

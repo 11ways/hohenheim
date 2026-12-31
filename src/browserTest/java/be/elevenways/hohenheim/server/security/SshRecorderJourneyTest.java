@@ -115,6 +115,10 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
                 SshRecords.INSTANCE.dropped(6, true), SshRecords.INSTANCE.dropped(0, true)))
                 .as("step 5b: the kernel's own count, which starts anew with the machine").containsExactly(false, false, true, false);
 
+            //     A gap is behind it once told: that it records is no news then, nor is the next gap an old one.
+            SshRecords.INSTANCE.stands(Standing.ON);
+            assertThat(SshRecords.recorder(null).get(SshRecorderModel.TOLD)).as("step 5b").isNull();
+
             // 5c. It runs and says nothing of somebody who signed in, by sshd's own log: told, until it sees one again.
             SshRecords.INSTANCE.stands(Standing.ON);
             SshRecords.INSTANCE.signedIn(new SshAuthLine.SignIn(new SshAuthLine.Connection("185.220.101.48", "4000"), "root",
