@@ -174,6 +174,7 @@ public final class HohenheimTools extends McpToolCollection {
             .route(DatabaseParts.DELETE_ENGINE, null, FORCE, "false")
             .route(DatabaseParts.FORCE_DELETE_ENGINE, null, FORCE, "true")
             .route(DatabaseDumpParts.DELETE, null)
+            .route(SiteBackupParts.DELETE, null)
             .route(BackupTargetParts.DELETE, null)
             .route(StackOperations.DELETE_STACK, null)
             .route(StackOperations.DELETE_SERVICE, null)
