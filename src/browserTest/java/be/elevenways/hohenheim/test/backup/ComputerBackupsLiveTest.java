@@ -507,7 +507,7 @@ class ComputerBackupsLiveTest {
     /** @return the helper containers that serve the place now */
     private @NonNull String helpers() {
         try {
-            return run(List.of("docker", "ps", "-aq", "--filter", "label=hohenheim.borg-place=" + this.place)).said();
+            return run(List.of("docker", "ps", "-a", "--no-trunc", "--format", "{{.Names}} {{.Status}} {{.Command}}", "--filter", "label=hohenheim.borg-place=" + this.place)).said();
         } catch (IOException | InterruptedException failed) {
             throw new IllegalStateException(failed);
         }

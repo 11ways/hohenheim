@@ -203,7 +203,9 @@ public final class ComputerCare {
             return;
         }
         try (BorgPlaceKeeper keeper = BorgPlaceKeeper.take(place.at())) {
-            if (keeper == null) {
+            // A stopped place may be moved or removed meanwhile: asked once nobody else can open it.
+            Row app = keeper == null ? null : Models.get(InstanceModel.class).findById(instanceId);
+            if (app == null || !InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))) {
                 return;
             }
             Instant due = place.place().get(BackupPlaceModel.CARE_DUE_AT);
