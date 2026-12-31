@@ -315,6 +315,9 @@ public class BackupTargetModel extends Model {
                 .count()
                 + Models.get(DatabaseDumpModel.class).find()
                 .where(DatabaseDumpModel.TARGET_ID.eq(targetId))
+                .count()
+                + Models.get(SiteFileBackupModel.class).find()
+                .where(SiteFileBackupModel.TARGET_ID.eq(targetId))
                 .count();
             long apps = Models.get(InstanceModel.class).find()
                 .where(InstanceModel.BACKUP_TARGET_ID.eq(targetId))

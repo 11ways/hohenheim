@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.files.SiteFileBackups;
 import be.elevenways.hohenheim.server.dns.DnsNotifier;
 import be.elevenways.hohenheim.server.dns.DnsServer;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
@@ -176,6 +177,8 @@ public class ServerMain {
             // process-start fence as the backup settle.
             HostStep.on(HohenheimRoles.Role.DATABASES, "database dump recovery",
                 () -> recover(DatabaseBackups::recoverInterrupted)),
+            HostStep.on(HohenheimRoles.Role.PROXY, "file backup recovery",
+                () -> recover(SiteFileBackups::recoverInterrupted)),
             HostStep.on(HohenheimRoles.Role.PROXY, "release recovery",
                 "release recovery skipped, no sites are served here", ServerMain::recoverReleases),
             // The spam service it uses: its own app put online for a former child process, then the connection, which

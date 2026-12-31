@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.cms.DatabaseDumpParts;
 import be.elevenways.hohenheim.server.cms.DatabaseParts;
+import be.elevenways.hohenheim.server.cms.SiteBackupParts;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.files.InstanceFileOperations;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
@@ -193,6 +194,8 @@ public final class HohenheimDataTools {
             .leavesOut(InstanceBackupOperations.RESTORE_CHOICE.name())
             .route(InstanceBackupOperations.RESTORE_BACKUP, null, IN_PLACE, "false")
             .route(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE, null, IN_PLACE, "true")
+            .route(SiteBackupParts.RESTORE_INTO, null, IN_PLACE, "false")
+            .route(SiteBackupParts.RESTORE_IN_PLACE, null, IN_PLACE, "true")
             .build();
         return List.of(databaseSet, engineSet, attach, targetSet, backupRestore, moveToShared, dumpRestore,
             snapshotSet, snapshotRestore, fileRead, fileWrite, fileDelete, fileMove, move);

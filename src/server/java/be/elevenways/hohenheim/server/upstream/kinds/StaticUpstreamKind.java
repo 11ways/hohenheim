@@ -1,4 +1,5 @@
-package be.elevenways.hohenheim.server.upstream.kinds;
+package be.elevenways.hohenheim.server.upstream.kinds;import org.checkerframework.checker.nullness.qual.NonNull;
+
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
@@ -29,7 +30,6 @@ import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.PathKind;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.validation.validator.Range;
-import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.List;
 
@@ -75,6 +75,18 @@ public class StaticUpstreamKind implements UpstreamKindHandler {
         IntegerField.builder().name("own_files_limit_mb").validator(Range.of(1, Integer.MAX_VALUE))
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("own_files_limit"))
             .help(HohenheimMicrocopy.HELP.of("own_files_limit")).byteSize(ByteUnit.MEGABYTE).build());
+
+    /** The storage the backups of the site's own files go to, by name; blank takes this server's default. */
+    public static final StringField BACKUP_STORAGE = SETTINGS_SCHEMA.addField(
+        SiteStorageField.builder("backup_storage")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("backup_target"))
+            .help(HohenheimMicrocopy.HELP.of("site_backup_storage")).build());
+
+    /** A person's statement that the site's own files need no backup: the nightly one leaves them out. */
+    public static final BooleanField BACKUP_NOT_NEEDED = SETTINGS_SCHEMA.addField(
+        BooleanField.builder("backup_not_needed").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("backup_not_needed"))
+            .help(HohenheimMicrocopy.HELP.of("site_backup_not_needed")).build());
 
     public static final StringField ROOT_PATH = SETTINGS_SCHEMA.addField(
         PathField.builder("root_path").browserSource(HohenheimPaths.SERVER_FILES, PathKind.DIRECTORY)

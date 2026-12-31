@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.server.cms.CertificateOperations;
 import be.elevenways.hohenheim.server.cms.CertificateParts;
 import be.elevenways.hohenheim.server.cms.DatabaseDumpParts;
 import be.elevenways.hohenheim.server.cms.DatabaseParts;
+import be.elevenways.hohenheim.server.cms.SiteBackupParts;
 import be.elevenways.hohenheim.server.cms.DnsOperations;
 import be.elevenways.hohenheim.server.cms.DnsRecordSets;
 import be.elevenways.hohenheim.server.cms.DnsZoneWrites;
@@ -256,6 +257,7 @@ public final class HohenheimTools extends McpToolCollection {
             .code(words("mcp_code_back_up"))
             .route(InstanceOperations.BACK_UP_NOW, null)
             .route(DatabaseParts.BACK_UP_NOW, null)
+            .route(SiteBackupParts.BACK_UP_NOW, null)
             .build();
         // A command that outlasts a call runs in the background: its run's code answers at once (an import of hours).
         McpHostTool exec = McpCodeTool.builder("app_exec", words("mcp_tool_app_exec"), writes())

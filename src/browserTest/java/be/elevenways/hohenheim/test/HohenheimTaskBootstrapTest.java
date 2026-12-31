@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.HohenheimSettingsBoot;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
+import be.elevenways.hohenheim.server.task.BackUpSiteFiles;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.hohenheim.server.task.CheckBackupsDue;
 import be.elevenways.hohenheim.server.task.ReconcileEngineIsolation;
@@ -115,6 +116,7 @@ class HohenheimTaskBootstrapTest {
         CountKernelStops.class,
         BackupControlPlane.class,
         BackupDatabases.class,
+        BackUpSiteFiles.class,
         CheckDiskPools.class,
         CheckDnsDelegations.class,
         CheckForeignKeys.class,

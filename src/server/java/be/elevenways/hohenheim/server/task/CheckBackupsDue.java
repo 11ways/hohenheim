@@ -7,11 +7,14 @@ import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SiteFileBackupModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.backup.BackupSchedules;
 import be.elevenways.hohenheim.server.backup.computers.ComputerCare;
 import be.elevenways.hohenheim.server.cms.DatabaseAttention;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.hohenheim.server.files.SiteFileBackups;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -157,6 +160,7 @@ public class CheckBackupsDue extends ScheduledTask {
         List<Integer> toldDatabases = new ArrayList<>();
         List<Integer> onTimeDatabases = new ArrayList<>();
         sweepDatabases(now, toldDatabases, onTimeDatabases);
+        sweepSites(now);
         return new Swept(toldApps, onTimeApps, toldDatabases, onTimeDatabases);
     }
 
@@ -267,6 +271,50 @@ public class CheckBackupsDue extends ScheduledTask {
                     HohenheimMicrocopy.ALERT.of("backup_on_time_body").withArg("at", last).withArg("told", mark));
             }
         }
+    }
+
+    /** The own files of static addresses, by the nightly backup's own schedule. */
+    private static void sweepSites(@NonNull Instant now) {
+        Map<Integer, Row> judged = new LinkedHashMap<>();
+        for (Row site : SiteFileBackups.covered()) {
+            judged.put(site.get(SiteModel.ID), site);
+        }
+        for (Row site : Models.get(SiteModel.class).find().noCache()
+                .where(SiteModel.FILES_BACKUP_OVERDUE_AT.isNotNull()).all()) {
+            if (!judged.containsKey((Integer) site.get(SiteModel.ID))) {
+                markSite(site.get(SiteModel.ID), null);
+            }
+        }
+        Function<Instant, @Nullable Instant> nextRuns = BackUpSiteFiles.nextRuns();
+        for (Row site : judged.values()) {
+            int id = site.get(SiteModel.ID);
+            Row newest = SiteFileBackups.newest(id, null);
+            Instant mark = site.get(SiteModel.FILES_BACKUP_OVERDUE_AT);
+            Instant last = newest == null ? null : newest.get(SiteFileBackupModel.CREATED_AT);
+            Instant from = later(last, site.get(SiteModel.CREATED_AT));
+            Instant due = from == null ? null : nextRuns.apply(from);
+            boolean overdue = due != null && !now.isBefore(due.plus(GRACE)) && SiteFileBackups.owes(id);
+            Microcopy subject = Microcopy.literal(String.valueOf((Object) site.get(SiteModel.NAME)));
+            if (mark == null && overdue) {
+                markSite(id, now);
+                Alerts.trySend(NotificationEvents.BACKUP_OVERDUE, Alerts.about(SiteModel.MODEL_ID, id),
+                    HohenheimMicrocopy.ALERT.of("backup_overdue_subject").withArg("subject", subject),
+                    last == null
+                        ? HohenheimMicrocopy.ALERT.of("site_backup_overdue_never_body").withArg("due", due)
+                        : HohenheimMicrocopy.ALERT.of("site_backup_overdue_body").withArg("due", due)
+                            .withArg("last", last));
+            } else if (mark != null && !overdue && last != null && last.isAfter(mark)) {
+                markSite(id, null);
+                Alerts.trySend(NotificationEvents.BACKUP_ON_TIME, Alerts.about(SiteModel.MODEL_ID, id),
+                    HohenheimMicrocopy.ALERT.of("backup_on_time_subject").withArg("subject", subject),
+                    HohenheimMicrocopy.ALERT.of("backup_on_time_body").withArg("at", last).withArg("told", mark));
+            }
+        }
+    }
+
+    private static void markSite(int id, @Nullable Instant at) {
+        Models.get(SiteModel.class).find().where(SiteModel.ID.eq(id))
+            .assign(SiteModel.FILES_BACKUP_OVERDUE_AT, at).updateAll();
     }
 
     /** @return the words of an app's overdue alert: its schedule, when it was due, and its last complete backup */

@@ -83,8 +83,10 @@ public final class SiteStorageGuards {
         if (stored != null) {
             chosen.removeAll(recordNamesOf(stored.get(SiteModel.UPSTREAM_KIND), stored.get(SiteModel.SETTINGS)));
         }
-        String field = SiteModel.SETTINGS.getName() + "." + StaticUpstreamKind.STORAGE.getName();
+        String backups = SiteFileBackups.chosenStorageOf(RawValues.map(row.afterWrite(SiteModel.SETTINGS, stored)));
         for (String name : chosen) {
+            String field = SiteModel.SETTINGS.getName() + "." + (name.equals(backups)
+                ? StaticUpstreamKind.BACKUP_STORAGE : StaticUpstreamKind.STORAGE).getName();
             BackupTargetModel.requireChosen(BackupTargetModel.NAME.eq(name),
                 () -> Violations.ofField(field, name, HohenheimMicrocopy.VIOLATIONS.of("storage_gone")));
             // A storage keeping no files (a Borg repository) holds no site's files: by the kind's fact.
@@ -109,6 +111,10 @@ public final class SiteStorageGuards {
             return names;
         }
         names.addAll(SiteFiles.readStorageNamesOf(values));
+        String backups = SiteFileBackups.chosenStorageOf(values);
+        if (backups != null) {
+            names.add(backups);
+        }
         names.remove(SiteFiles.STORAGE);
         for (DeclaredStorage declared : Storages.inSettings()) {
             names.remove(declared.name());

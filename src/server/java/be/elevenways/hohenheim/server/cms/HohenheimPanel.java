@@ -127,6 +127,7 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, DatabaseParts.admin(), Role.DATABASES);
         addIf(peers, DatabaseParts.engines(), Role.DATABASES);
         addIf(peers, DatabaseDumpParts.admin(), Role.DATABASES);
+        addIf(peers, SiteBackupParts.admin(), Role.PROXY);
         addIfAll(peers, InstanceAttachmentParts.databasesAdmin(), InstanceAttachmentParts.databasesServedRoles());
         addIf(peers, InstanceParts.admin(), Role.INSTANCES);
         addIf(peers, InstanceTemplateParts.admin(), Role.INSTANCES);

@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.files.SiteFileBackups;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -41,7 +42,8 @@ public class SettleSentBackups extends ScheduledTask {
     @Override
     public @NonNull List<ScheduleDeclaration> schedules() {
         return HohenheimRoles.schedulesWhen(List.of(ScheduleDeclaration.fallback("*/5 * * * *")),
-            HohenheimRoles.Role.INSTANCES, HohenheimRoles.Role.DATABASES);
+            HohenheimRoles.Role.INSTANCES, HohenheimRoles.Role.DATABASES,
+            HohenheimRoles.Role.PROXY);
     }
 
     @Override
@@ -55,5 +57,7 @@ public class SettleSentBackups extends ScheduledTask {
         InstanceBackups.settleSent();
         if (ctx.stopAtCheckpoint()) return;
         DatabaseBackups.settleSent();
+        if (ctx.stopAtCheckpoint()) return;
+        SiteFileBackups.settleSent();
     }
 }

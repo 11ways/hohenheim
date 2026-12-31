@@ -46,9 +46,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -335,11 +337,15 @@ public final class SiteFiles {
         return serving;
     }
 
-    /** @return how many live sites keep or still read their own files in each storage, by its name; one read */
+    /** @return how many live sites keep, still read or back up their own files in each storage, by its name; one read */
     public static @NonNull Map<String, Long> sitesByStorage() {
         Map<String, Long> sites = new HashMap<>();
         for (Row site : liveFileSites()) {
-            for (String name : readStorageNamesOf(RawValues.map(site.get(SiteModel.SETTINGS)))) {
+            Map<String, Object> settings = RawValues.map(site.get(SiteModel.SETTINGS));
+            Set<String> named = new LinkedHashSet<>(readStorageNamesOf(settings));
+            String backups = SiteFileBackups.chosenStorageOf(settings);
+            if (backups != null) named.add(backups);
+            for (String name : named) {
                 sites.merge(name, 1L, Long::sum);
             }
         }

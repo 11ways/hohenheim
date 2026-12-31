@@ -175,6 +175,13 @@ public class SiteModel extends Model {
     public static final StringField QUOTA_BUCKET = SCHEMA.addField(
         StringField.builder().name("quota_bucket").filterable(false).build());
 
+    /**
+     * When the alert that no complete backup of the site's own files came in time was told, null while none is told
+     * (CheckBackupsDue).
+     */
+    public static final DateTimeField FILES_BACKUP_OVERDUE_AT = SCHEMA.addField(
+        DateTimeField.builder().name("files_backup_overdue_at").filterable(false).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("created_at")).build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
@@ -215,7 +222,7 @@ public class SiteModel extends Model {
     // The Spamservice reporting key is a credential, never a value a revision keeps or a restore puts back.
     // A revision stored before a data migration reshaped the settings reads through that migration's own conversion.
     public static final RevisionableBehaviour REVISIONABLE =
-        SCHEMA.addBehaviour(RevisionableBehaviour.create(50).except(SECURITY_REPORT_TOKEN)
+        SCHEMA.addBehaviour(RevisionableBehaviour.create(50).except(SECURITY_REPORT_TOKEN, FILES_BACKUP_OVERDUE_AT)
             .readingSnapshotsThrough(SinglePortStreamSettings::revisionFields));
 
     static {
@@ -442,5 +449,5 @@ public class SiteModel extends Model {
      * change captures either.
      */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.required().values()
-        .except(SECURITY_REPORT_TOKEN, QUOTA_BUCKET));
+        .except(SECURITY_REPORT_TOKEN, QUOTA_BUCKET, FILES_BACKUP_OVERDUE_AT));
 }

@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.model.SiteFileBackupModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
@@ -66,6 +67,7 @@ public final class RoleGatedKindReads {
         }
         operatorsRead(BackupTargetModel.REF);
         operatorsRead(DatabaseDumpModel.REF);
+        operatorsRead(SiteFileBackupModel.REF);
         operatorsRead(DnsPeerModel.REF);
         operatorsRead(GameDomainModel.REF);
         operatorsRead(GameProxyBackendModel.REF);

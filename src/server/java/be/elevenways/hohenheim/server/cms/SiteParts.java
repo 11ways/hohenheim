@@ -211,7 +211,7 @@ public final class SiteParts {
                 SiteWrites.PURGE_MANY, ResourceAuthority.<Row>builder().delete(HohenheimPanel.ACCESS, null).build()))
             .actions(SiteActions.operator())
             .tabs(ResourceTabs.<Row>of(List.of(AppOverview.siteTab(), DOMAINS, InstanceFilesPage.onSites(),
-                    protectedPaths(ProtectedPathParts.admin()), redirects(SiteRedirectParts.admin()),
+                    SiteBackupParts.tab(), protectedPaths(ProtectedPathParts.admin()), redirects(SiteRedirectParts.admin()),
                     new SiteTrafficPage(), new SiteAccessLogPage(), new SiteDevSessionsPage(),
                     // Operators only, as on an app: the manage twin never lists it.
                     InstanceMigratePage.onSites()))

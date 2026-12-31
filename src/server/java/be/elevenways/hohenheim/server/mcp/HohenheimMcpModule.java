@@ -100,7 +100,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         InstanceDeviceModel.MODEL_ID, InstanceVolumeModel.MODEL_ID, InstanceDatabaseModel.MODEL_ID,
         InstanceVariableModel.MODEL_ID, InstanceBackupModel.MODEL_ID, InstanceSnapshotModel.MODEL_ID,
         PreviewDeploymentModel.MODEL_ID, ProjectModel.MODEL_ID, DatabaseModel.MODEL_ID, DatabaseEngineModel.MODEL_ID,
-        DatabaseDumpModel.MODEL_ID, GitProviderModel.MODEL_ID, HostModel.MODEL_ID, RuntimeImageModel.MODEL_ID,
+        DatabaseDumpModel.MODEL_ID, SiteFileBackupModel.MODEL_ID, GitProviderModel.MODEL_ID, HostModel.MODEL_ID, RuntimeImageModel.MODEL_ID,
         BackupTargetModel.MODEL_ID, SystemUserModel.MODEL_ID, StackModel.MODEL_ID, DnsZoneModel.MODEL_ID,
         DnsPeerModel.MODEL_ID, StackServiceModel.MODEL_ID, EnvironmentModel.MODEL_ID, GameDomainModel.MODEL_ID,
         GameProxyBackendModel.MODEL_ID, InstanceFileModel.MODEL_ID, InstanceTemplateFileModel.MODEL_ID,
@@ -281,6 +281,9 @@ public final class HohenheimMcpModule implements ZenitModule {
             InstanceSnapshotModel.RELEASE_OPERATION_ID));
         made.put(DatabaseDumpModel.MODEL_ID, RecordSource.of(DatabaseDumpModel.REF).project(DatabaseDumpModel.STATUS,
             DatabaseDumpModel.CREATED_AT, DatabaseDumpModel.DATABASE_ID, DatabaseDumpModel.SIZE_BYTES));
+        made.put(SiteFileBackupModel.MODEL_ID, RecordSource.of(SiteFileBackupModel.REF).project(
+            SiteFileBackupModel.STATUS, SiteFileBackupModel.CREATED_AT, SiteFileBackupModel.SITE_ID,
+            SiteFileBackupModel.SIZE_BYTES, SiteFileBackupModel.SENT_BYTES));
         made.put(StackModel.MODEL_ID, RecordSource.of(StackModel.REF).search(StackModel.NAME));
         made.put(StackServiceModel.MODEL_ID, RecordSource.of(StackServiceModel.REF).project(StackServiceModel.NAME,
             StackServiceModel.IMAGE, StackServiceModel.ENABLED, StackServiceModel.STACK_ID)
