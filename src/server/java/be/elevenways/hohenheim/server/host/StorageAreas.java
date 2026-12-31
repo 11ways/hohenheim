@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.FolderMoveModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
@@ -94,15 +95,37 @@ public final class StorageAreas {
      * @param detail   what its probe read
      * @param probedAt when its probe last ran, null never
      * @param first    whether it is the server's first area, its volume root
+     * @param drive    the one drive of the area's pool this stands for, null for the area itself
      */
     public record Area(int id, @NonNull Microcopy name, @NonNull String root, @NonNull VolumeBackend kind,
-                       @NonNull String detail, @Nullable Instant probedAt, boolean first) {
+                       @NonNull String detail, @Nullable Instant probedAt, boolean first, @Nullable Drive drive) {
 
         /** @return the area as every sentence names it: its name, its mount point the quiet second fact */
         public @NonNull Microcopy words() {
             return HohenheimMicrocopy.STORAGE_AREA.of("area_named").withArg("name", this.name)
-                .withArg("root", this.root);
+                .withArg("root", this.drive == null ? this.root : this.drive.pool());
         }
+
+        /** @return where its file system is mounted: its root, or for one drive the drive's own mount point */
+        public @NonNull String mount() {
+            return this.drive == null ? this.root : this.drive.mount();
+        }
+    }
+
+    /**
+     * One drive of a pool of drives as they are, on which a folder stands whole, beside the join.
+     *
+     * AIDEV-NOTE: what the join cannot do (a snapshot, one drive's own room) the drive's own Btrfs can. The folders
+     * lie below {@link PrivilegedHelper#PLACES_FOLDER}, beside the pool's shared folders, so neither those nor an app
+     * that mounts one show them. A folder's row keeps the pool as its area and the drive beside it, so the area counts
+     * it in use.
+     *
+     * @param memberId   the drive's row in the pool
+     * @param mount      where it is mounted
+     * @param filesystem its file system's UUID
+     * @param pool       where the pool is mounted
+     */
+    public record Drive(int memberId, @NonNull String mount, @NonNull String filesystem, @NonNull String pool) {
     }
 
     /**
@@ -177,7 +200,42 @@ public final class StorageAreas {
         String root = first ? VolumeBackends.volumeRoot() : row.get(StorageAreaModel.ROOT);
         return new Area(row.get(StorageAreaModel.ID), StorageAreaModel.nameOf(row), Objects.requireNonNull(root),
             VolumeBackend.resolve(row.get(StorageAreaModel.KIND)), detail == null ? "" : detail,
-            row.get(StorageAreaModel.PROBED_AT), first);
+            row.get(StorageAreaModel.PROBED_AT), first, null);
+    }
+
+    /** @return the area as one drive of its pool keeps a folder whole */
+    private static @NonNull Area onDrive(@NonNull Area area, @NonNull Row pool, @NonNull Row member) {
+        String filesystem = member.get(DiskPoolMemberModel.FS_UUID);
+        String mount = DiskPools.memberMountOf(pool.get(DiskPoolModel.NAME), filesystem);
+        return new Area(area.id(), area.name(), placesOn(mount),
+            VolumeBackend.resolve(BtrfsVolumeKind.ID.toString()), area.detail(), area.probedAt(), false,
+            new Drive(member.get(DiskPoolMemberModel.ID), mount, filesystem, pool.get(DiskPoolModel.MOUNT_POINT)));
+    }
+
+    private static @NonNull String placesOn(@NonNull String mount) {
+        return mount + "/" + PrivilegedHelper.PLACES_FOLDER;
+    }
+
+    /**
+     * @return the area as each drive in its pool keeps folders whole, in the pool's order, whether the drive is there
+     *         now or not; empty for an area that is no pool of drives as they are
+     */
+    public static @NonNull List<Area> drivesOf(@NonNull Row server, @NonNull Area area) {
+        List<Area> drives = new ArrayList<>();
+        if (!area.kind().keepsFoldersOnOneDrive()) {
+            return drives;
+        }
+        for (Row pool : Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID))) {
+            if (!area.root().equals(pool.get(DiskPoolModel.MOUNT_POINT))) {
+                continue;
+            }
+            for (Row member : Models.get(DiskPoolMemberModel.class).findByPoolId(pool.get(DiskPoolModel.ID))) {
+                if (DiskPoolMemberModel.STATE_IN.equals(member.get(DiskPoolMemberModel.STATE))) {
+                    drives.add(onDrive(area, pool, member));
+                }
+            }
+        }
+        return drives;
     }
 
     /**
@@ -215,7 +273,19 @@ public final class StorageAreas {
                 : carriedNamed(server, carriedName(areaOf(row)));
             return named == null ? first(server) : named;
         }
-        return areaOf(row);
+        Integer memberId = volume.get(InstanceVolumeModel.POOL_MEMBER_ID);
+        if (memberId == null) {
+            return areaOf(row);
+        }
+        Row member = Models.get(DiskPoolMemberModel.class).findById(memberId);
+        Row pool = member == null ? null
+            : Models.get(DiskPoolModel.class).findById(member.get(DiskPoolMemberModel.POOL_ID));
+        if (pool == null) {
+            // Never the join instead: the folder's path would name another place than the one that holds it.
+            throw new IllegalStateException("The folder " + volume.get(InstanceVolumeModel.NAME) + " of app "
+                + volume.get(InstanceVolumeModel.INSTANCE_ID) + " stands on a drive of a pool no record knows");
+        }
+        return onDrive(areaOf(row), pool, member);
     }
 
     /**
@@ -408,6 +478,12 @@ public final class StorageAreas {
                     roots.add(root);
                 }
             }
+            for (Row pool : Models.get(DiskPoolModel.class).find().all()) {
+                for (Row member : Models.get(DiskPoolMemberModel.class).findByPoolId(pool.get(DiskPoolModel.ID))) {
+                    roots.add(placesOn(DiskPools.memberMountOf(pool.get(DiskPoolModel.NAME),
+                        member.get(DiskPoolMemberModel.FS_UUID))));
+                }
+            }
         } catch (RuntimeException unreadable) {
             // No datasource in scope: the volume root alone, which is what every folder had before areas.
             Blast.log("VOLUMES: could not read the storage areas -", unreadable.getMessage());
@@ -464,6 +540,11 @@ public final class StorageAreas {
             }
             if (area.kind() instanceof VolumeBackendKind kind) {
                 needed = Math.max(needed, kind.helperSince());
+            }
+            if (area.kind().keepsFoldersOnOneDrive() && (area.root().equals(server.get(HostModel.BACKUPS_AREA))
+                    || Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.AREA_ID.eq(area.id()))
+                        .where(InstanceVolumeModel.POOL_MEMBER_ID.isNotNull()).count() > 0)) {
+                needed = Math.max(needed, PrivilegedHelper.DRIVE_PLACES_SINCE);
             }
         }
         // AIDEV-NOTE: the pool arms are optional to every other server, so a helper without them read "does all this
@@ -659,7 +740,8 @@ public final class StorageAreas {
     public static @NonNull Area unregister(@NonNull Row server, @NonNull String root) {
         Area area = requireUnused(server, root);
         Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.AREA_ID.eq(area.id()))
-            .assign(InstanceVolumeModel.AREA_ID, null).bypassBehaviours().updateAll();
+            .assign(InstanceVolumeModel.AREA_ID, null).assign(InstanceVolumeModel.POOL_MEMBER_ID, null)
+            .bypassBehaviours().updateAll();
         Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id())).delete();
         if (Objects.equals(server.get(HostModel.ID), HostModel.localHostId())) {
             DatabaseBackups.areaGivenUp(Path.of(area.root()));
@@ -702,7 +784,7 @@ public final class StorageAreas {
         List<Integer> here = new ArrayList<>();
         if (!owners.isEmpty()) {
             for (Row owner : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(owners))
-                    .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all()) {
+                    .where(InstanceModel.onServer(server.get(HostModel.ID))).all()) {
                 here.add(owner.get(InstanceModel.ID));
                 holders.add(String.valueOf((Object) owner.get(InstanceModel.NAME)));
             }
@@ -735,7 +817,7 @@ public final class StorageAreas {
         if (!owners.isEmpty()) {
             List<Row> trashed = Models.get(InstanceModel.class).find().onlyTrashed().noCache()
                 .where(InstanceModel.ID.in(owners))
-                .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all();
+                .where(InstanceModel.onServer(server.get(HostModel.ID))).all();
             Set<Integer> keptEngines = DatabaseInstances.keptAmong(trashed);
             for (Row owner : trashed) {
                 if (owner.get(InstanceModel.GENERATED_BY) == null) {
@@ -923,10 +1005,10 @@ public final class StorageAreas {
         return areaWords(area, spaceOf(server, area));
     }
 
-    /** @return an area's room measured now, null where it could not be measured */
+    /** @return an area's room measured now, one drive's where it stands for one; null where it could not be measured */
     public static @Nullable DiskSpace spaceOf(@NonNull Row server, @NonNull Area area) {
         try {
-            return operations(server, area).space(area.root());
+            return operations(server, area).space(area.mount());
         } catch (RuntimeException unmeasured) {
             return null;
         }
@@ -950,6 +1032,9 @@ public final class StorageAreas {
         }
         if (area.kind().sharedFoldersOnly()) {
             offers.add(HohenheimMicrocopy.STORAGE_AREA.of("offers_shared_folders_only"));
+        }
+        if (area.kind().keepsFoldersOnOneDrive()) {
+            offers.add(HohenheimMicrocopy.STORAGE_AREA.of("offers_backup_places"));
         }
         if (area.kind().fastSynchronousWrites()) {
             offers.add(HohenheimMicrocopy.STORAGE_AREA.of("offers_fast_writes"));

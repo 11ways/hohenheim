@@ -177,6 +177,14 @@ public class InstanceVolumeModel extends Model {
     public static final IntegerField AREA_ID = SCHEMA.addField(
         IntegerField.builder().name("area_id").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area")).build());
 
+    /**
+     * The drive the folder stands on whole, where {@link #AREA_ID} is a pool of drives as they are and its owner's
+     * kind asks one drive ({@code disk_pool_members}); null for a folder on the area itself.
+     */
+    public static final IntegerField POOL_MEMBER_ID = SCHEMA.addField(
+        IntegerField.builder().name("pool_member_id").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("pool_drive"))
+            .build());
+
     public static final LongField USED_BYTES = SCHEMA.addField(
         LongField.builder().name("used_bytes").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("used_bytes"))
             .absent(HohenheimMicrocopy.INSTANCE_VOLUME.of("never_measured")).byteSize(ByteUnit.BYTE).build());

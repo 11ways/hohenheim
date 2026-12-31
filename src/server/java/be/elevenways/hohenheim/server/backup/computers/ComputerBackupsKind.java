@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.backup.borg.BorgPlaceServe;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -34,6 +35,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -77,7 +79,7 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
     }
 
     /** @return the limit these settings give a place, in MB */
-    static long limitMb(@NonNull Map<String, Object> settings) {
+    public static long limitMb(@NonNull Map<String, Object> settings) {
         Integer limit = RawValues.parsedInt(settings.get(SIZE_LIMIT_GB.getName()));
         return (limit == null || limit < 1 ? SIZE_LIMIT_GB.getDefaultValue() : limit) * 1000L;
     }
@@ -150,14 +152,14 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
                                                          @NonNull Map<String, Object> settings) {
         if (!InstanceVolumes.declaresAny(instanceId)) {
             Row server = Models.get(HostModel.class).findByName(serverName);
-            String area = server == null ? null : server.get(HostModel.BACKUPS_AREA);
-            InstanceVolumes.declareOnHost(instanceId, FOLDER, "/" + FOLDER, null, false, null, null, null,
-                areaOf(area));
+            StorageAreas.Area area = ComputerBackups.roomFor(Objects.requireNonNull(server), limitMb(settings));
+            if (area.drive() != null) {
+                InstanceVolumes.declareOnDrive(instanceId, FOLDER, "/" + FOLDER, area);
+            } else {
+                InstanceVolumes.declareOnHost(instanceId, FOLDER, "/" + FOLDER, null, false, null, null, null,
+                    area.root());
+            }
         }
         return Map.of();
-    }
-
-    private static @Nullable String areaOf(@Nullable String area) {
-        return area == null || area.isBlank() ? null : area.strip();
     }
 }

@@ -127,10 +127,10 @@ public final class HostOverviewState {
         boolean on = ComputerBackups.taken(server);
         Microcopy where = null;
         if (on) {
-            StorageAreas.Area area = ComputerBackups.areaOf(server);
-            DiskSpace space = StorageAreas.spaceOf(server, area);
-            where = HohenheimMicrocopy.COMPUTER_BACKUPS.of(space == null ? "server_area_unknown" : "server_area")
-                .withArg("area", area.name()).withArg("free", space == null ? 0L : space.freeBytes());
+            ComputerBackups.Spot spot = ComputerBackups.spotOn(server);
+            where = HohenheimMicrocopy.COMPUTER_BACKUPS.of(spot.free() == null ? "server_area_unknown"
+                : spot.area().drive() == null ? "server_area" : "server_drive")
+                .withArg("area", spot.area().name()).withArg("free", spot.free() == null ? 0L : spot.free());
         }
         return new ServerBackupsView(on, HohenheimMicrocopy.COMPUTER_BACKUPS.of("server_yes")
             .withArg("server", HostModel.labelOf(server)),

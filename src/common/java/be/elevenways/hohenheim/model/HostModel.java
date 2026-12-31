@@ -578,7 +578,7 @@ public class HostModel extends Model {
             .help(HohenheimMicrocopy.HELP.of("takes_backups"))
             .build());
 
-    /** The storage area, by its name or mount point, where new places for backups go; null lets Hohenheim pick. */
+    /** The mount point of the storage area where new places for backups go; null lets Hohenheim pick. */
     public static final StringField BACKUPS_AREA = SCHEMA.addField(
         StringField.builder().name("backups_area").nullable(true)
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("backups_area"))

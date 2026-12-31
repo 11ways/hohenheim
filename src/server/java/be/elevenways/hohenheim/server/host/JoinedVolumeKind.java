@@ -24,6 +24,9 @@ public final class JoinedVolumeKind implements VolumeBackendKind {
 
     public static final Identifier ID = HohenheimIds.id("joined_drives");
 
+    /** What the join keeps free on every drive before it takes a new file ({@code minfreespace} of its mount). */
+    public static final long KEPT_FREE_BYTES = 15L * 1024 * 1024 * 1024;
+
     @Override public @NonNull Identifier typeId() { return ID; }
     @Override public @NonNull String getDisplayName() { return "Drives as they are"; }
     @Override public @NonNull String icon() { return "hard-drive"; }
@@ -35,6 +38,7 @@ public final class JoinedVolumeKind implements VolumeBackendKind {
     @Override public boolean putsBackKeepingSnapshots() { return false; }
     @Override public boolean fastSynchronousWrites() { return false; }
     @Override public boolean sharedFoldersOnly() { return true; }
+    @Override public boolean keepsFoldersOnOneDrive() { return true; }
     @Override public boolean adoptsFiles() { return true; }
     @Override public boolean installerArea() { return false; }
     @Override public @NonNull String filesystem() { return "fuse.mergerfs"; }

@@ -1256,6 +1256,15 @@ public class InstanceModel extends Model {
         "en", new Noun.Forms("app", "apps", Map.of(NounFact.ARTICLE, "an")),
         "nl", new Noun.Forms("app", "apps", Map.of(NounFact.GENDER, "common"))));
 
+    /**
+     * @return the apps on a server: those naming it, and on the controller's own also those naming none, which are on
+     *         it too
+     */
+    public static @NonNull Criteria onServer(int serverId) {
+        return serverId == HostModel.localHostId() ? Criteria.or(HOST_ID.isNull(), HOST_ID.eq(serverId))
+            : HOST_ID.eq(serverId);
+    }
+
     @Override public @NonNull Noun noun() { return NOUN; }
 
     @Override

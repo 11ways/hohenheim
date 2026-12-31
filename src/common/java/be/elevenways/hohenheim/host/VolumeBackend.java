@@ -132,6 +132,14 @@ public interface VolumeBackend extends WordedKind {
     }
 
     /**
+     * @return whether an area of this kind can keep a folder whole on one of its drives, beside what the drives show
+     *         joined (a pool of drives as they are): with snapshots, never spread, gone with that drive
+     */
+    default boolean keepsFoldersOnOneDrive() {
+        return false;
+    }
+
+    /**
      * @return whether a shared folder of an area of this kind holds files as they were before Hohenheim took them (a
      *         pool of drives as they are), whose folders carry no inherited access until a Repair access walked them
      */

@@ -17,14 +17,18 @@ import be.elevenways.hohenheim.model.BackupConnectionModel;
 import be.elevenways.hohenheim.model.BackupConnectionModel.Outcome;
 import be.elevenways.hohenheim.model.BackupPlaceKeyModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
+import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.backup.borg.BorgPlaceServe;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.AreaData;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -36,6 +40,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.sftp.server.SftpHostKeys;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -69,6 +74,11 @@ public final class ComputerBackups {
 
     /** What a backup leaves free on the disk it goes to: every staging lane's reserve. */
     private static final long KEPT_FREE_BYTES = DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
+
+    /** @return what a backup leaves free where a place stands; on one drive of a pool what the pool keeps free of it */
+    private static long keptFree(StorageAreas.@NonNull Area area) {
+        return area.drive() == null ? KEPT_FREE_BYTES : JoinedVolumeKind.KEPT_FREE_BYTES;
+    }
 
     /** Within this a computer turned away again for the same reason, from the same address, is one line. */
     private static final Duration SAME_TRY = Duration.ofHours(1);
@@ -164,17 +174,23 @@ public final class ComputerBackups {
         }
         String serverName = server.get(HostModel.NAME);
         StorageAreas.Area area = StorageAreas.ofVolume(folders.getFirst(), server);
+        if (area.drive() != null && !AreaData.there(server, area)) {
+            Instant since = awaySince(area.drive());
+            return new BorgPlaceServe.Admission.Refused(since == null ? words("refused_drive_unknown")
+                : words("refused_drive_away").withArg("at", since));
+        }
         DiskSpace space = StorageAreas.spaceOf(server, area);
         if (space == null) {
             return refused("refused_unready");
         }
-        if (space.freeBytes() <= KEPT_FREE_BYTES) {
+        long kept = keptFree(area);
+        if (space.freeBytes() <= kept) {
             return refused("refused_no_room");
         }
         Row known = placeRow(instanceId);
         // One backup never takes the server's last room: Borg ends it in words where that would begin.
         Long held = known == null ? Long.valueOf(0) : known.get(BackupPlaceModel.HELD_BYTES);
-        long room = (held == null ? 0 : held) + space.freeBytes() - KEPT_FREE_BYTES;
+        long room = (held == null ? 0 : held) + space.freeBytes() - kept;
         return new BorgPlaceServe.Admission.Admitted(new BorgPlaceServe.Place(instanceId, serverName,
             InstanceVolumes.hostPathOf(folders.getFirst(), serverName),
             Math.max(1, Math.min(ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)), room / 1_000_000)),
@@ -267,21 +283,112 @@ public final class ComputerBackups {
     public static @NonNull List<FieldOption<Integer>> servers() {
         Map<FieldOption<Integer>, Long> room = new LinkedHashMap<>();
         for (Row server : Models.get(HostModel.class).find().where(HostModel.TAKES_BACKUPS.eq(true)).all()) {
-            StorageAreas.Area area = areaOf(server);
-            DiskSpace space = StorageAreas.spaceOf(server, area);
+            Spot spot = spotOn(server);
+            String said = spot.area().drive() == null ? "kept" : "kept_drive";
             room.put(FieldOption.of((Integer) server.get(HostModel.ID), Microcopy.literal(HostModel.labelOf(server)))
-                .withDescription(words(space == null ? "kept_unknown" : "kept").withArg("area", area.name())
-                    .withArg("free", space == null ? 0L : space.freeBytes())), space == null ? -1L : space.freeBytes());
+                .withDescription(words(spot.free() == null ? "kept_unknown" : said).withArg("area", spot.area().name())
+                    .withArg("free", spot.free() == null ? 0L : spot.free())), spot.free() == null ? -1L : spot.free());
         }
         return room.entrySet().stream().sorted(Map.Entry.<FieldOption<Integer>, Long>comparingByValue().reversed())
             .map(Map.Entry::getKey).toList();
     }
 
-    /** @return the area of the server a new place goes to: the one it names, else one that takes snapshots */
-    public static StorageAreas.@NonNull Area areaOf(@NonNull Row server) {
-        String named = server.get(HostModel.BACKUPS_AREA);
-        return named == null || named.isBlank()
-            ? StorageAreas.place(server, StorageNeed.SNAPSHOTS, List.of()).area() : StorageAreas.named(server, named);
+    /**
+     * @return the area of the server a new place goes to: the one it names while it has it, else one that takes
+     *         snapshots
+     */
+    private static StorageAreas.@NonNull Area areaOf(@NonNull Row server) {
+        String root = server.get(HostModel.BACKUPS_AREA);
+        for (StorageAreas.Area area : StorageAreas.of(server)) {
+            if (area.root().equals(root)) {
+                return area;
+            }
+        }
+        return StorageAreas.place(server, StorageNeed.SNAPSHOTS, List.of()).area();
+    }
+
+    /**
+     * Where a new place goes on a server now.
+     *
+     * @param area the area, or of a pool of drives as they are the one drive with the most room
+     * @param free what is free there, on a drive less what the places on it may still grow by; null while not read
+     */
+    public record Spot(StorageAreas.@NonNull Area area, @Nullable Long free) {
+    }
+
+    /** @return where a new place would go on the server now */
+    public static @NonNull Spot spotOn(@NonNull Row server) {
+        StorageAreas.Area area = areaOf(server);
+        if (!area.kind().keepsFoldersOnOneDrive()) {
+            DiskSpace space = StorageAreas.spaceOf(server, area);
+            return new Spot(area, space == null ? null : space.freeBytes());
+        }
+        Spot most = new Spot(area, null);
+        for (StorageAreas.Area on : StorageAreas.drivesOf(server, area)) {
+            DiskSpace space = AreaData.there(server, on) ? StorageAreas.spaceOf(server, on) : null;
+            if (space == null) {
+                continue;
+            }
+            long free = Math.max(0, space.freeBytes() - promisedOn(Objects.requireNonNull(on.drive())));
+            if (most.free() == null || free > most.free()) {
+                most = new Spot(on, free);
+            }
+        }
+        return most;
+    }
+
+    /** @return what the places on a drive may still grow by, those in the trash included, as they may come back */
+    private static long promisedOn(StorageAreas.@NonNull Drive drive) {
+        long promised = 0;
+        for (Row folder : Models.get(InstanceVolumeModel.class).find()
+                .where(InstanceVolumeModel.POOL_MEMBER_ID.eq(drive.memberId())).all()) {
+            int instanceId = folder.get(InstanceVolumeModel.INSTANCE_ID);
+            Row app = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
+            if (app == null) {
+                continue;
+            }
+            Row place = placeRow(instanceId);
+            Long held = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
+            promised += Math.max(0, ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)) * 1_000_000
+                - (held == null ? 0 : held));
+        }
+        return promised;
+    }
+
+    /**
+     * @return where a new place of this size goes on the server
+     * @throws Violations when the area is a pool of drives of which none was read, or none has that much free beside
+     *                    what the pool keeps free
+     */
+    public static StorageAreas.@NonNull Area roomFor(@NonNull Row server, long limitMb) {
+        Spot spot = spotOn(server);
+        if (!spot.area().kind().keepsFoldersOnOneDrive() && spot.area().drive() == null) {
+            return spot.area();
+        }
+        if (spot.free() == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computer_backups_drives_unread")
+                .withArg("area", spot.area().words()).withArg("server", HostModel.labelOf(server)));
+        }
+        long usable = Math.max(0, spot.free() - JoinedVolumeKind.KEPT_FREE_BYTES);
+        if (usable < limitMb * 1_000_000) {
+            throw Violations.ofField(ComputerBackupsKind.SIZE_LIMIT_GB.getName(), limitMb / 1000,
+                HohenheimMicrocopy.VIOLATIONS.of("computer_backups_no_drive").withArg("area", spot.area().words())
+                    .withArg("limit", limitMb * 1_000_000).withArg("free", usable));
+        }
+        return spot.area();
+    }
+
+    /** @return the drive a place stands on, null for one on an area as a whole */
+    private static StorageAreas.@Nullable Drive driveOf(int instanceId, @Nullable Row server) {
+        List<Row> folders = server == null ? List.of() : InstanceVolumes.declaredFor(instanceId);
+        return folders.size() != 1 ? null : StorageAreas.ofVolume(folders.getFirst(), server).drive();
+    }
+
+    /** @return since when the pool knows the drive to be away, or out of the pool; null while it does not */
+    private static @Nullable Instant awaySince(StorageAreas.@NonNull Drive drive) {
+        Row member = Models.get(DiskPoolMemberModel.class).findById(drive.memberId());
+        return member == null ? null : member.get(DiskPoolMemberModel.AWAY_SINCE) != null
+            ? member.get(DiskPoolMemberModel.AWAY_SINCE) : member.get(DiskPoolMemberModel.LEFT_OUT_AT);
     }
 
     /** @return how many computers have a place on the server and what those hold together, null while none has */
@@ -290,7 +397,7 @@ public final class ComputerBackups {
         int places = 0;
         for (Row app : Models.get(InstanceModel.class).find()
                 .where(InstanceModel.KIND.eq(ComputerBackupsKind.ID.toString()))
-                .where(InstanceModel.HOST_ID.eq((Integer) server.get(HostModel.ID))).all()) {
+                .where(InstanceModel.onServer(server.get(HostModel.ID))).all()) {
             places++;
             Row place = placeRow(app.get(InstanceModel.ID));
             Long held = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
@@ -324,8 +431,10 @@ public final class ComputerBackups {
             : words("size_used").withArg("used", held).withArg("limit", limit);
         Row server = Models.get(HostModel.class).findById(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
         String serverName = server == null ? "" : HostModel.labelOf(server.get(HostModel.ID));
+        StorageAreas.Drive drive = driveOf(instanceId, server);
+        Instant driveAway = drive == null ? null : awaySince(drive);
         List<Microcopy> safe = List.of(words("safe_adds"), words("safe_removed"),
-            words("safe_one_copy").withArg("server", serverName));
+            drive == null ? words("safe_one_copy").withArg("server", serverName) : words("safe_one_drive"));
 
         List<ComputerBackupLine> arrived = new ArrayList<>();
         // What only looked (a list, a check of the computer's) added nothing and is no backup.
@@ -351,6 +460,15 @@ public final class ComputerBackups {
         }
         facts.add(WidgetFact.of(reader.apply(words("warns_after")),
             reader.apply(words("days_without").withArg("days", presence.silentDays()))));
+        // The figure the pool's own look stored: a page never wakes a drive.
+        Row member = drive == null || driveAway != null ? null
+            : Models.get(DiskPoolMemberModel.class).findById(drive.memberId());
+        if (member != null && member.get(DiskPoolMemberModel.SIZE_BYTES) != null
+                && member.get(DiskPoolMemberModel.USED_BYTES) != null) {
+            facts.add(WidgetFact.of(reader.apply(words("drive_free")), reader.apply(words("drive_free_value")
+                .withArg("free", Math.max(0, member.get(DiskPoolMemberModel.SIZE_BYTES)
+                    - member.get(DiskPoolMemberModel.USED_BYTES))))));
+        }
         if (key != null) {
             Row person = Models.get(UserModel.class).findById(key.get(SshKeyModel.USER_ID));
             facts.add(WidgetFact.of(reader.apply(words("connected_by")), reader.apply(words("connected_by_on")
@@ -359,8 +477,11 @@ public final class ComputerBackups {
         }
         long days = lastAt == null ? 0 : Duration.between(lastAt, Now.instant()).toDays();
         boolean silent = days >= presence.silentDays();
-        return new ComputerBackupsView(facts, silent ? words("silent_for").withArg("days", days) : null,
-            silent ? words("silent_since").withArg("at", lastAt) : null, key == null || asks ? connect : null,
+        Microcopy trouble = driveAway != null ? words("drive_away")
+            : silent ? words("silent_for").withArg("days", days) : null;
+        Microcopy troubleSince = driveAway != null ? words("drive_away_since").withArg("at", driveAway)
+            : silent ? words("silent_since").withArg("at", lastAt) : null;
+        return new ComputerBackupsView(facts, trouble, troubleSince, key == null || asks ? connect : null,
             SystemCard.Proof.PLAIN, connect != null && notConnected(instanceId) != null,
             key == null || asks || connect == null ? null : replace,
             key == null || lost == null ? null : lost.inHeading(),

@@ -209,6 +209,10 @@ public final class AreaData {
             if (!Boolean.FALSE.equals(volume.get(InstanceVolumeModel.KEPT))
                     && wasUsed(volume, workloads.get(owner))) {
                 StorageAreas.Area area = StorageAreas.ofVolume(volume, server);
+                if (area.drive() != null) {
+                    // On one drive of a pool: judged by that drive at each use, never by the pool's area.
+                    continue;
+                }
                 String name = volume.get(InstanceVolumeModel.NAME);
                 kept.add(new Kept(owner, area, InstanceVolumes.pathOn(area, owner, name), name, false,
                     runs(workloads.get(owner))));
@@ -317,17 +321,17 @@ public final class AreaData {
 
     private static void require(@NonNull Row instance, @NonNull Row host, @NonNull List<Used> needed,
                                 boolean restoring, @NonNull String refusal, boolean starting) {
-        Map<Integer, Judged> judged = new LinkedHashMap<>();
-        Map<Integer, Set<String>> folders = new LinkedHashMap<>();
+        Map<String, Judged> judged = new LinkedHashMap<>();
+        Map<String, Set<String>> folders = new LinkedHashMap<>();
         for (Used used : needed) {
-            Set<String> paths = folders.computeIfAbsent(used.area().id(), id -> new LinkedHashSet<>());
+            Set<String> paths = folders.computeIfAbsent(used.area().root(), root -> new LinkedHashSet<>());
             if (used.path() != null) {
                 paths.add(used.path());
             }
         }
         for (Used used : needed) {
-            Judged one = judged.computeIfAbsent(used.area().id(), id -> judge(host, used.area(), restoring, true,
-                folders.get(id)));
+            Judged one = judged.computeIfAbsent(used.area().root(), root -> judge(host, used.area(), restoring, true,
+                folders.get(root)));
             if (!one.there()) {
                 // Before the refusal is stamped: what waits is what was refused since this moment (startWaiting).
                 markAway(used.area());
@@ -417,6 +421,9 @@ public final class AreaData {
      */
     private static @NonNull Judged judge(@NonNull Row server, StorageAreas.@NonNull Area area, boolean restoring,
                                          boolean recording, @Nullable Set<String> needed) {
+        if (area.drive() != null) {
+            return judgeDrive(server, area, area.drive());
+        }
         Row row = Models.get(StorageAreaModel.class).findById(area.id());
         // A pool knows its own drives, so its place keeps no identity: it is there while mounted, and holds the data
         // while the folders are in it (a pool made anew at the same place holds none).
@@ -456,6 +463,20 @@ public final class AreaData {
             sayUnseen(server, area, shown, facts);
         }
         return Judged.THERE;
+    }
+
+    /** A drive is there while its own file system is mounted at its place; whether its pool is open says nothing. */
+    private static @NonNull Judged judgeDrive(@NonNull Row server, StorageAreas.@NonNull Area area,
+                                              StorageAreas.@NonNull Drive drive) {
+        RootFacts facts = read(server, area, Set.of());
+        if (facts == null) {
+            return Judged.UNKNOWN;
+        }
+        if (!facts.mount().equals(drive.mount())) {
+            return Judged.AWAY;
+        }
+        return facts.source().isEmpty() ? Judged.UNKNOWN
+            : facts.source().equals(drive.filesystem()) ? Judged.THERE : Judged.AWAY;
     }
 
     /** Logs, once per finding, which folders keep the area's data from being known, as they could not be looked into. */
@@ -561,12 +582,19 @@ public final class AreaData {
 
     /** @return whether the area keeps its data's identity and does not show it: what is not in it is not known gone */
     static boolean hides(@NonNull Row server, StorageAreas.@NonNull Area area) {
+        if (area.drive() != null) {
+            return !there(server, area);
+        }
         Row row = Models.get(StorageAreaModel.class).findById(area.id());
         return row != null && (row.get(StorageAreaModel.DATA_IDENTITY) != null
             || DiskPools.isPlace(server, area.root())) && !there(server, area);
     }
 
     private static void markAway(StorageAreas.@NonNull Area area) {
+        if (area.drive() != null) {
+            // The pool's own watch says since when a drive of it is away.
+            return;
+        }
         Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(area.id()))
             .and(StorageAreaModel.AWAY_SINCE.isNull()).assign(StorageAreaModel.AWAY_SINCE, Now.instant()).updateAll();
     }

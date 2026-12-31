@@ -69,7 +69,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     public static volatile long availableBytes = Long.MAX_VALUE / 4;
 
     /** What one storage area reports free instead, by its root: a path under it reads its figure. */
-    static final Map<String, Long> FREE_UNDER = new ConcurrentHashMap<>();
+    public static final Map<String, Long> FREE_UNDER = new ConcurrentHashMap<>();
 
     /** The uid each restored volume (host path on a host) was last given, by {@code <server>:<path>}. */
     static final Map<String, Integer> RESTORED_OWNERS = new ConcurrentHashMap<>();
@@ -783,8 +783,11 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
                     (Files.exists(dir(folder)) && !AWAY.contains(folder) ? seen : gone).add(folder);
                 }
             }
-            return new RootFacts("btrfs", FILE_SYSTEMS.getOrDefault(root, "volumes-of-" + this.server), root,
-                seen, gone);
+            // The places of one drive of a pool lie on that drive, mounted at the folder named after its file system.
+            boolean drive = root.endsWith("/" + PrivilegedHelper.PLACES_FOLDER);
+            String mount = drive ? root.substring(0, root.lastIndexOf('/')) : root;
+            return new RootFacts("btrfs", FILE_SYSTEMS.getOrDefault(root, drive
+                ? mount.substring(mount.lastIndexOf('/') + 1) : "volumes-of-" + this.server), mount, seen, gone);
         }
 
         @Override

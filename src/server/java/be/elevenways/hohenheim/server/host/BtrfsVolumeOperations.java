@@ -48,9 +48,20 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
         // take no quota and no snapshot, which is the failure this whole tier exists to
         // make impossible. Only an absent path or an existing subvolume is acceptable.
         return runCreate("[ -e " + quoted + " ]", privileged(PrivilegedHelper.Verb.VOLUME_CREATE,
-            this.sudo + "mkdir -p " + HostShell.quote(PosixPaths.parentOf(hostPath))
+            this.placesMade(hostPath) + this.sudo + "mkdir -p " + HostShell.quote(PosixPaths.parentOf(hostPath))
                 + " && { " + isSubvolume(quoted)
                 + " || " + this.sudo + "btrfs subvolume create " + quoted + "; }", hostPath), hostPath);
+    }
+
+    /** @return what makes the places folder of a pool's drive, root's alone, before a folder in it; empty elsewhere */
+    private @NonNull String placesMade(@NonNull String hostPath) {
+        int at = hostPath.indexOf("/" + PrivilegedHelper.PLACES_FOLDER + "/");
+        if (at < 0) {
+            return "";
+        }
+        // Never with its parents: a drive that is away has an immutable mount point, where this fails.
+        String places = HostShell.quote(hostPath.substring(0, at + 1) + PrivilegedHelper.PLACES_FOLDER);
+        return "{ [ -d " + places + " ] || " + this.sudo + "mkdir -m 0700 " + places + "; } && ";
     }
 
     /**

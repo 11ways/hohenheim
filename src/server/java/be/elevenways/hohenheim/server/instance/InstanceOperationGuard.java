@@ -19,7 +19,6 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.lease.ClaimedRows;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
-import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -579,7 +578,7 @@ final class InstanceOperationGuard {
 
     /** The statement on this host, when the record has one. */
     private static @NonNull QueryBuilder<Row> scoped(@NonNull QueryBuilder<Row> statement, @Nullable Integer serverId) {
-        return serverId == null ? statement : statement.where(hostScope(serverId));
+        return serverId == null ? statement : statement.where(InstanceModel.onServer(serverId));
     }
 
     /**
@@ -793,7 +792,7 @@ final class InstanceOperationGuard {
         lock.stageOutcome(instanceId, new ClaimedRows.RowOutcome() {
             @Override
             public @NonNull QueryBuilder<Row> assign(@NonNull QueryBuilder<Row> owned) {
-                return assignments.apply(owned.where(hostScope(serverId)));
+                return assignments.apply(owned.where(InstanceModel.onServer(serverId)));
             }
 
             @Override
@@ -834,7 +833,7 @@ final class InstanceOperationGuard {
      * this host.
      */
     private static @NonNull QueryBuilder<Row> fenced(@NonNull HostLeases leases, int instanceId, int serverId) {
-        return InstanceOperationLock.of(leases).owned(instanceId).where(hostScope(serverId));
+        return InstanceOperationLock.of(leases).owned(instanceId).where(InstanceModel.onServer(serverId));
     }
 
     /**
@@ -849,18 +848,5 @@ final class InstanceOperationGuard {
                 .withArg("name", String.valueOf(instanceName))
                 .withArg("server", HostModel.nameOf(serverId)));
         }
-    }
-
-    /**
-     * The record-must-still-be-on-this-host half of every guard. NULL {@code server_id} is a legal spelling of the
-     * local daemon, so the local host matches both spellings; any other host matches only its own id.
-     */
-    private static @NonNull Criteria hostScope(int serverId) {
-        if (serverId == HostModel.localHostId()) {
-            return Criteria.or(
-                InstanceModel.HOST_ID.isNull(),
-                InstanceModel.HOST_ID.eq(serverId));
-        }
-        return InstanceModel.HOST_ID.eq(serverId);
     }
 }

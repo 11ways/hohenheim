@@ -1879,7 +1879,8 @@ public final class DiskPools {
 
     /**
      * @return the apps of the server that use the pool's place, by id, each once: those its shared folders are given
-     *         to, and those whose own folders (an app's, a database server's) lie on its area
+     *         to, and those whose own folders (an app's, a database server's) lie on its area; not one whose folder
+     *         stands on one drive beside the join, which goes by that drive alone
      */
     static @NonNull List<Integer> usersOf(@NonNull Row server, @NonNull Row pool) {
         Set<Integer> apps = new LinkedHashSet<>();
@@ -1894,7 +1895,8 @@ public final class DiskPools {
         for (StorageAreas.Area area : StorageAreas.of(server)) {
             if (area.root().equals(pool.get(DiskPoolModel.MOUNT_POINT))) {
                 for (Row volume : Models.get(InstanceVolumeModel.class).find()
-                        .where(InstanceVolumeModel.AREA_ID.eq(area.id())).all()) {
+                        .where(InstanceVolumeModel.AREA_ID.eq(area.id()))
+                        .where(InstanceVolumeModel.POOL_MEMBER_ID.isNull()).all()) {
                     owners.add(volume.get(InstanceVolumeModel.INSTANCE_ID));
                 }
             }
@@ -1902,7 +1904,7 @@ public final class DiskPools {
         if (!owners.isEmpty()) {
             // A folder whose app moved to another server since names this area no more: only those here use it.
             for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(owners))
-                    .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all()) {
+                    .where(InstanceModel.onServer(server.get(HostModel.ID))).all()) {
                 apps.add(app.get(InstanceModel.ID));
             }
         }
@@ -2258,6 +2260,11 @@ public final class DiskPools {
     /** @return where a pool of that name is mounted */
     public static @NonNull String mountOf(@NonNull String name) {
         return MOUNTS + "/" + name;
+    }
+
+    /** @return where a drive of a pool of drives as they are is mounted by itself, by its file system's UUID */
+    public static @NonNull String memberMountOf(@NonNull String name, @NonNull String filesystem) {
+        return MOUNTS + "/." + name + "/" + filesystem;
     }
 
     static @NonNull Leases leases() {

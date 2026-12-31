@@ -134,6 +134,15 @@ public final class InstanceVolumes {
                     best = area;
                 }
             }
+            if (best == null) {
+                for (StorageAreas.Area area : StorageAreas.of(this.server)) {
+                    for (StorageAreas.Area drive : StorageAreas.drivesOf(this.server, area)) {
+                        if (path.startsWith(drive.root() + "/")) {
+                            return drive;
+                        }
+                    }
+                }
+            }
             return best == null ? StorageAreas.first(this.server) : best;
         }
 
@@ -149,7 +158,7 @@ public final class InstanceVolumes {
             try {
                 StorageAreas.Area area = areaOf(path);
                 if (!area.first() && !HostShell.forHost(this.server).run("mountpoint -q -- "
-                        + HostShell.quote(area.root())).ok()) {
+                        + HostShell.quote(area.mount())).ok()) {
                     return false;
                 }
                 if (AreaData.hides(this.server, area)) {
@@ -532,6 +541,8 @@ public final class InstanceVolumes {
             volume.set(InstanceVolumeModel.NAME, name);
             StorageAreas.Area placed = area != null ? area : server == null ? null : placementFor(instanceId, server);
             volume.set(InstanceVolumeModel.AREA_ID, placed == null ? null : placed.id());
+            volume.set(InstanceVolumeModel.POOL_MEMBER_ID, placed == null || placed.drive() == null ? null
+                : placed.drive().memberId());
         }
         volume.set(InstanceVolumeModel.CONTAINER_PATH, containerPath);
         volume.set(InstanceVolumeModel.QUOTA_BYTES, quotaBytes);
@@ -589,7 +600,7 @@ public final class InstanceVolumes {
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, false,
-            null, null, null, false);
+            null, null, null, null, false);
     }
 
     /**
@@ -626,7 +637,7 @@ public final class InstanceVolumes {
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
                                              @Nullable Owner owner, @Nullable String area) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, true,
-            owner, area, null, false);
+            owner, null, area, null, false);
     }
 
     /**
@@ -657,17 +668,32 @@ public final class InstanceVolumes {
                                              @Nullable Owner owner, @Nullable String area, @Nullable Boolean kept,
                                              boolean keptDropped) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, true,
-            owner, area, kept, keptDropped);
+            owner, null, area, kept, keptDropped);
+    }
+
+    /**
+     * Declares a folder that stands whole on one drive of a pool of drives as they are and makes it there; how much it
+     * may hold is its owner's kind to keep, as no size limit is set on such a drive.
+     *
+     * @param drive the drive, one of {@link StorageAreas#drivesOf}
+     * @return its declaration
+     */
+    public static @NonNull Row declareOnDrive(int instanceId, @NonNull String name, @NonNull String containerPath,
+                                              StorageAreas.@NonNull Area drive) {
+        return declareOnHost(instanceId, name, containerPath, null, false, null, null, true, null, drive, null, null,
+            false);
     }
 
     /**
      * @param ownerGiven whether {@code owner} is the declaration's; false keeps the stored one, which a folder made
      *                   anew is given to
+     * @param on         where a new folder goes, null to read it off {@code areaAsked}
      */
     private static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
                                               @Nullable Long quotaBytes, boolean exclusive,
                                               @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
-                                              boolean ownerGiven, @Nullable Owner asked, @Nullable String areaAsked,
+                                              boolean ownerGiven, @Nullable Owner asked,
+                                              StorageAreas.@Nullable Area on, @Nullable String areaAsked,
                                               @Nullable Boolean keptAsked, boolean keptDropped) {
         requirePlainName(name);
         Row ownerRow = Models.get(InstanceModel.class).findById(instanceId);
@@ -691,7 +717,8 @@ public final class InstanceVolumes {
         Row server = requireHost(serverName);
         // A new folder goes on the area asked, else where its owner's kind asks; a declared one stays on its area,
         // which only the move (FolderAreaMoves) changes.
-        StorageAreas.Area named = areaAsked == null || areaAsked.isBlank() ? null : StorageAreas.named(server, areaAsked);
+        StorageAreas.Area named = on != null ? on
+            : areaAsked == null || areaAsked.isBlank() ? null : StorageAreas.named(server, areaAsked);
         StorageAreas.Area area = stored != null ? StorageAreas.ofVolume(stored, server)
             : named != null ? named : placementFor(instanceId, server);
         if (named != null && stored != null && named.id() != area.id()) {
@@ -2736,7 +2763,14 @@ public final class InstanceVolumes {
      * predates the prune verb refuses it until the installer runs again; the empty folder is litter, not data.
      */
     private static void pruneOwner(@NonNull AreaOperations operations, @NonNull Row server, int ownerInstanceId) {
-        for (StorageAreas.Area area : StorageAreas.of(server)) {
+        List<StorageAreas.Area> areas = new ArrayList<>(StorageAreas.of(server));
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            StorageAreas.Area area = StorageAreas.ofVolume(volume, server);
+            if (area.drive() != null) {
+                areas.add(area);
+            }
+        }
+        for (StorageAreas.Area area : areas) {
             try {
                 operations.of(area).pruneOwner(area.root() + "/" + ownerInstanceId);
             } catch (RuntimeException unpruned) {
@@ -2884,6 +2918,7 @@ public final class InstanceVolumes {
         Models.get(InstanceVolumeModel.class).find()
             .where(InstanceVolumeModel.ID.eq(volume.get(InstanceVolumeModel.ID)))
             .assign(InstanceVolumeModel.AREA_ID, to.id())
+            .assign(InstanceVolumeModel.POOL_MEMBER_ID, to.drive() == null ? null : to.drive().memberId())
             .assign(InstanceVolumeModel.HOST_PATH, hostPath).bypassBehaviours().updateAll();
     }
 

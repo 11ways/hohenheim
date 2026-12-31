@@ -123,9 +123,8 @@ final class HostInventoryWrites {
         flag(row, values, HostModel.TAKES_BACKUPS, "computer_backups_switch");
         if (values.containsKey(HostModel.BACKUPS_AREA.getName())) {
             String area = Texts.trimmedOrNull(values.get(HostModel.BACKUPS_AREA.getName()));
-            // Asked now, so a place put online later never finds a name no area has.
-            if (area != null) StorageAreas.named(row, area);
-            row.set(HostModel.BACKUPS_AREA, area);
+            // Kept by its mount point, which no rename changes; a name no area has is refused now.
+            row.set(HostModel.BACKUPS_AREA, area == null ? null : StorageAreas.named(row, area).root());
         }
     }
 

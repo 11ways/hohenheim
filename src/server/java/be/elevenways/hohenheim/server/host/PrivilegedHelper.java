@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 85;
+    public static final int VERSION = 86;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -235,6 +235,23 @@ public final class PrivilegedHelper {
      * point, made and given to the service by {@link Verb#BACKUPS_OWN}: a dot name, as {@link #STAGING_FOLDER}.
      */
     public static final String BACKUPS_FOLDER = ".hohenheim-backups";
+
+    /**
+     * The folder of one drive of a pool of drives as they are in which a folder stands whole on that drive, below the
+     * drive's own mount point: a dot name, so the pool's count of folders outside it leaves it out, root's alone.
+     */
+    public static final String PLACES_FOLDER = ".hohenheim-places";
+
+    /**
+     * The lowest helper whose volume verbs take {@link #PLACES_FOLDER} of a pool's drive as a root, while the file
+     * system mounted there is that drive's own, and refuse a size limit there.
+     */
+    public static final int DRIVE_PLACES_SINCE = 86;
+
+    /** @return the lowest helper that confines the volume verbs to this root of a further area */
+    static int rootSince(@NonNull String root) {
+        return root.endsWith("/" + PLACES_FOLDER) ? DRIVE_PLACES_SINCE : AREAS_SINCE;
+    }
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"

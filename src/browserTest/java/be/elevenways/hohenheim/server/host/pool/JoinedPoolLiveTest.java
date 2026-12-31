@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host.pool;
 
+import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -8,8 +9,11 @@ import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.host.BtrfsVolumeKind;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.RootFacts;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -36,6 +40,7 @@ import static be.elevenways.hohenheim.server.host.pool.JoinedPoolMachine.FOLDER;
 import static be.elevenways.hohenheim.server.host.pool.JoinedPoolMachine.said;
 import static be.elevenways.hohenheim.server.host.pool.JoinedPoolMachine.uuidOf;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * A pool of drives as they are on real kernel code, judged, made, closed and opened through Hohenheim's host shell
@@ -232,6 +237,27 @@ class JoinedPoolLiveTest {
             .as("step 7: argon last").endsWith("/srv/pool/.tardis/" + uuidOf(pool, "incus_a3") + "=RW");
         assertThat(in("cat " + FOLDER + "/videos/argon.txt", 30)).as("step 7: what apps saw keeps showing")
             .isEqualTo("new");
+
+        // 7b. A folder whole on one drive, of the drive that stays and of the one that goes next: root's alone, a
+        //     subvolume with its copies beside it, in no folder of the pool, no path on two drives, without a size limit.
+        String staying = DiskPools.memberMountOf("tardis", uuidOf(pool, "incus_a1")) + "/.hohenheim-places";
+        String going = DiskPools.memberMountOf("tardis", uuidOf(pool, "incus_a3")) + "/.hohenheim-places";
+        VolumeOperations onDrive = VolumeOperations.forBackend(VolumeBackend.resolve(BtrfsVolumeKind.ID.toString()),
+            machine.shell(), PrivilegedHelper.DRIVE_PLACES_SINCE);
+        for (String root : List.of(staying, going)) {
+            assertThat(onDrive.create(root + "/7/backups")).as("step 7b: made").isTrue();
+            in("echo " + root + " > " + root + "/7/backups/data", 30);
+        }
+        String copy = onDrive.snapshot(staying + "/7/backups", "before");
+        in("rm " + staying + "/7/backups/data", 30);
+        onDrive.revert(staying + "/7/backups", copy);
+        assertThat(in("cat " + staying + "/7/backups/data; stat -c %U:%a " + staying + "; find " + FOLDER
+            + " -path '*places*'; ls /srv/pool/tardis", 30)).as("step 7b: put back, closed, unseen")
+            .isEqualTo(staying + "\nroot:700\nshared");
+        assertThatThrownBy(() -> onDrive.setQuota(staying + "/7/backups", 1_000_000L)).as("step 7b: no limit");
+        assertThat(in(PrivilegedHelper.PATH + " pool-join tardis conflicts " + uuidOf(pool, "incus_a1") + " "
+            + uuidOf(pool, "incus_a3"), 60)).as("step 7b: its paths are no paths of the pool")
+            .doesNotContain("@@conflicts 3");
         machine.lap("back");
 
         // 8. In use, a reader holding a file of a1 open and both writers running, argon detached: its udev rule stops
@@ -256,6 +282,14 @@ class JoinedPoolLiveTest {
             .singleElement().satisfies(trouble -> assertThat(said(trouble.words())).startsWith("Closed: argon")
                 .contains("It went away while tardis was in use: what was written to it in its last 30 seconds may be"
                     + " lost.").contains("serial incus_a3"));
+        // The drive that stayed keeps its folder with the pool closed; the one that went is no folder of the system's disk.
+        onDrive.snapshot(staying + "/7/backups", "closed");
+        RootFacts there = Objects.requireNonNull(RootFacts.read(machine.shell(), staying, List.of()));
+        assertThat(there.source() + " " + there.mount()).as("step 8: the drive that stayed").isEqualTo(
+            uuidOf(pool, "incus_a1") + " " + DiskPools.memberMountOf("tardis", uuidOf(pool, "incus_a1")));
+        assertThat(Objects.requireNonNull(RootFacts.read(machine.shell(), going, List.of())).mount())
+            .as("step 8: the drive that went").isEqualTo("/");
+        assertThatThrownBy(() -> onDrive.create(going + "/8/backups")).as("step 8: nothing is made in its place");
         // The writers are no apps of this Hohenheim (it reaches the machine's shell, not its daemons): stopped here as
         // the look stops an app (DiskPoolJourneyTest), proving both stop on a closed place and start once it opens.
         assertThat(in("docker stop -t 5 p2-writer >/dev/null && incus stop p2-ct && docker inspect -f"

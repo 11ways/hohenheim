@@ -2366,9 +2366,12 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The folder Hohenheim keeps a storage's backups in on a storage area (backups-own), a dot name as the staging folder's.
 BACKUPS_FOLDER=.hohenheim-backups
+# The folder of one drive of a pool of drives as they are in which a folder stands whole on that drive (since 86),
+# root's alone: PrivilegedHelper.PLACES_FOLDER.
+PLACES_FOLDER=.hohenheim-places
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=85
+HELPER_VERSION=86
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -4796,9 +4799,29 @@ pool_roots() {
     done || true
 }
 
-# Refuses $1 unless it is the root of a storage area of this server or a pool mounted now.
+# Sets PLACES_ROOT to the places folder of a pool's drive $1 is or lies below, and PLACES_MOUNT to where that drive is
+# mounted, both empty for any other path. Judges the text alone: whether the drive is there is places_there's.
+places_of() {
+    local plain="^($POOL_MOUNTS/\\.[a-z][a-z0-9]{0,15}/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})/\\.hohenheim-places(/|\$)"
+    PLACES_ROOT=""
+    PLACES_MOUNT=""
+    [[ "$1" =~ $plain ]] || return 0
+    PLACES_MOUNT="${BASH_REMATCH[1]}"
+    PLACES_ROOT="$PLACES_MOUNT/$PLACES_FOLDER"
+}
+
+# Refuses unless the file system mounted at PLACES_MOUNT is the drive's own, the Btrfs its folder is named after: with
+# the drive away its mount point is an empty folder of the system disk.
+places_there() {
+    [ "$(findmnt -n -o FSTYPE,UUID --mountpoint "$PLACES_MOUNT" 2>/dev/null | tr -s ' ' || true)" \
+        = "btrfs ${PLACES_MOUNT##*/}" ] || refuse "the drive of $PLACES_MOUNT is away, so nothing is done there"
+}
+
+# Refuses $1 unless it is the root of a storage area of this server, a pool mounted now or a pool's drive's places.
 known_root() {
     local candidate
+    places_of "$1"
+    [ -z "$PLACES_ROOT" ] || [ "$1" != "$PLACES_ROOT" ] || return 0
     for candidate in "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; do
         [ "$1" != "$candidate" ] || return 0
     done
@@ -4831,10 +4854,21 @@ own_area_folder() {
     chmod 0700 .
 }
 
-# Sets VOLUME_ROOT to the root of the storage area PATH lies below: a further area's or a mounted pool's, else the
-# first one's.
+# Sets VOLUME_ROOT to the root of the storage area PATH lies below: a further area's, a mounted pool's or the places
+# folder of one drive of a pool (since 86), made root's alone when missing; else the first one's.
 pick_root() {
     local candidate
+    places_of "$1"
+    if [ -n "$PLACES_ROOT" ]; then
+        places_there
+        enter "$PLACES_MOUNT" ""
+        ensure_dir "$PLACES_FOLDER"
+        enter "$PLACES_MOUNT" "$PLACES_FOLDER"
+        chown root:root .
+        chmod 0700 .
+        VOLUME_ROOT="$PLACES_ROOT"
+        return 0
+    fi
     VOLUME_ROOT="$VOLUME_ROOT_FIRST"
     for candidate in ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; do
         case "$1" in
@@ -6178,7 +6212,8 @@ join_conflicts() {
         ids="$ids ${!i}"
     done
     while [ $# -ge 2 ]; do
-        find "$2" -mindepth 1 -printf "$at\t%y\t%s\t%i\t%n\t%T@\t%P\n" 2>/dev/null || true
+        # The places folder is no folder of the pool: two drives may hold alike paths in theirs.
+        find "$2" -mindepth 1 -path "$2/$PLACES_FOLDER" -prune -o -printf "$at\t%y\t%s\t%i\t%n\t%T@\t%P\n" 2>/dev/null || true
         at=$((at + 1))
         shift 2
     done | awk -F '\t' -v ids="$ids" -v mode="$mode" '
@@ -7577,6 +7612,8 @@ case "$verb" in
             none) ;;
             ''|*[!0-9]*) refuse "'$2' is not a byte count or none" ;;
         esac
+        # Quotas switched on there would count every file the drive came with first.
+        [ -z "$PLACES_ROOT" ] || refuse "a folder on one drive of a pool takes no size limit"
         if on_zfs; then
             zfs_dataset "$rel"
             zfs set refquota="$2" "$DS"

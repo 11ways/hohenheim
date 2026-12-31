@@ -445,7 +445,7 @@ public interface VolumeOperations {
         default @NonNull VolumeOperations forArea(@NonNull Row server, @NonNull String root,
                                                   @NonNull VolumeBackend kind, boolean first) {
             return first ? this.forHost(server)
-                : forBackend(kind, HostShell.forHost(server), PrivilegedHelper.AREAS_SINCE);
+                : forBackend(kind, HostShell.forHost(server), PrivilegedHelper.rootSince(root));
         }
 
         /** Which storage a host keeps its volumes on: two hosts answering alike name one directory tree. */

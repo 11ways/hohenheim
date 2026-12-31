@@ -37,7 +37,6 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationTold;
@@ -782,14 +781,7 @@ public final class InstanceMigrations {
     }
 
     private static @NonNull List<Row> instancesOn(int serverId) {
-        var query = Models.get(InstanceModel.class).find();
-        if (serverId == HostModel.localHostId()) {
-            query = query.where(Criteria.or(
-                InstanceModel.HOST_ID.isNull(), InstanceModel.HOST_ID.eq(serverId)));
-        } else {
-            query = query.where(InstanceModel.HOST_ID.eq(serverId));
-        }
-        return query.all();
+        return Models.get(InstanceModel.class).find().where(InstanceModel.onServer(serverId)).all();
     }
 
     // -- interrupted-migration recovery -------------------------------------------

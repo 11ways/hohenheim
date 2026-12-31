@@ -12,7 +12,8 @@ import java.util.List;
  * AIDEV-NOTE: OPEN until a deploy applies it. Each lane adds its own block to up() and down(), kept separable.
  *
  * Backups of other computers (lane hh-backup, 2026-12-31): whether a server takes them, off on every server there is,
- * and on which storage area; what is known of each place and what was seen of each connection.
+ * and on which storage area; what is known of each place and what was seen of each connection; the one drive of a pool
+ * a folder stands on.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -30,6 +31,8 @@ public final class M035_BackupPlaces extends HohenheimMigration {
             table.addColumn("takes_backups", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
             table.addColumn("backups_area", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
         });
+        builder.alterTable("instance_volumes",
+            table -> table.addColumn("pool_member_id", ColumnType.INTEGER, column -> column.nullable(true)));
         builder.createTable("backup_places", table -> {
             table.id();
             table.addColumn("instance_id", ColumnType.INTEGER, column -> column.nullable(false));
@@ -64,6 +67,7 @@ public final class M035_BackupPlaces extends HohenheimMigration {
         builder.dropTable("backup_connections");
         builder.dropTable("backup_place_keys");
         builder.dropTable("backup_places");
+        builder.alterTable("instance_volumes", table -> table.dropColumn("pool_member_id"));
         builder.alterTable("servers", table -> {
             table.dropColumn("backups_area");
             table.dropColumn("takes_backups");

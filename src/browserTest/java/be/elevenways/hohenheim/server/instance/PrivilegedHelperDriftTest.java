@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.files.ServedState;
 import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
+import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusStores;
@@ -123,7 +124,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("85 1ebdc79e5b7d0179736c25058a61c20f35f62f313ae58a34c4d9ae2614b39039");
+            .isEqualTo("86 4c75f698ea957183a7abbbd696729411612fb25b69584503ac93c6fe39f5d993");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -1161,5 +1162,17 @@ class PrivilegedHelperDriftTest {
                 "sshd -t 2>&1", "ssh_passwords_tell", "ssh_passwords_sign_in 5", "SSH_KEPT=\"\"").stream()
                 .map(switched::indexOf).toList())
             .as("step 57: the order that never locks anybody out").doesNotContain(-1).isSorted();
+
+        // 58. (2026-12-31) Helper 86: the volume verbs take the places folder of a pool's drive as a root, only while
+        //     that drive's own file system is mounted there; no size limit; its paths are none of the pool's; and what
+        //     the join keeps free of each drive is what a backup leaves free of it.
+        assertThat(body).as("step 58: one name").contains("\nPLACES_FOLDER=" + PrivilegedHelper.PLACES_FOLDER + "\n")
+            .as("step 58: its own file system").contains("= \"btrfs ${PLACES_MOUNT##*/}\" ] || refuse ")
+            .as("step 58: judged before a verb's work").contains("    if [ -n \"$PLACES_ROOT\" ]; then\n        places_there\n")
+            .as("step 58: no size limit").contains("[ -z \"$PLACES_ROOT\" ] || refuse ")
+            .as("step 58: no path of the pool's").contains("-path \"$2/$PLACES_FOLDER\" -prune -o -printf")
+            .as("step 58: the reserve").contains(",minfreespace="
+                + JoinedVolumeKind.KEPT_FREE_BYTES / (1024 * 1024 * 1024) + "G,");
+        assertThat(PrivilegedHelper.needed()).as("step 58: asked of no other server").isLessThan(86);
     }
 }

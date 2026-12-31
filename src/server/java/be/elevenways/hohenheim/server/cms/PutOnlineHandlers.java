@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.HohenheimActivityAction;
@@ -717,6 +718,11 @@ final class PutOnlineHandlers {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put(ComputerBackupsKind.SIZE_LIMIT_GB.getName(), input.size_limit_gb());
         settings.put(ComputerBackupsKind.PRESENCE.getName(), input.presence());
+        // Before anything is made: a pool of drives without one that has the room refuses the form in words.
+        Row keeps = Models.get(HostModel.class).findById(HostModel.canonicalHostId(input.hostId()));
+        if (keeps != null) {
+            ComputerBackups.roomFor(keeps, ComputerBackupsKind.limitMb(settings));
+        }
         Row place = Projects.createInto(input.projectId(), null, call.access(), null,
             InstanceTemplateOperations.PROJECT_ID.getName(), InstanceTemplateOperations.ENVIRONMENT_ID.getName(),
             () -> placedOfKind(call, input.name(), input.hostId(), ComputerBackupsKind.ID.toString(), settings, null));
