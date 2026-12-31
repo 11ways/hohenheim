@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -134,6 +135,10 @@ class ComputerBackupsLiveTest {
             // Its beginning put nothing in it yet, so it is no backup; the one after it is.
             assertThat(this.outcomes()).as("step 2").containsExactly("looked", "served");
             assertThat(this.page(app).arrived()).as("step 2: what its page lists").hasSize(1);
+            // The status sweep takes the place's own word and doubts nothing of the server it stands on.
+            new InstanceStatusReconciler().sweep();
+            assertThat(HohenheimSftp.localServer().get(HostModel.UNANSWERED_SINCE)).as("step 2: its server answers")
+                .isNull();
             long first = this.held();
             assertThat(first).as("step 2: what arrived").isBetween(12 * 1_000_000L, 14 * 1_000_000L);
 
@@ -183,6 +188,8 @@ class ComputerBackupsLiveTest {
             Row good = this.connections().getLast();
             assertThat(good.get(BackupConnectionModel.OUTCOME)).as("step 5b: finished").isEqualTo("served");
             assertThat(good.get(BackupConnectionModel.EXIT_CODE)).as("step 5b: it ended well").isZero();
+            assertThat(good.get(BackupConnectionModel.ADDED_BYTES)).as("step 5b: all it brought, though what the killed"
+                + " one left went first").isGreaterThan(40_000_000L);
             assertThat(this.lastBackup()).as("step 5b: now the last one").isAfter(last);
 
             // 6. Asked for anything else than Borg's own talk, it is Borg that answers, on this place alone.

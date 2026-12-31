@@ -38,8 +38,9 @@ fi
 # hohenheim-receive QUOTA_MB ID|new: answers one connection of a computer that backs up into the place bound at /place
 # (BorgPlaceServe), adding only. ID is the Borg id the place must hold; "new" says none is known yet. Anything else in
 # the place is refused before Borg starts, so a missing or emptied one is never begun again: exit 70, whose words are
-# BorgPlaceServe's. What it held when the connection ended, "ID BYTES WROTE", is left in the marks folder; the lines go
-# nowhere else, as standard output is Borg's.
+# BorgPlaceServe's. What it held when the connection ended, "ID BYTES WROTE ADDED", is left in the marks folder; the
+# lines go nowhere else, as standard output is Borg's. ADDED is what Borg wrote into its segments meanwhile: what the
+# place holds more says less, as an unfinished backup before it is taken away first.
 #
 # WROTE says what became of what it sent, which its Borg's silence does not: Borg ends every transaction (a backup, a
 # removal) with a commit of its own, the last thing in its newest segment, and only then has it taken place. So
@@ -67,6 +68,7 @@ if [ "${1:-}" = "hohenheim-receive" ]; then
         /usr/local/bin/borg break-lock "$place" </dev/null >/dev/null 2>&1 || true
     fi
     had="$(newest)"
+    touch "$marks/began"
     set +e
     /usr/local/bin/borg serve --append-only --restrict-to-repository "$place" --storage-quota "${quota}M" --umask 077
     code=$?
@@ -78,7 +80,8 @@ if [ "${1:-}" = "hohenheim-receive" ]; then
     else
         wrote=unfinished
     fi
-    printf '%s %s %s\n' "$(holds)" "$(du -sb "$place" 2>/dev/null | cut -f1)" "$wrote" > "$marks/received"
+    added="$(find "$place/data" -type f -newer "$marks/began" -printf '%s\n' 2>/dev/null | awk '{ sum += $1 } END { printf "%.0f", sum }')"
+    printf '%s %s %s %s\n' "$(holds)" "$(du -sb "$place" 2>/dev/null | cut -f1)" "$wrote" "$added" > "$marks/received"
     exit "$code"
 fi
 

@@ -32,11 +32,39 @@ public final class NothingRuntime implements InstanceRuntime {
         void release(int instanceId) throws IOException;
     }
 
-    private final Release release;
+    /** Whether the server its folders stand on answers. */
+    @FunctionalInterface
+    public interface Answers {
 
-    /** @param release asked before the app counts as stopped, and before it goes */
-    public NothingRuntime(@NonNull Release release) {
+        /** @throws IOException naming why it does not */
+        void require() throws IOException;
+    }
+
+    private final Release release;
+    private final Answers answers;
+
+    /**
+     * @param release asked before the app counts as stopped, and before it goes
+     * @param answers asks the server when somebody must know that it answers
+     */
+    public NothingRuntime(@NonNull Release release, @NonNull Answers answers) {
         this.release = release;
+        this.answers = answers;
+    }
+
+    @Override
+    public void requireAnswers() throws IOException {
+        this.answers.require();
+    }
+
+    /**
+     * AIDEV-NOTE: the record's own word, never "unreachable": the default said that of a runtime that attributes no
+     * workload, and the status sweep then took the whole server's Docker for silent, on the page of every app there
+     * (Daystrom 2026-12-31).
+     */
+    @Override
+    public @NonNull InstanceStatus observedStatus(@NonNull InstanceSpec spec, boolean probe) {
+        return this.status(spec.handle());
     }
 
     @Override

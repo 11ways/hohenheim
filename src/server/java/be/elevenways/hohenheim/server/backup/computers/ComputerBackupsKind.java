@@ -136,7 +136,8 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
     @Override public @NonNull Set<String> supportedRuntimes() { return Set.of(HostModel.RUNTIME_DOCKER); }
 
     @Override public @NonNull InstanceRuntime runtimeFor(@NonNull String serverName) {
-        return new NothingRuntime(instanceId -> BorgPlaceServe.release(instanceId, serverName));
+        return new NothingRuntime(instanceId -> BorgPlaceServe.release(instanceId, serverName),
+            () -> BorgPlaceServe.requireAnswers(serverName));
     }
 
     @Override

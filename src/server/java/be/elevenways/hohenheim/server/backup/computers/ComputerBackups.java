@@ -212,7 +212,6 @@ public final class ComputerBackups {
             return;
         }
         Row place = placeRow(received.instanceId());
-        Long before = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
         boolean began = place == null || place.get(BackupPlaceModel.REPOSITORY_ID) == null;
         Long after = received.bytes();
         if (place == null) {
@@ -232,10 +231,8 @@ public final class ComputerBackups {
             place.set(BackupPlaceModel.LAST_BACKUP_AT, received.until());
         }
         Models.get(BackupPlaceModel.class).save(place);
-        Long added = after == null ? null : before != null ? Long.valueOf(Math.max(0, after - before))
-            : began ? after : null;
         record(received.instanceId(), outcome, address, received.since(), received.until(), received.exitCode(), after,
-            added);
+            received.added());
     }
 
     /** Records a connection that was turned away. */
@@ -538,7 +535,7 @@ public final class ComputerBackups {
         return new ComputerBackupLine(words("when").withArg("at", began),
             words(key).withArg("bytes", added == null ? 0L : added)
                 .withArg("address", address == null ? "?" : address),
-            words("took").withArg("took", Duration.between(began, ended)), served);
+            served ? words("took").withArg("took", Duration.between(began, ended)) : null, served);
     }
 
     static @NonNull Microcopy words(@NonNull String key) {

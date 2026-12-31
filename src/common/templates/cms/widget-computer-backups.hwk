@@ -76,7 +76,11 @@
                     <pl-table-row data-computer-backup={% line.served ? "served" : "refused" %}>
                         <pl-table-cell stackAs="aside">{{ line.when }}</pl-table-cell>
                         <pl-table-cell wide={% true %}>{{ line.arrived }}</pl-table-cell>
+                        {% if line.took != null %}
                         <pl-table-cell label={% t("head_took") %}>{{ line.took }}</pl-table-cell>
+                        {% else %}
+                        <pl-table-cell></pl-table-cell>
+                        {% /if %}
                     </pl-table-row>
                     {% /each %}
                 </pl-table-body>

@@ -167,6 +167,11 @@ public final class BorgPlaceServe implements SshProgram {
         }
     }
 
+    /** @throws IOException naming why the Docker a server's places are served with does not answer */
+    public static void requireAnswers(@NonNull String serverName) throws IOException {
+        BorgHelper.dockerOf(serverName).version();
+    }
+
     /**
      * Lets go of a place: a conversation it has is cut short, and a helper an earlier process left is ended.
      *
@@ -219,10 +224,11 @@ public final class BorgPlaceServe implements SshProgram {
      * @param repositoryId the Borg id the place holds now, null when it holds none or it could not be read
      * @param bytes        what the place holds on disk, null when it could not be read: unknown, never zero
      * @param wrote        what became of what it sent, null when it could not be read
+     * @param added        what Borg wrote into the place over this connection, null when it could not be read
      */
     public record Received(int instanceId, @NonNull Instant since, @NonNull Instant until, boolean whole,
                            @Nullable Integer exitCode, @Nullable String repositoryId, @Nullable Long bytes,
-                           @Nullable Wrote wrote) {
+                           @Nullable Wrote wrote, @Nullable Long added) {
     }
 
     @Override
@@ -393,19 +399,22 @@ public final class BorgPlaceServe implements SshProgram {
         String id = null;
         Long bytes = null;
         Wrote wrote = null;
+        Long added = null;
         try {
             String[] said = new String(docker.getArchiveFile(name, RECEIVED, 1024), StandardCharsets.UTF_8)
                 .strip().split(" ");
-            if (said.length == 3) {
+            if (said.length == 4) {
                 id = said[0];
                 bytes = Long.valueOf(said[1]);
                 wrote = Wrote.ofWord(said[2]);
+                added = Long.valueOf(said[3]);
             }
         } catch (IOException | NumberFormatException unread) {
             Blast.log("BORG: what the place of app", this.place.instanceId(), "holds could not be read -",
                 unread.getMessage());
         }
-        return new Received(this.place.instanceId(), since, Now.instant(), whole, exit, id, bytes, wrote);
+        return new Received(this.place.instanceId(), since, Now.instant(), whole, exit, id, bytes, wrote,
+            added);
     }
 
     private @NonNull Map<String, Object> spec(@NonNull String image) {
