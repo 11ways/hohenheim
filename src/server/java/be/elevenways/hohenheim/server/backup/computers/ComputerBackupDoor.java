@@ -110,11 +110,8 @@ public final class ComputerBackupDoor implements SshService {
                 }
                 yield true;
             }
-            case Offered.Closed closed -> {
-                asSystem(() -> ComputerBackups.turnedAway(closed.instanceId(), Outcome.KEY_ENDED, address));
-                peer.disconnect(say(closed.why(), LocaleChain.empty()));
-                yield false;
-            }
+            // Told why as the answer to its command: Borg never shows what SSH itself says at a disconnect.
+            case Offered.Closed ignored -> true;
             case Offered.Unknown ignored -> false;
             case null -> false;
         };
@@ -131,11 +128,18 @@ public final class ComputerBackupDoor implements SshService {
      */
     @Override
     public @Nullable SshProgram open(@NonNull SshPeer peer, @NonNull SshRequest request) {
-        if (!(request instanceof SshRequest.Command)
-                || !(peer.attached(Offered.class) instanceof Offered.Opens opens)) {
+        if (!(request instanceof SshRequest.Command)) {
             return null;
         }
         String address = peer.address();
+        Offered offered = peer.attached(Offered.class);
+        if (offered instanceof Offered.Closed closed) {
+            asSystem(() -> ComputerBackups.turnedAway(closed.instanceId(), Outcome.KEY_ENDED, address));
+            return BorgPlaceServe.refusing(say(closed.why(), LocaleChain.empty()));
+        }
+        if (!(offered instanceof Offered.Opens opens)) {
+            return null;
+        }
         LocaleChain locales = localesOf(opens.login());
         // Asked now, not at the sign-in: the connection may have stood open since, its key ended meanwhile.
         AtomicReference<SshProgram> program = new AtomicReference<>();
