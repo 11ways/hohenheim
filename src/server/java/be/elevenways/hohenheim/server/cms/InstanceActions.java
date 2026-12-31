@@ -402,6 +402,8 @@ final class InstanceActions {
         return PanelAction.<Row, Void>places(InstanceOperations.CONNECT_COMPUTER, ActionPlacement.ROW,
                 (request, done) -> CmsActionResult.refreshWithToast(
                     HohenheimMicrocopy.COMPUTER_BACKUPS.of("connected_toast")))
+            // On its page the place's own cards hold it (board FO304).
+            .inlineOnRecord(false)
             .inlineInRow(false)
             .confirmation(ConfirmationSpec.of(HohenheimMicrocopy.COMPUTER_BACKUPS.of("connect"),
                 HohenheimMicrocopy.COMPUTER_BACKUPS.of("connect_confirm"),
@@ -414,6 +416,8 @@ final class InstanceActions {
         return PanelAction.<Row, Void>places(InstanceOperations.DISCONNECT_COMPUTER, ActionPlacement.ROW,
                 (request, done) -> CmsActionResult.refreshWithToast(
                     HohenheimMicrocopy.COMPUTER_BACKUPS.of("disconnected_toast")))
+            // On its page the place's own cards hold it (board FO304).
+            .inlineOnRecord(false)
             .inlineInRow(false)
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.COMPUTER_BACKUPS.of("lost_or_stolen"),
                 HohenheimMicrocopy.COMPUTER_BACKUPS.of("lost_confirm"), ActionStyle.DESTRUCTIVE))

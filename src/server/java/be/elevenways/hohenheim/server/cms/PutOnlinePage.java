@@ -156,7 +156,8 @@ public final class PutOnlinePage extends PanelPage {
     public static final PanelAction<Object> COMPUTER = PanelAction.<Object, Integer>placesRun(
             PutOnline.PUT_COMPUTER_ONLINE, ActionPlacement.PAGE)
         .finishedRunOpens(Row.class, place -> null)
-        .confirmation(ConfirmationSpec.generic(HohenheimMicrocopy.PUT_ONLINE.of("continue"), false))
+        .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.PUT_ONLINE.of("continue"))
+            .confirmLabel(HohenheimMicrocopy.PUT_ONLINE.of("continue")).build())
         .offersAnotherRun(PUT_SOMETHING_ELSE, PutOnlinePage::chooser)
         .build();
 
