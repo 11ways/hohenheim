@@ -84,7 +84,8 @@ final class InstanceActions {
             appUpdateAction(false), connectWebhookAction(), consoleCommandAction(), gameAction(), arrangeCardsAction(),
             exposeAction(),
             rollbackAction(),
-            dropKeptReleaseAction(), installAction(), reinstallAction(), captureTemplateAction(), moveVolumesAction(),
+            dropKeptReleaseAction(), installAction(), reinstallAction(), captureTemplateAction(), connectComputerAction(),
+            disconnectComputerAction(), moveVolumesAction(),
             migrateAction(), heldMigrateAction(), destroyWithDataAction(), checkHostAction(), dropOldVolumesAction());
     }
 
@@ -393,6 +394,29 @@ final class InstanceActions {
             .disabledWhen((row, access) -> OwnedInstances.placementReasonOf(row, false, access))
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("move_volumes"),
                 HohenheimMicrocopy.INSTANCE.of("move_volumes_confirm"), ActionStyle.DEFAULT))
+            .build();
+    }
+
+    /** Give a place for backups its computer's key, the dialog naming the address and the key of this Hohenheim. */
+    private static @NonNull PanelAction<Row> connectComputerAction() {
+        return PanelAction.<Row, Void>places(InstanceOperations.CONNECT_COMPUTER, ActionPlacement.ROW,
+                (request, done) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.COMPUTER_BACKUPS.of("connected_toast")))
+            .inlineInRow(false)
+            .confirmation(ConfirmationSpec.of(HohenheimMicrocopy.COMPUTER_BACKUPS.of("connect"),
+                HohenheimMicrocopy.COMPUTER_BACKUPS.of("connect_confirm"),
+                HohenheimMicrocopy.COMPUTER_BACKUPS.of("connect_lead"), ActionStyle.DEFAULT))
+            .build();
+    }
+
+    /** End the key of a computer that is lost or stolen; its backups stay. */
+    private static @NonNull PanelAction<Row> disconnectComputerAction() {
+        return PanelAction.<Row, Void>places(InstanceOperations.DISCONNECT_COMPUTER, ActionPlacement.ROW,
+                (request, done) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.COMPUTER_BACKUPS.of("disconnected_toast")))
+            .inlineInRow(false)
+            .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.COMPUTER_BACKUPS.of("lost_or_stolen"),
+                HohenheimMicrocopy.COMPUTER_BACKUPS.of("lost_confirm"), ActionStyle.DESTRUCTIVE))
             .build();
     }
 

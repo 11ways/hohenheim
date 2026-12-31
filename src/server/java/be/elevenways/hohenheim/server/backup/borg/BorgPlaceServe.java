@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.backup.borg;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
@@ -11,6 +12,7 @@ import be.elevenways.hohenheim.server.runtime.ConsoleStream;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -33,6 +35,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * One connection of a computer that backs up into a place here: {@code borg serve} in a helper container of its own on
@@ -75,13 +78,17 @@ public final class BorgPlaceServe implements SshProgram {
         RuntimeJobs.GROUP.member("borg-place", JobRunnerGroup.StopMode.CANCEL);
 
     private final Place place;
+    private final Function<Microcopy, String> say;
     private final Consumer<Received> seen;
 
     /**
+     * @param say  words a refusal in the language of whoever the computer is
      * @param seen told once per connection that reached Borg, after its helper ended
      */
-    public BorgPlaceServe(@NonNull Place place, @NonNull Consumer<Received> seen) {
+    public BorgPlaceServe(@NonNull Place place, @NonNull Function<Microcopy, String> say,
+                          @NonNull Consumer<Received> seen) {
         this.place = Objects.requireNonNull(place, "place cannot be null");
+        this.say = Objects.requireNonNull(say, "say cannot be null");
         this.seen = Objects.requireNonNull(seen, "seen cannot be null");
     }
 
@@ -118,7 +125,7 @@ public final class BorgPlaceServe implements SshProgram {
     @Override
     public int run(@NonNull SshChannel channel) throws IOException {
         if (!OPEN.add(this.place.instanceId())) {
-            return later(channel, "Another backup of this computer is still running.");
+            return later(channel, this.say.apply(HohenheimMicrocopy.COMPUTER_BACKUPS.of("refused_busy")));
         }
         try {
             return serve(channel);
@@ -143,7 +150,7 @@ public final class BorgPlaceServe implements SshProgram {
             this.endLeft(docker);
         } catch (IOException unready) {
             Blast.log("BORG: the place of app", this.place.instanceId(), "is not served -", unready.getMessage());
-            return later(channel, "The server that holds these backups cannot take them now.");
+            return later(channel, this.say.apply(HohenheimMicrocopy.COMPUTER_BACKUPS.of("refused_unready")));
         }
         Instant since = Now.instant();
         BorgHelper.keep(name);
@@ -253,9 +260,14 @@ public final class BorgPlaceServe implements SshProgram {
                     "ReadOnly", false))));
     }
 
+    /** @return a program that serves nothing and says why, in words already in the reader's language */
+    public static @NonNull SshProgram refusing(@NonNull String words) {
+        return channel -> later(channel, words);
+    }
+
     /** Refuses in words the client's terminal shows. */
     private static int later(@NonNull SshChannel channel, @NonNull String words) throws IOException {
-        channel.err().write((words + " Nothing was changed; try again later.\n").getBytes(StandardCharsets.UTF_8));
+        channel.err().write((words + "\n").getBytes(StandardCharsets.UTF_8));
         channel.err().flush();
         return LATER;
     }

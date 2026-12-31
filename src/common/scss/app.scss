@@ -607,6 +607,17 @@
         }
     }
 
+    // The cards of a place one computer backs up into: size and safety side by side where there is room.
+    .hh-computer-backups {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+        gap: var(--pl-space-md);
+
+        > pl-card:nth-child(n + 3) {
+            grid-column: 1 / -1;
+        }
+    }
+
     .hh-server-overview {
         .hh-overview-card {
             margin-bottom: var(--pl-space-md);

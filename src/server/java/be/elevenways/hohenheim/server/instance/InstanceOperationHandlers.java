@@ -24,6 +24,8 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -104,6 +106,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
@@ -313,6 +316,23 @@ public final class InstanceOperationHandlers {
             });
         // An ISO per drive through its record: each attach puts one more in a drive of its own (an installer and its
         // driver disc), the detach empties them all. A refusal says why in words, never that the app is not there.
+        OperationHandlers.attach(InstanceOperations.CONNECT_COMPUTER).source(SUBJECTS)
+            .applies(ComputerBackupsKind::isPlace)
+            .handle(call -> {
+                UUID account = call.access() == null ? null : call.access().accountId();
+                if (account == null) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computer_key_needs_account"));
+                }
+                ComputerBackups.connect(call.subject(), account, call.input().public_key());
+                return null;
+            });
+        OperationHandlers.attach(InstanceOperations.DISCONNECT_COMPUTER).source(SUBJECTS)
+            .applies(place -> ComputerBackupsKind.isPlace(place)
+                && ComputerBackups.keyOf(place.get(InstanceModel.ID)) != null)
+            .handle(call -> {
+                ComputerBackups.disconnect(instanceId(call));
+                return null;
+            });
         OperationHandlers.attach(InstanceOperations.ATTACH_INSTALL_MEDIA).source(SUBJECTS)
             .applies(InstanceOperationHandlers::bootsInstallMedia)
             .notApplicable(instance -> installMediaRefusal(instance, "install_media_not_a_machine"))

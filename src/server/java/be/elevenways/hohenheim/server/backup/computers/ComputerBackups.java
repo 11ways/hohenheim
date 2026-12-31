@@ -1,0 +1,287 @@
+package be.elevenways.hohenheim.server.backup.computers;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.instance.ComputerBackupLine;
+import be.elevenways.hohenheim.instance.ComputerBackupsView;
+import be.elevenways.hohenheim.model.BackupConnectionModel;
+import be.elevenways.hohenheim.model.BackupConnectionModel.Outcome;
+import be.elevenways.hohenheim.model.BackupPlaceKeyModel;
+import be.elevenways.hohenheim.model.BackupPlaceModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.backup.borg.BorgPlaceServe;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.auth.model.SshKeyModel;
+import be.elevenways.zenit.auth.model.SshKeyPrincipal;
+import be.elevenways.zenit.auth.server.SshKeys;
+import be.elevenways.zenit.common.orm.RecordRef;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
+import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.sftp.server.SftpHostKeys;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Other computers that back up into Hohenheim: the server switch, the key of each computer, what a connection is
+ * served and what was seen of it.
+ *
+ * AIDEV-NOTE: Hohenheim never holds a passphrase, so nothing here says that a backup is good: it says what arrived.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class ComputerBackups {
+
+    /** The login name of the door; the key says which place. */
+    public static final String LOGIN = "backup";
+
+    /** How long a connection is remembered. */
+    private static final Duration REMEMBERED = Duration.ofDays(400);
+
+    /** How many connections the page shows. */
+    private static final int SHOWN = 20;
+
+    private ComputerBackups() {
+    }
+
+    /** What a connection comes to: the place it is served, or why it is turned away. */
+    public sealed interface Admission {
+
+        record Admitted(BorgPlaceServe.@NonNull Place place) implements Admission {}
+
+        record Refused(@NonNull Microcopy words) implements Admission {}
+    }
+
+    /** @return whether the server takes backups of other computers */
+    public static boolean taken(@NonNull Row server) {
+        return Boolean.TRUE.equals(server.get(HostModel.TAKES_BACKUPS));
+    }
+
+    /** @return whether any server here does, so the door must be open */
+    public static boolean takenAnywhere() {
+        return Models.get(HostModel.class).find().where(HostModel.TAKES_BACKUPS.eq(true)).count() > 0;
+    }
+
+    /** @return the record a place's keys are bound to */
+    static @NonNull RecordRef recordOf(int instanceId) {
+        return RecordRef.of(InstanceModel.MODEL_ID, instanceId);
+    }
+
+    /**
+     * Gives a place the key of its computer; the key it had is ended, its backups stay.
+     *
+     * @param account whose key it becomes: closed with that account
+     */
+    public static void connect(@NonNull Row place, @NonNull UUID account, @Nullable String publicKey) {
+        int instanceId = place.get(InstanceModel.ID);
+        Models.get(BackupPlaceKeyModel.class).getResolvedDatasource().withTransaction(tx -> {
+            Row key = SshKeys.bind(account, recordOf(instanceId), InstanceModel.nameOf(place), publicKey);
+            String fingerprint = key.get(SshKeyModel.FINGERPRINT);
+            BackupPlaceKeyModel keys = Models.get(BackupPlaceKeyModel.class);
+            keys.find().where(BackupPlaceKeyModel.FINGERPRINT.eq(fingerprint)).delete();
+            Row known = keys.createEmptyRow();
+            known.set(BackupPlaceKeyModel.INSTANCE_ID, instanceId);
+            known.set(BackupPlaceKeyModel.FINGERPRINT, fingerprint);
+            known.set(BackupPlaceKeyModel.CREATED_AT, Now.instant());
+            keys.save(known);
+        });
+    }
+
+    /** Ends the key of a place's computer at once. */
+    public static void disconnect(int instanceId) {
+        SshKeys.endBound(recordOf(instanceId));
+    }
+
+    /** @return the key that opens the place now, null for none */
+    public static @Nullable Row keyOf(int instanceId) {
+        for (Row key : SshKeys.boundTo(recordOf(instanceId))) {
+            if (key.get(SshKeyModel.ENDED_AT) == null) {
+                return key;
+            }
+        }
+        return null;
+    }
+
+    /** @return whether the key a connection signed in with is still the place's */
+    static boolean keyStillOpens(int instanceId, @NonNull SshKeyPrincipal login) {
+        Row key = keyOf(instanceId);
+        return key != null && login.keyId().equals(key.get(SshKeyModel.ID));
+    }
+
+    /** @return the place that once had a key with this fingerprint, null for one nobody ever gave a place */
+    static @Nullable Integer placeOfFormerKey(@NonNull String fingerprint) {
+        Row known = Models.get(BackupPlaceKeyModel.class).find()
+            .where(BackupPlaceKeyModel.FINGERPRINT.eq(fingerprint)).first();
+        return known == null ? null : known.get(BackupPlaceKeyModel.INSTANCE_ID);
+    }
+
+    /**
+     * Judges one connection of a computer whose key opens this place.
+     *
+     * AIDEV-NOTE: every answer that is not a plain yes turns it away and changes nothing: a computer tries again, and
+     * a backup taken where its folder is unknown could begin a second, empty history beside the real one.
+     */
+    static @NonNull Admission admit(int instanceId) {
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
+        if (app == null || !ComputerBackupsKind.isPlace(app)) {
+            return refused("refused_gone");
+        }
+        Row server = Models.get(HostModel.class).findById(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
+        if (server == null || !taken(server)) {
+            return refused("refused_server_off");
+        }
+        if (!InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))) {
+            return refused("refused_stopped");
+        }
+        List<Row> folders = InstanceVolumes.declaredFor(instanceId);
+        if (folders.size() != 1) {
+            return refused("refused_unready");
+        }
+        String serverName = server.get(HostModel.NAME);
+        StorageAreas.Area area = StorageAreas.ofVolume(folders.getFirst(), server);
+        DiskSpace room = StorageAreas.spaceOf(server, area);
+        if (room == null) {
+            return refused("refused_unready");
+        }
+        if (room.freeBytes() < DatabaseBackups.DUMP_FREE_RESERVE_BYTES) {
+            return refused("refused_no_room");
+        }
+        Row known = placeRow(instanceId);
+        return new Admission.Admitted(new BorgPlaceServe.Place(instanceId, serverName,
+            InstanceVolumes.hostPathOf(folders.getFirst(), serverName),
+            ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)),
+            known == null ? null : known.get(BackupPlaceModel.REPOSITORY_ID)));
+    }
+
+    private static Admission.@NonNull Refused refused(@NonNull String key) {
+        return new Admission.Refused(HohenheimMicrocopy.COMPUTER_BACKUPS.of(key));
+    }
+
+    private static @Nullable Row placeRow(int instanceId) {
+        return Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(instanceId)).first();
+    }
+
+    /** Records what Hohenheim saw of a connection Borg answered, the place's Borg id at the first that left one. */
+    static void received(BorgPlaceServe.@NonNull Received received, @Nullable String address) {
+        Row place = placeRow(received.instanceId());
+        Long before = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
+        boolean began = place == null || place.get(BackupPlaceModel.REPOSITORY_ID) == null;
+        Long after = received.bytes();
+        if (place == null) {
+            place = Models.get(BackupPlaceModel.class).createEmptyRow();
+            place.set(BackupPlaceModel.INSTANCE_ID, received.instanceId());
+        }
+        if (began && received.repositoryId() != null) {
+            place.set(BackupPlaceModel.REPOSITORY_ID, received.repositoryId());
+        }
+        if (after != null) {
+            place.set(BackupPlaceModel.HELD_BYTES, after);
+        }
+        Models.get(BackupPlaceModel.class).save(place);
+        Long added = after == null ? null : before != null ? Long.valueOf(Math.max(0, after - before))
+            : began ? after : null;
+        record(received.instanceId(), Outcome.SERVED, address, received.since(), received.until(),
+            received.exitCode() < 0 ? null : received.exitCode(), after, added);
+    }
+
+    /** Records a connection that was turned away. */
+    static void turnedAway(int instanceId, @NonNull Outcome outcome, @Nullable String address) {
+        Instant now = Now.instant();
+        record(instanceId, outcome, address, now, now, null, null, null);
+    }
+
+    private static void record(int instanceId, @NonNull Outcome outcome, @Nullable String address,
+                               @NonNull Instant began, @NonNull Instant ended, @Nullable Integer exitCode,
+                               @Nullable Long held, @Nullable Long added) {
+        BackupConnectionModel connections = Models.get(BackupConnectionModel.class);
+        Row row = connections.createEmptyRow();
+        row.set(BackupConnectionModel.INSTANCE_ID, instanceId);
+        row.set(BackupConnectionModel.OUTCOME, outcome.token());
+        row.set(BackupConnectionModel.ADDRESS, address);
+        row.set(BackupConnectionModel.BEGAN_AT, began);
+        row.set(BackupConnectionModel.ENDED_AT, ended);
+        row.set(BackupConnectionModel.EXIT_CODE, exitCode);
+        row.set(BackupConnectionModel.HELD_BYTES, held);
+        row.set(BackupConnectionModel.ADDED_BYTES, added);
+        connections.save(row);
+        connections.find().where(BackupConnectionModel.INSTANCE_ID.eq(instanceId))
+            .where(BackupConnectionModel.BEGAN_AT.lt(ended.minus(REMEMBERED))).delete();
+    }
+
+    /** Forgets what is known of a place whose folder went for good, its computer's key ended with it. */
+    public static void forget(int instanceId) {
+        disconnect(instanceId);
+        Models.get(BackupConnectionModel.class).find().where(BackupConnectionModel.INSTANCE_ID.eq(instanceId))
+            .delete();
+        Models.get(BackupPlaceKeyModel.class).find().where(BackupPlaceKeyModel.INSTANCE_ID.eq(instanceId))
+            .delete();
+        Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(instanceId)).delete();
+    }
+
+    /** @return the page of one place */
+    public static @NonNull ComputerBackupsView view(@NonNull Row app) {
+        int instanceId = app.get(InstanceModel.ID);
+        long limit = ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)) * 1_000_000;
+        Row place = placeRow(instanceId);
+        Long held = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
+        Microcopy used = held == null ? words("size_nothing").withArg("limit", limit)
+            : words("size_used").withArg("used", held).withArg("limit", limit);
+        Row server = Models.get(HostModel.class).findById(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
+        String serverName = server == null ? "" : HostModel.labelOf(server.get(HostModel.ID));
+        List<Microcopy> safe = List.of(words("safe_adds"), words("safe_removed"),
+            words("safe_one_copy").withArg("server", serverName));
+
+        List<ComputerBackupLine> arrived = new ArrayList<>();
+        // What only looked (a list, a check of the computer's) added nothing and is no backup.
+        for (Row row : Models.get(BackupConnectionModel.class).find()
+                .where(BackupConnectionModel.INSTANCE_ID.eq(instanceId))
+                .where(Criteria.or(BackupConnectionModel.OUTCOME.ne(Outcome.SERVED.token()),
+                    BackupConnectionModel.ADDED_BYTES.isNull(), BackupConnectionModel.ADDED_BYTES.gt(0L)))
+                .orderBy(BackupConnectionModel.BEGAN_AT, SortOrder.DESC).limit(SHOWN).all()) {
+            arrived.add(line(row));
+        }
+        Row key = keyOf(instanceId);
+        return new ComputerBackupsView(held == null ? null : (int) Math.min(100, held * 100 / limit), used, safe,
+            arrived, addressOf(), SftpHostKeys.fingerprint(), key == null ? null : key.get(SshKeyModel.FINGERPRINT),
+            words(key == null ? "key_none" : "key_opens"));
+    }
+
+    /** @return the address Borg on a computer is given */
+    public static @NonNull String addressOf() {
+        return "ssh://" + LOGIN + "@" + HohenheimSftp.doorAddress() + "/./" + ComputerBackupsKind.FOLDER;
+    }
+
+    private static @NonNull ComputerBackupLine line(@NonNull Row row) {
+        Instant began = row.get(BackupConnectionModel.BEGAN_AT);
+        Instant ended = row.get(BackupConnectionModel.ENDED_AT);
+        String outcome = row.get(BackupConnectionModel.OUTCOME);
+        Long added = row.get(BackupConnectionModel.ADDED_BYTES);
+        Integer exit = row.get(BackupConnectionModel.EXIT_CODE);
+        String address = row.get(BackupConnectionModel.ADDRESS);
+        boolean served = Outcome.SERVED.token().equals(outcome);
+        String key = !served ? Outcome.KEY_ENDED.token().equals(outcome) ? "arrived_key_ended" : "arrived_refused"
+            : added == null ? "arrived_unknown" : exit == null || exit != 0 ? "arrived_stopped" : "arrived";
+        return new ComputerBackupLine(words("when").withArg("at", began),
+            words(key).withArg("bytes", added == null ? 0L : added)
+                .withArg("address", address == null ? "?" : address),
+            words("took").withArg("took", Duration.between(began, ended)), served);
+    }
+
+    static @NonNull Microcopy words(@NonNull String key) {
+        return HohenheimMicrocopy.COMPUTER_BACKUPS.of(key);
+    }
+}

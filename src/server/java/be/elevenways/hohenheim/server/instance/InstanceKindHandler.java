@@ -118,6 +118,14 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     }
 
     /**
+     * Whether an app of this kind runs nothing at all: it is its folders and its record ({@code NothingRuntime}), so
+     * no surface offers what only a workload has, and it takes no memory.
+     */
+    default boolean runsNothing() {
+        return false;
+    }
+
+    /**
      * How a record of this kind deploys the git source its settings carry; a release-managed kind builds a release,
      * any other carries none unless it says so.
      */

@@ -569,6 +569,23 @@ public class HostModel extends Model {
             .build());
 
     /**
+     * Whether other computers may back up to this server (ComputerBackups), off on every server until an administrator
+     * switches it on.
+     */
+    public static final BooleanField TAKES_BACKUPS = SCHEMA.addField(
+        BooleanField.builder("takes_backups").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("takes_backups"))
+            .help(HohenheimMicrocopy.HELP.of("takes_backups"))
+            .build());
+
+    /** The storage area, by its name or mount point, where new places for backups go; null lets Hohenheim pick. */
+    public static final StringField BACKUPS_AREA = SCHEMA.addField(
+        StringField.builder().name("backups_area").nullable(true)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("backups_area"))
+            .help(HohenheimMicrocopy.HELP.of("backups_area"))
+            .build());
+
+    /**
      * Whether Hohenheim installs the security updates of this server's operating system every night (SystemUpdates);
      * null, the state of every server nobody switched, is ON (Jelle 2026-12-28).
      */

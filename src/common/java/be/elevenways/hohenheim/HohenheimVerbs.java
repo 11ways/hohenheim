@@ -165,6 +165,14 @@ public final class HohenheimVerbs {
     public static final OperationVerb CREATE_FROM_TEMPLATE = OperationVerb.declare(HohenheimVerbs.class,
         "create_from_template", Effect.WRITES);
 
+    /** Gives the subject (a place for backups) the key of the computer that backs up into it. */
+    public static final OperationVerb CONNECT_COMPUTER = OperationVerb.declare(HohenheimVerbs.class,
+        "connect_computer", Effect.WRITES);
+
+    /** Ends the key of the computer that backs up into the subject; its backups stay. */
+    public static final OperationVerb DISCONNECT_COMPUTER = OperationVerb.declare(HohenheimVerbs.class,
+        "disconnect_computer", Effect.WRITES);
+
     /** Puts a new service online from the subject (a template), reached on its ports. */
     public static final OperationVerb PUT_SERVICE_ONLINE = OperationVerb.declare(HohenheimVerbs.class,
         "put_service_online", Effect.WRITES);

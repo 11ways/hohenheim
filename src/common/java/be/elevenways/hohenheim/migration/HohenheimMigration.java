@@ -52,7 +52,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * day's join), after M011_SharedRowsRetakenWithoutSecrets, which two test servers applied with
  * M010_GamePagesAndProjects on 2026-11-29 (M009_StorageChoices, Jelle's approval of 2026-11-28, starfleet applied on
  * 2026-11-28 12:52); robbedoes and kuifje still hold M001 to M008 and apply the rest at their next deploy.
- * M033_SystemUpdates is the one open migration, which stays open until a live deploy publishes it.
+ * M035_BackupPlaces is the one open migration, which stays open until a live deploy publishes it.
  * MigrationIntegrityTest pins the list and that a migration at or below MigrationIntegrityTest.DEPLOYED_THROUGH is
  * never edited: a deploy that applies a new open migration raises PUBLISHED and pins it in the same commit, or the
  * open migration stays editable while installs already recorded it.
@@ -66,9 +66,9 @@ public abstract class HohenheimMigration extends Migration {
     @NonNull
     public static final String STREAM = "be.elevenways.hohenheim";
 
-    /** The version a Hohenheim host recorded last (M033, on the live servers since 2026-12-29). */
+    /** The version a Hohenheim host recorded last (M034, on the live servers since 2026-12-31). */
     @NonNull
-    public static final String PUBLISHED = "2026_12_29_000001";
+    public static final String PUBLISHED = "2026_12_30_000001";
 
     protected HohenheimMigration(@NonNull String version, @NonNull String name) {
         super(version, name);

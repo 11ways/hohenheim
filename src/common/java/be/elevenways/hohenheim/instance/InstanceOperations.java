@@ -33,6 +33,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.ListField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.widget.common.arrange.WidgetArrangeView;
@@ -887,6 +888,47 @@ public final class InstanceOperations {
     /** The install-media attach's input: the ISO volume's name on the record's host. */
     public record InstallMediaInput(@Nullable String installMedia) {
     }
+
+    /** The public half of the key a computer backs up with, as its .pub file holds it. */
+    public static final TextField COMPUTER_KEY = TextField.builder().name("public_key")
+        .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("public_key"))
+        .help(HohenheimMicrocopy.COMPUTER_BACKUPS.of("public_key_help"))
+        .required()
+        .build();
+
+    /** Connects a computer to its place for backups: its key opens that place alone, and ends the one before it. */
+    public static final Operation<Row, ComputerKeyInput, Void> CONNECT_COMPUTER =
+        Operation.declare(HohenheimIds.id("connect_computer"))
+            .happened(OperationSentences.of("connect_computer"))
+            .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("connect"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("connect_computer_description"))
+            .icon(Icon.of("laptop"))
+            .one(INSTANCE)
+            .verb(HohenheimVerbs.CONNECT_COMPUTER)
+            .gate(gate(HohenheimCapabilities.BACKUPS))
+            .input(OperationInput.of(FormSpec.builder().add(COMPUTER_KEY).build(), ComputerKeyInput.class,
+                values -> new ComputerKeyInput(values.get(COMPUTER_KEY))))
+            .command(COMMAND_FACET)
+            .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
+
+    /** The key a computer is connected with. */
+    public record ComputerKeyInput(@Nullable String public_key) {
+    }
+
+    /** Ends a computer's key at once, for one that is lost or stolen; every backup it made stays. */
+    public static final Operation<Row, Void, Void> DISCONNECT_COMPUTER =
+        Operation.declare(HohenheimIds.id("disconnect_computer"))
+            .happened(OperationSentences.of("disconnect_computer"))
+            .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("lost_or_stolen"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("disconnect_computer_description"))
+            .icon(Icon.of("ban"))
+            .one(INSTANCE)
+            .verb(HohenheimVerbs.DISCONNECT_COMPUTER)
+            .gate(gate(HohenheimCapabilities.BACKUPS))
+            .command(COMMAND_FACET)
+            .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
 
     /**
      * Takes every ISO out of the machine's drives (the cdrom devices go, the ISO volumes stay on the host): the way to

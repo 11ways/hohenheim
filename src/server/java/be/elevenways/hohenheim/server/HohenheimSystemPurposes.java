@@ -36,6 +36,8 @@ public final class HohenheimSystemPurposes {
     public static final @NonNull SystemPurpose BAN_WRITER = declare("ban_writer");
     public static final @NonNull SystemPurpose NFT_RESYNC = declare("nft_resync");
     public static final @NonNull SystemPurpose DNS_NOTIFY = declare("dns_notify");
+    /** What was seen of a computer that backs up here, whose key opens its place and carries no rights. */
+    public static final @NonNull SystemPurpose COMPUTER_BACKUPS = declare("computer_backups");
     /** A host probe: the heartbeat, a failure and the quarantine a changed host key stamps. */
     public static final @NonNull SystemPurpose HOST_PROBE = declare("host_probe");
     /** The DNS server thread stamping a peer link's last transfer. */

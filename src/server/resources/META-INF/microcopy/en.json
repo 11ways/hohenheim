@@ -7477,38 +7477,7 @@
       "case": "sentence"
     }
   ],
-  "backups": [{"text": "Backups", "scope": "form_section"}, 
-    {
-      "text": "Backups",
-      "scope": "capability"
-    },
-    {
-      "text": "Backups",
-      "scope": "instance"
-    },
-    {
-      "text": "Backups",
-      "scope": "database_overview"
-    },
-    {
-      "text": ".match {$count :integer}\none {{1 backup}}\n* {{{$count :integer} backups}}",
-      "scope": "count"
-    },
-    {
-      "text": "Backup keeper",
-      "scope": "capability",
-      "target": "holder"
-    },
-    {
-      "text": "backups",
-      "scope": "capability",
-      "case": "sentence"
-    },
-    {
-      "text": "Backups",
-      "scope": "instance_overview"
-    }
-  ],
+  "backups": [{"text": "Backups", "scope": "form_section"}, {"text": "Backups", "scope": "capability"}, {"text": "Backups", "scope": "instance"}, {"text": "Backups", "scope": "database_overview"}, {"text": ".match {$count :integer}\none {{1 backup}}\n* {{{$count :integer} backups}}", "scope": "count"}, {"text": "Backup keeper", "scope": "capability", "target": "holder"}, {"text": "backups", "scope": "capability", "case": "sentence"}, {"text": "Backups", "scope": "instance_overview"}, {"text": "Backups", "scope": "computer_backups"}],
   "backup_target": {
     "text": "Backup target",
     "scope": "hohenheim_field"
@@ -8739,10 +8708,7 @@
     "text": "Metrics",
     "scope": "instance"
   },
-  "size": {
-    "text": "Size",
-    "scope": "instance_files"
-  },
+  "size": [{"text": "Size", "scope": "instance_files"}, {"text": "Size", "scope": "computer_backups"}],
   "actions": {
     "text": "Actions",
     "scope": "instance_files"
@@ -17964,10 +17930,7 @@
     "text": "Headers",
     "scope": "form_section"
   },
-  "address_lead": {
-    "text": "Serves {$app}. {$reach} {$https}",
-    "scope": "site_domains"
-  },
+  "address_lead": [{"text": "Serves {$app}. {$reach} {$https}", "scope": "site_domains"}, {"text": "Give Borg on that computer this address:", "scope": "computer_backups"}],
   "state_column": [
     {
       "text": "State",
@@ -20347,7 +20310,7 @@
   "purpose_rcon": {"scope": "port_purpose", "text": "Remote console"},
   "purpose_voice": {"scope": "port_purpose", "text": "Voice"},
   "purpose_other": {"scope": "port_purpose", "text": "Other"},
-  "connect": {"scope": "instance_overview", "text": "Connect to"},
+  "connect": [{"scope": "instance_overview", "text": "Connect to"}, {"text": "Connect the computer", "scope": "computer_backups"}],
   "game_address_set": {"scope": "instance_overview", "text": "Give it a game address"},
   "game_address_change": {"scope": "instance_overview", "text": "Change game address"},
   "owner_quota": {"scope": "instance_overview", "text": "Owner's quota"},
@@ -22680,7 +22643,7 @@
   "share": {"text": "{$share :percent} of requests", "scope": "traffic_screen"},
   "traffic_count": {"text": "{$count :number}", "scope": "traffic_screen"},
   "bytes": {"text": "{$bytes :bytes}", "scope": "traffic_screen"},
-  "took": {"text": "{$took :duration style=timing}", "scope": "traffic_screen"},
+  "took": [{"text": "{$took :duration style=timing}", "scope": "traffic_screen"}, {"text": "{$took :duration style=hours precision=second}", "scope": "computer_backups"}],
   "no_value": {"text": "-", "scope": "traffic_screen"},
   "queries_tab": {"text": "Queries", "scope": "dns_zone_queries"},
   "queries_zones_served": {"text": ".match {$count :integer}\none {{This server answers for 1 zone; each zone has this tab.}}\n* {{This server answers for {$count :integer} zones; each zone has this tab.}}", "scope": "dns_zone_queries"},
@@ -29230,5 +29193,57 @@
   "act_open_shared_folder": {"text": "Open the shared folder", "scope": "attention_action"},
   "shared_folder_refused_subject": {"text": "{$app} cannot write in shared folder {$folder} on {$server}", "scope": "alert"},
   "shared_folder_written": {"text": "An app writes in its shared folder again", "scope": "notification_event"},
-  "shared_folder_written_subject": {"text": "{$app} writes in shared folder {$folder} on {$server} again", "scope": "alert"}
+  "shared_folder_written_subject": {"text": "{$app} writes in shared folder {$folder} on {$server} again", "scope": "alert"},
+  "computer_backups": [{"text": "Backups of a computer", "scope": "instance_kind"}, {"text": "A laptop, a desktop or a server somewhere else sends its backups here. Nothing runs.", "scope": "instance_kind_description"}],
+  "group_backups": {"text": "A place for backups", "scope": "put_online"},
+  "takes_backups": [{"text": "Computers may back up to this server", "scope": "hohenheim_field"}, {"text": "Laptops, desktops and servers somewhere else can then get a place for their backups here, reached at Hohenheim's SSH port. Off on every server until someone switches it on; switched off again, what is here stays and new backups are refused.", "scope": "help"}],
+  "backups_area": [{"text": "New places for backups go to", "scope": "hohenheim_field"}, {"text": "The name or mount point of one of this server's storage areas. Empty: Hohenheim picks one that can take snapshots.", "scope": "help"}],
+  "size_limit_gb": [{"text": "Size limit, in GB", "scope": "hohenheim_field"}, {"text": "A backup that would pass it is refused; what is already here stays and can be restored. It can be changed at any time.", "scope": "help"}],
+  "computer_backups_server_off": {"text": "Server {$server} takes no backups of other computers. An administrator switches that on in its configuration.", "scope": "violations"},
+  "computer_backups_switch": {"text": "Whether computers may back up to this server is true or false.", "scope": "violations"},
+  "computer_key_needs_account": {"text": "A computer is connected by somebody who is signed in: the key becomes theirs.", "scope": "violations"},
+  "connect_computer_description": {"text": "Gives a place for backups the public SSH key of the computer that backs up into it. The key opens that place alone, and the key it had before stops working at once.", "scope": "hohenheim"},
+  "disconnect_computer_description": {"text": "Ends the key of the computer that backs up into this place, at once: for one that is lost or stolen. Every backup it made stays.", "scope": "hohenheim"},
+  "public_key": {"text": "The computer's public SSH key", "scope": "computer_backups"},
+  "public_key_help": {"text": "It opens this place and nothing else: no files, no command line.", "scope": "computer_backups"},
+  "connect_confirm": {"text": "Add the key", "scope": "computer_backups"},
+  "connect_lead": {"text": "For someone who runs Borg (1.2 to 1.4) on that computer. The page of this place shows the address to give it. A key this place already had stops working.", "scope": "computer_backups"},
+  "connected_toast": {"text": "The computer can back up here now.", "scope": "computer_backups"},
+  "lost_or_stolen": {"text": "Lost or stolen", "scope": "computer_backups"},
+  "lost_confirm": {"text": "The computer's key stops working at once. Its backups stay, and another computer can be connected.", "scope": "computer_backups"},
+  "disconnected_toast": {"text": "The computer's key no longer opens this place.", "scope": "computer_backups"},
+  "size_nothing": {"text": "Nothing arrived yet, of {$limit :bytes base=decimal} at most", "scope": "computer_backups"},
+  "size_used": {"text": "{$used :bytes base=decimal} of {$limit :bytes base=decimal}", "scope": "computer_backups"},
+  "safe": {"text": "How safe it is", "scope": "computer_backups"},
+  "safe_adds": {"text": "This computer can add backups. It cannot remove one for good.", "scope": "computer_backups"},
+  "safe_removed": {"text": "What it removes stays on the disk and counts towards the size.", "scope": "computer_backups"},
+  "safe_one_copy": {"text": "One copy, on {$server}. If the disks of {$server} are lost, so are these backups.", "scope": "computer_backups"},
+  "head_when": {"text": "When", "scope": "computer_backups"},
+  "head_arrived": {"text": "Arrived", "scope": "computer_backups"},
+  "head_took": {"text": "Took", "scope": "computer_backups"},
+  "when": {"text": "{$at :datetime day=recent style=numeric}", "scope": "computer_backups"},
+  "arrived": {"text": "{$bytes :bytes base=decimal}, from {$address}", "scope": "computer_backups"},
+  "arrived_stopped": {"text": "{$bytes :bytes base=decimal}, from {$address}, stopped before its end", "scope": "computer_backups"},
+  "arrived_unknown": {"text": "From {$address}; how much could not be measured", "scope": "computer_backups"},
+  "arrived_refused": {"text": "Refused, from {$address}", "scope": "computer_backups"},
+  "arrived_key_ended": {"text": "Refused, from {$address}: its key was ended", "scope": "computer_backups"},
+  "nothing_yet": {"text": "No backup arrived yet.", "scope": "computer_backups"},
+  "cannot_open": {"text": "Hohenheim cannot open these backups or name a file in them: the passphrase is on the computer. This is what arrived, not whether a backup finished.", "scope": "computer_backups"},
+  "computer_key": {"text": "The computer's key", "scope": "computer_backups"},
+  "key_none": {"text": "No key opens this place yet: connect the computer.", "scope": "computer_backups"},
+  "key_opens": {"text": "Opens this place and nothing else.", "scope": "computer_backups"},
+  "copy_address": {"text": "Copy the address", "scope": "computer_backups"},
+  "host_key_lead": {"text": "Hohenheim's own key, which Borg asks to trust the first time:", "scope": "computer_backups"},
+  "own_borg": {"text": "Make the repository there yourself (Borg 1.2 to 1.4) and keep its passphrase. If the computer is lost and nobody has the passphrase, nobody can open these backups.", "scope": "computer_backups"},
+  "refused_gone": {"text": "This place for backups is no longer here.", "scope": "computer_backups"},
+  "refused_server_off": {"text": "This server takes no backups of computers now. Nothing was changed.", "scope": "computer_backups"},
+  "refused_stopped": {"text": "This place is stopped in Hohenheim. Nothing was changed.", "scope": "computer_backups"},
+  "refused_unready": {"text": "The server that holds these backups cannot take them now. Nothing was changed; try again later.", "scope": "computer_backups"},
+  "refused_no_room": {"text": "The disk with these backups is too full for a new one. What is there is whole.", "scope": "computer_backups"},
+  "refused_busy": {"text": "Another backup of this computer is still running. Nothing was changed; try again later.", "scope": "computer_backups"},
+  "refused_key_ended": {"text": "This computer's key was ended in Hohenheim. Its backups are still there.", "scope": "computer_backups"},
+  "refused_key_ended_on": {"text": "This computer's key was ended in Hohenheim on {$at :date style=numeric}. Its backups are still there.", "scope": "computer_backups"},
+  "refused_account": {"text": "The account that connected this computer is closed. Its backups are still there.", "scope": "computer_backups"},
+  "connect_computer": {"text": "{$actor} connected a computer to {$subject}", "scope": "hohenheim", "target": "happened"},
+  "disconnect_computer": {"text": "{$actor} ended the key of the computer of {$subject}", "scope": "hohenheim", "target": "happened"}
 }

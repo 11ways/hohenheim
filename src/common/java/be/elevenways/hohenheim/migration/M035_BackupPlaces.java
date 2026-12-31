@@ -1,0 +1,72 @@
+package be.elevenways.hohenheim.migration;
+
+import be.elevenways.zenit.common.orm.datasource.ColumnType;
+import be.elevenways.zenit.common.orm.migration.MigrationBuilder;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+import java.util.List;
+
+/**
+ * The schema changes after M034_KeptServers.
+ *
+ * AIDEV-NOTE: OPEN until a deploy applies it. Each lane adds its own block to up() and down(), kept separable.
+ *
+ * Backups of other computers (lane hh-backup, 2026-12-31): whether a server takes them, off on every server there is,
+ * and on which storage area; what is known of each place and what was seen of each connection.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class M035_BackupPlaces extends HohenheimMigration {
+
+    public M035_BackupPlaces() {
+        super("2026_12_31_000001", "backup_places");
+    }
+
+    @Override
+    public void up(@NonNull MigrationBuilder builder) {
+        // Backups of other computers (lane hh-backup, 2026-12-31).
+        builder.alterTable("servers", table -> {
+            table.addColumn("takes_backups", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.addColumn("backups_area", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+        });
+        builder.createTable("backup_places", table -> {
+            table.id();
+            table.addColumn("instance_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("repository_id", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("held_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.unique("backup_places_instance_unique", List.of("instance_id"));
+        });
+        builder.createTable("backup_place_keys", table -> {
+            table.id();
+            table.addColumn("instance_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("fingerprint", ColumnType.STRING, column -> column.nullable(false).maxLength(128));
+            table.addColumn("created_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.unique("backup_place_keys_fingerprint_unique", List.of("fingerprint"));
+        });
+        builder.createTable("backup_connections", table -> {
+            table.id();
+            table.addColumn("instance_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("outcome", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("began_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("ended_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("exit_code", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("held_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("added_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addIndex("backup_connections_instance_index", List.of("instance_id", "began_at"));
+        });
+    }
+
+    @Override
+    public void down(@NonNull MigrationBuilder builder) {
+        // Backups of other computers (lane hh-backup, 2026-12-31).
+        builder.dropTable("backup_connections");
+        builder.dropTable("backup_place_keys");
+        builder.dropTable("backup_places");
+        builder.alterTable("servers", table -> {
+            table.dropColumn("backups_area");
+            table.dropColumn("takes_backups");
+        });
+    }
+}

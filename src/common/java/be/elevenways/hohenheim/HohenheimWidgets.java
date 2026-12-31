@@ -75,6 +75,10 @@ public final class HohenheimWidgets {
         HohenheimTemplateIds.WIDGET_INSTANCE_ENDPOINTS,
         HohenheimMicrocopy.INSTANCE_OVERVIEW.of("endpoint"), "plug");
 
+    /** The page of a place one computer backs up into. */
+    public static final DisplayWidget COMPUTER_BACKUPS = register("computer_backups",
+        HohenheimTemplateIds.WIDGET_COMPUTER_BACKUPS, HohenheimMicrocopy.COMPUTER_BACKUPS.of("backups"), "laptop");
+
     /**
      * An instance's live memory and CPU on its overview: the element that draws them holds the live stats link while
      * the overview is open, so the page reads on its own instead of only while a Metrics tab is open somewhere.

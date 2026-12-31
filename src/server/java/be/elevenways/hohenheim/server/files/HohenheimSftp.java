@@ -13,6 +13,8 @@ import be.elevenways.zenit.sftp.server.SftpSessionInfo;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackupDoor;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.ClusterSftp;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
@@ -71,6 +73,8 @@ public final class HohenheimSftp {
     private static final String TOGGLED = "hohenheim.sftp.toggled";
 
     private static @Nullable SftpServer running;
+    /** Whether what runs offers files, or only the door of the computers that back up here. */
+    private static boolean files;
     private static @Nullable String failure;
     private static boolean installed;
 
@@ -99,6 +103,10 @@ public final class HohenheimSftp {
         }
         Boolean on = row.get(HostModel.SERVES_SFTP);
         Row stored = row.get(HostModel.ID) == null ? null : StoredRows.of(Models.get(HostModel.class), row);
+        // The port also opens for the computers that back up here, whichever server of this Hohenheim takes them.
+        if (ComputerBackups.taken(row) != (stored != null && ComputerBackups.taken(stored))) {
+            context.setAttribute(TOGGLED, Boolean.TRUE);
+        }
         Boolean was = stored == null ? null : stored.get(HostModel.SERVES_SFTP);
         if (Objects.equals(on, was)) {
             return;
@@ -138,9 +146,14 @@ public final class HohenheimSftp {
         return Models.get(HostModel.class).findByName(HostModel.LOCAL_HOST_NAME);
     }
 
-    /** @return the configured port while SFTP is switched on, the one the SSH ban rule also covers; null when off */
+    /** @return whether the port must be open: for files, or for computers that back up here */
+    private static boolean wanted() {
+        return switchedOn() || ComputerBackups.takenAnywhere();
+    }
+
+    /** @return the configured port while it is open for anything, which the SSH ban rule also covers; null when shut */
     public static @Nullable Integer enabledPort() {
-        if (!switchedOn()) {
+        if (!wanted()) {
             return null;
         }
         int port = valueOf(HohenheimSettings.Sftp.PORT);
@@ -175,12 +188,17 @@ public final class HohenheimSftp {
     public static synchronized void startIfEnabled() {
         stop();
         failure = null;
-        if (!switchedOn()) {
+        if (!wanted()) {
             return;
         }
         try {
             SftpConfig config = configured();
-            running = SftpServer.on(config).realm(new InstanceSftpRealm()).voucher(ClusterSftp.VOUCHER).start();
+            SftpServer.Builder server = SftpServer.on(config).service(new ComputerBackupDoor());
+            files = switchedOn();
+            if (files) {
+                server.realm(new InstanceSftpRealm()).voucher(ClusterSftp.VOUCHER);
+            }
+            running = server.start();
             // Read whether this server has a master now, so no login pays for it.
             LinkedServers.hasMaster();
             Blast.slog("hohenheim.sftp_started", Map.of("port", running.port(),
@@ -195,6 +213,7 @@ public final class HohenheimSftp {
     public static synchronized void stop() {
         SftpServer server = running;
         running = null;
+        files = false;
         if (server != null) {
             server.stop();
         }
@@ -202,7 +221,14 @@ public final class HohenheimSftp {
 
     /** @return the running server, null while SFTP is off, failed or stopped */
     public static synchronized @Nullable SftpServer server() {
-        return running;
+        return files ? running : null;
+    }
+
+    /** @return the host and port computers that back up here are given, as this Hohenheim is known */
+    public static synchronized @NonNull String doorAddress() {
+        String host = hostShown();
+        return (host == null ? HostModel.LOCAL_HOST_NAME : host) + ":"
+            + (running == null ? configured().port() : running.port());
     }
 
     /**

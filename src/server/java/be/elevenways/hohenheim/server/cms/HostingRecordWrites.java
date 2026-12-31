@@ -68,7 +68,8 @@ public final class HostingRecordWrites {
             SubjectType.record(HostModel.REF), HostModel.ID, HohenheimSlugs.HOSTS)
         .settings(List.of(HostModel.NAME, HostModel.RUNTIME, HostModel.SSH_TARGET, HostModel.INCUS_URL,
             HostParts.INCUS_TRUST_TOKEN, HostModel.POSTURE, HostModel.PUBLIC_IPV4, HostModel.PUBLIC_IPV6,
-            HostModel.LAN_PARENT, HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP))
+            HostModel.LAN_PARENT, HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP,
+            HostModel.TAKES_BACKUPS, HostModel.BACKUPS_AREA))
         .also(List.of(Plain.of(ACCEPT), ServerScreenActions.SCREEN_ENTRY, IncusStores.Kind.IMAGES.entry(),
             IncusStores.Kind.BACKUPS.entry(), ServerCooling.FANS_ENTRY, DrivesOutOfUse.DRIVES_ENTRY,
             ProcessorBoost.BOOST_ENTRY, CardSpeed.SPEED_ENTRY, MemoryGuard.GUARD_ENTRY,

@@ -2,6 +2,8 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.text.Texts;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.backup.BackupSchedules;
@@ -153,6 +155,13 @@ public final class InstanceOverview {
             top.add(new WidgetInstance(AlertWidget.ID, Map.of("variant", AlertVariant.WARNING.token()))
                 .withData(NoticeData.of(HohenheimMicrocopy.INSTANCE_OVERVIEW.of("move_volumes_first")
                     .resolve(locales, resolver), move.resolve(locales, resolver))));
+        }
+
+        if (ComputerBackupsKind.isPlace(instance)) {
+            List<WidgetInstance> place = List.of(new WidgetInstance(HohenheimWidgets.COMPUTER_BACKUPS.id(), Map.of())
+                .withData(ComputerBackups.view(instance)));
+            return AppOverview.compose(top, place, List.of(AppOverview.details(
+                facts(instance, instance, serverId, panelSlug, delegated, accessContext))));
         }
 
         // A kind a site can serve answers on the names of the sites that serve it (the sites.instance_id reverse lookup

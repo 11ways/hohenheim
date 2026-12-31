@@ -22,7 +22,10 @@ public enum PutOnlineGroup {
     MACHINE,
 
     /** An address that points somewhere else: a redirect, an existing service, encrypted traffic passed through. */
-    ADDRESS;
+    ADDRESS,
+
+    /** A place other computers send their backups to; nothing runs. */
+    BACKUPS;
 
     /** @return the stable token tests and the page's choice values use */
     public @NonNull String token() {
@@ -31,6 +34,7 @@ public enum PutOnlineGroup {
             case OWN_CODE -> "code";
             case MACHINE -> "machine";
             case ADDRESS -> "addresses";
+            case BACKUPS -> "backups";
         };
     }
 
@@ -41,6 +45,7 @@ public enum PutOnlineGroup {
             case OWN_CODE -> HohenheimMicrocopy.PUT_ONLINE.of("group_code");
             case MACHINE -> HohenheimMicrocopy.PUT_ONLINE.of("group_machine");
             case ADDRESS -> HohenheimMicrocopy.PUT_ONLINE.of("group_addresses");
+            case BACKUPS -> HohenheimMicrocopy.PUT_ONLINE.of("group_backups");
         };
     }
 

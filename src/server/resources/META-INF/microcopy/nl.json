@@ -7477,38 +7477,7 @@
       "case": "sentence"
     }
   ],
-  "backups": [{"text": "Back-ups", "scope": "form_section"}, 
-    {
-      "text": "Back-ups",
-      "scope": "capability"
-    },
-    {
-      "text": "Back-ups",
-      "scope": "instance"
-    },
-    {
-      "text": "Backups",
-      "scope": "database_overview"
-    },
-    {
-      "text": ".match {$count :integer}\none {{1 back-up}}\n* {{{$count :integer} back-ups}}",
-      "scope": "count"
-    },
-    {
-      "text": "Back-upbeheerder",
-      "scope": "capability",
-      "target": "holder"
-    },
-    {
-      "text": "back-ups",
-      "scope": "capability",
-      "case": "sentence"
-    },
-    {
-      "text": "Back-ups",
-      "scope": "instance_overview"
-    }
-  ],
+  "backups": [{"text": "Back-ups", "scope": "form_section"}, {"text": "Back-ups", "scope": "capability"}, {"text": "Back-ups", "scope": "instance"}, {"text": "Backups", "scope": "database_overview"}, {"text": ".match {$count :integer}\none {{1 back-up}}\n* {{{$count :integer} back-ups}}", "scope": "count"}, {"text": "Back-upbeheerder", "scope": "capability", "target": "holder"}, {"text": "back-ups", "scope": "capability", "case": "sentence"}, {"text": "Back-ups", "scope": "instance_overview"}, {"text": "Back-ups", "scope": "computer_backups"}],
   "backup_target": {
     "text": "Back-updoel",
     "scope": "hohenheim_field"
@@ -8739,10 +8708,7 @@
     "text": "Metingen",
     "scope": "instance"
   },
-  "size": {
-    "text": "Grootte",
-    "scope": "instance_files"
-  },
+  "size": [{"text": "Grootte", "scope": "instance_files"}, {"text": "Grootte", "scope": "computer_backups"}],
   "actions": {
     "text": "Acties",
     "scope": "instance_files"
@@ -17964,10 +17930,7 @@
     "text": "Headers",
     "scope": "form_section"
   },
-  "address_lead": {
-    "text": "Dient {$app}. {$reach} {$https}",
-    "scope": "site_domains"
-  },
+  "address_lead": [{"text": "Dient {$app}. {$reach} {$https}", "scope": "site_domains"}, {"text": "Geef Borg op die computer dit adres:", "scope": "computer_backups"}],
   "state_column": [
     {
       "text": "Status",
@@ -20347,7 +20310,7 @@
   "purpose_rcon": {"scope": "port_purpose", "text": "Console op afstand"},
   "purpose_voice": {"scope": "port_purpose", "text": "Spraak"},
   "purpose_other": {"scope": "port_purpose", "text": "Andere"},
-  "connect": {"scope": "instance_overview", "text": "Verbinden met"},
+  "connect": [{"scope": "instance_overview", "text": "Verbinden met"}, {"text": "De computer verbinden", "scope": "computer_backups"}],
   "game_address_set": {"scope": "instance_overview", "text": "Geef het een speladres"},
   "game_address_change": {"scope": "instance_overview", "text": "Speladres wijzigen"},
   "owner_quota": {"scope": "instance_overview", "text": "Quotum van de eigenaar"},
@@ -22680,7 +22643,7 @@
   "share": {"text": "{$share :percent} van de verzoeken", "scope": "traffic_screen"},
   "traffic_count": {"text": "{$count :number}", "scope": "traffic_screen"},
   "bytes": {"text": "{$bytes :bytes}", "scope": "traffic_screen"},
-  "took": {"text": "{$took :duration style=timing}", "scope": "traffic_screen"},
+  "took": [{"text": "{$took :duration style=timing}", "scope": "traffic_screen"}, {"text": "{$took :duration style=hours precision=second}", "scope": "computer_backups"}],
   "no_value": {"text": "-", "scope": "traffic_screen"},
   "queries_tab": {"text": "Vragen", "scope": "dns_zone_queries"},
   "queries_zones_served": {"text": ".match {$count :integer}\none {{Deze server antwoordt voor 1 zone; elke zone heeft dit tabblad.}}\n* {{Deze server antwoordt voor {$count :integer} zones; elke zone heeft dit tabblad.}}", "scope": "dns_zone_queries"},
@@ -29230,5 +29193,57 @@
   "act_open_shared_folder": {"text": "De gedeelde map openen", "scope": "attention_action"},
   "shared_folder_refused_subject": {"text": "{$app} kan niet schrijven in gedeelde map {$folder} op {$server}", "scope": "alert"},
   "shared_folder_written": {"text": "Een app schrijft weer in haar gedeelde map", "scope": "notification_event"},
-  "shared_folder_written_subject": {"text": "{$app} schrijft weer in gedeelde map {$folder} op {$server}", "scope": "alert"}
+  "shared_folder_written_subject": {"text": "{$app} schrijft weer in gedeelde map {$folder} op {$server}", "scope": "alert"},
+  "computer_backups": [{"text": "Back-ups van een computer", "scope": "instance_kind"}, {"text": "Een laptop, een desktop of een server elders stuurt zijn back-ups hierheen. Er draait niets.", "scope": "instance_kind_description"}],
+  "group_backups": {"text": "Een plaats voor back-ups", "scope": "put_online"},
+  "takes_backups": [{"text": "Computers mogen naar deze server back-uppen", "scope": "hohenheim_field"}, {"text": "Laptops, desktops en servers elders kunnen hier dan een plaats voor hun back-ups krijgen, bereikbaar op de SSH-poort van Hohenheim. Uit op elke server tot iemand het aanzet; weer uitgezet blijft wat er staat en worden nieuwe back-ups geweigerd.", "scope": "help"}],
+  "backups_area": [{"text": "Nieuwe plaatsen voor back-ups komen op", "scope": "hohenheim_field"}, {"text": "De naam of het koppelpunt van een van de opslagruimtes van deze server. Leeg: Hohenheim kiest er een die momentopnames kan maken.", "scope": "help"}],
+  "size_limit_gb": [{"text": "Maximale grootte, in GB", "scope": "hohenheim_field"}, {"text": "Een back-up die erover zou gaan, wordt geweigerd; wat er al staat, blijft en kan worden teruggezet. Dit kan altijd worden aangepast.", "scope": "help"}],
+  "computer_backups_server_off": {"text": "Server {$server} neemt geen back-ups van andere computers aan. Een beheerder zet dat aan in de configuratie.", "scope": "violations"},
+  "computer_backups_switch": {"text": "Of computers naar deze server mogen back-uppen is true of false.", "scope": "violations"},
+  "computer_key_needs_account": {"text": "Een computer wordt verbonden door iemand die aangemeld is: de sleutel wordt van die persoon.", "scope": "violations"},
+  "connect_computer_description": {"text": "Geeft een plaats voor back-ups de publieke SSH-sleutel van de computer die erheen back-upt. De sleutel opent alleen die plaats, en de vorige sleutel werkt meteen niet meer.", "scope": "hohenheim"},
+  "disconnect_computer_description": {"text": "Beëindigt meteen de sleutel van de computer die naar deze plaats back-upt: voor een verloren of gestolen computer. Elke back-up die hij maakte, blijft.", "scope": "hohenheim"},
+  "public_key": {"text": "De publieke SSH-sleutel van de computer", "scope": "computer_backups"},
+  "public_key_help": {"text": "Hij opent deze plaats en niets anders: geen bestanden, geen opdrachtregel.", "scope": "computer_backups"},
+  "connect_confirm": {"text": "De sleutel toevoegen", "scope": "computer_backups"},
+  "connect_lead": {"text": "Voor wie zelf Borg (1.2 tot 1.4) gebruikt op die computer. De pagina van deze plaats toont het adres om op te geven. Een sleutel die deze plaats al had, werkt niet meer.", "scope": "computer_backups"},
+  "connected_toast": {"text": "De computer kan hier nu back-uppen.", "scope": "computer_backups"},
+  "lost_or_stolen": {"text": "Verloren of gestolen", "scope": "computer_backups"},
+  "lost_confirm": {"text": "De sleutel van de computer werkt meteen niet meer. De back-ups blijven, en een andere computer kan worden verbonden.", "scope": "computer_backups"},
+  "disconnected_toast": {"text": "De sleutel van de computer opent deze plaats niet meer.", "scope": "computer_backups"},
+  "size_nothing": {"text": "Nog niets aangekomen, van hoogstens {$limit :bytes base=decimal}", "scope": "computer_backups"},
+  "size_used": {"text": "{$used :bytes base=decimal} van {$limit :bytes base=decimal}", "scope": "computer_backups"},
+  "safe": {"text": "Hoe veilig het is", "scope": "computer_backups"},
+  "safe_adds": {"text": "Deze computer kan back-ups toevoegen. Hij kan er geen voorgoed verwijderen.", "scope": "computer_backups"},
+  "safe_removed": {"text": "Wat hij verwijdert, blijft op de schijf staan en telt mee voor de grootte.", "scope": "computer_backups"},
+  "safe_one_copy": {"text": "Eén kopie, op {$server}. Gaan de schijven van {$server} verloren, dan ook deze back-ups.", "scope": "computer_backups"},
+  "head_when": {"text": "Wanneer", "scope": "computer_backups"},
+  "head_arrived": {"text": "Aangekomen", "scope": "computer_backups"},
+  "head_took": {"text": "Duurde", "scope": "computer_backups"},
+  "when": {"text": "{$at :datetime day=recent style=numeric}", "scope": "computer_backups"},
+  "arrived": {"text": "{$bytes :bytes base=decimal}, van {$address}", "scope": "computer_backups"},
+  "arrived_stopped": {"text": "{$bytes :bytes base=decimal}, van {$address}, gestopt voor het einde", "scope": "computer_backups"},
+  "arrived_unknown": {"text": "Van {$address}; hoeveel kon niet worden gemeten", "scope": "computer_backups"},
+  "arrived_refused": {"text": "Geweigerd, van {$address}", "scope": "computer_backups"},
+  "arrived_key_ended": {"text": "Geweigerd, van {$address}: de sleutel was beëindigd", "scope": "computer_backups"},
+  "nothing_yet": {"text": "Er is nog geen back-up aangekomen.", "scope": "computer_backups"},
+  "cannot_open": {"text": "Hohenheim kan deze back-ups niet openen en kent geen bestandsnaam eruit: de wachtwoordzin staat op de computer. Dit is wat aankwam, niet of een back-up klaar is.", "scope": "computer_backups"},
+  "computer_key": {"text": "De sleutel van de computer", "scope": "computer_backups"},
+  "key_none": {"text": "Nog geen sleutel opent deze plaats: verbind de computer.", "scope": "computer_backups"},
+  "key_opens": {"text": "Opent deze plaats en niets anders.", "scope": "computer_backups"},
+  "copy_address": {"text": "Het adres kopiëren", "scope": "computer_backups"},
+  "host_key_lead": {"text": "De sleutel van Hohenheim zelf, die Borg de eerste keer vraagt te vertrouwen:", "scope": "computer_backups"},
+  "own_borg": {"text": "Maak de repository daar zelf aan (Borg 1.2 tot 1.4) en bewaar de wachtwoordzin. Is de computer weg en heeft niemand de wachtwoordzin, dan kan niemand deze back-ups openen.", "scope": "computer_backups"},
+  "refused_gone": {"text": "Deze plaats voor back-ups is er niet meer.", "scope": "computer_backups"},
+  "refused_server_off": {"text": "Deze server neemt nu geen back-ups van computers aan. Er is niets veranderd.", "scope": "computer_backups"},
+  "refused_stopped": {"text": "Deze plaats is gestopt in Hohenheim. Er is niets veranderd.", "scope": "computer_backups"},
+  "refused_unready": {"text": "De server met deze back-ups kan ze nu niet aannemen. Er is niets veranderd; probeer het later opnieuw.", "scope": "computer_backups"},
+  "refused_no_room": {"text": "De schijf met deze back-ups is te vol voor een nieuwe. Wat er staat, is heel.", "scope": "computer_backups"},
+  "refused_busy": {"text": "Er loopt nog een andere back-up van deze computer. Er is niets veranderd; probeer het later opnieuw.", "scope": "computer_backups"},
+  "refused_key_ended": {"text": "De sleutel van deze computer is beëindigd in Hohenheim. De back-ups staan er nog.", "scope": "computer_backups"},
+  "refused_key_ended_on": {"text": "De sleutel van deze computer is op {$at :date style=numeric} beëindigd in Hohenheim. De back-ups staan er nog.", "scope": "computer_backups"},
+  "refused_account": {"text": "Het account dat deze computer verbond, is gesloten. De back-ups staan er nog.", "scope": "computer_backups"},
+  "connect_computer": {"text": "{$actor} verbond een computer met {$subject}", "scope": "hohenheim", "target": "happened"},
+  "disconnect_computer": {"text": "{$actor} beëindigde de sleutel van de computer van {$subject}", "scope": "hohenheim", "target": "happened"}
 }

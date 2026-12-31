@@ -1,0 +1,136 @@
+package be.elevenways.hohenheim.server.backup.computers;
+
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.app.PutOnlineGroup;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.NothingRuntime;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.zenit.common.ui.BadgeColor;
+import be.elevenways.zenit.common.ui.ColorHue;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.model.Schema;
+import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.validation.validator.Range;
+import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * A place one other computer backs up into: a folder with a size limit, and nothing that runs.
+ *
+ * AIDEV-NOTE: the size limit is Borg's own, given to it at every connection, on every kind of storage area: no quota
+ * is set on the folder, which Borg would run into in the middle of a write instead of ending in words.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class ComputerBackupsKind implements InstanceKindHandler {
+
+    public static final Identifier ID = HohenheimIds.id("computer_backups");
+
+    /** The one folder of a place. */
+    public static final String FOLDER = "backups";
+
+    public static final Schema SETTINGS_SCHEMA = new Schema();
+
+    /** The most the computer's backups may take, in GB. */
+    public static final IntegerField SIZE_LIMIT_GB = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("size_limit_gb").required().validator(Range.of(1, 100_000)).defaultValue(250)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("size_limit_gb"))
+            .help(HohenheimMicrocopy.HELP.of("size_limit_gb"))
+            .build());
+
+    /** @return the limit these settings give a place, in MB */
+    static long limitMb(@NonNull Map<String, Object> settings) {
+        Integer limit = RawValues.parsedInt(settings.get(SIZE_LIMIT_GB.getName()));
+        return (limit == null || limit < 1 ? SIZE_LIMIT_GB.getDefaultValue() : limit) * 1000L;
+    }
+
+    /** @return whether the app is such a place */
+    public static boolean isPlace(@NonNull Row instance) {
+        return ID.toString().equals(String.valueOf((Object) instance.get(InstanceModel.KIND)));
+    }
+
+    @Override public @NonNull Identifier typeId() { return ID; }
+
+    @Override public @NonNull NamedVolumes namedVolumes() { return NamedVolumes.NONE; }
+
+    @Override public @NonNull String getDisplayName() { return "Backups of a computer"; }
+
+    @Override public Icon getIcon() { return Icon.of("laptop"); }
+
+    @Override public PutOnlineGroup putOnlineGroup() { return PutOnlineGroup.BACKUPS; }
+
+    @Override public BadgeColor color() { return ColorHue.INDIGO; }
+
+    @Override public Schema getSchema() { return SETTINGS_SCHEMA; }
+
+    @Override public boolean runsNothing() { return true; }
+
+    @Override public int defaultFootprintMb(@NonNull Map<String, Object> settings) { return 0; }
+
+    @Override public boolean allowsBlankImage(@NonNull Map<String, Object> settings) { return true; }
+
+    @Override public @NonNull Class<? extends InstanceRuntime> driverOn(@NonNull String hostRuntime) {
+        return NothingRuntime.class;
+    }
+
+    /** Borg runs in Hohenheim's helper container, so the server that holds the folder has Docker. */
+    @Override public @NonNull Set<String> supportedRuntimes() { return Set.of(HostModel.RUNTIME_DOCKER); }
+
+    @Override public @NonNull InstanceRuntime runtimeFor(@NonNull String serverName) { return new NothingRuntime(); }
+
+    @Override
+    public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
+        return InstanceSpec.builder(ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId), "",
+            ResourceLimits.none(), ContainerHardening.SERVICE,
+            OwnerLabels.of(InstanceModel.MODEL_ID, instanceId)).build();
+    }
+
+    /** Refuses a server nobody switched on for this. */
+    @Override
+    public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                   boolean declaresVolumes) {
+        Row server = Models.get(HostModel.class).findByName(serverName);
+        if (server == null || !ComputerBackups.taken(server)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computer_backups_server_off")
+                .withArg("server", server == null ? serverName : HostModel.labelOf(server.get(HostModel.ID))));
+        }
+    }
+
+    /**
+     * Makes the place's folder at its first start. One that was declared before is never made again here: a folder
+     * that went missing holds somebody's backups, and an empty one in its place would hide that.
+     */
+    @Override
+    public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
+                                                         @NonNull Map<String, Object> settings) {
+        if (!InstanceVolumes.declaresAny(instanceId)) {
+            Row server = Models.get(HostModel.class).findByName(serverName);
+            String area = server == null ? null : server.get(HostModel.BACKUPS_AREA);
+            InstanceVolumes.declareOnHost(instanceId, FOLDER, "/" + FOLDER, null, false, null, null, null,
+                areaOf(area));
+        }
+        return Map.of();
+    }
+
+    private static @Nullable String areaOf(@Nullable String area) {
+        return area == null || area.isBlank() ? null : area.strip();
+    }
+}

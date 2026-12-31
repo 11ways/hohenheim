@@ -793,7 +793,7 @@ public final class InstanceCapacity {
      * the bucket it inflated.
      */
     static boolean booksNothing(@Nullable InstanceKindHandler handler) {
-        return handler != null && handler.releaseManaged();
+        return handler != null && (handler.releaseManaged() || handler.runsNothing());
     }
 
     /**

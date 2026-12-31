@@ -1,0 +1,178 @@
+package be.elevenways.hohenheim.server.backup.computers;
+
+import be.elevenways.hohenheim.model.BackupConnectionModel.Outcome;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.backup.borg.BorgPlaceServe;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.zenit.auth.model.SshKeyPrincipal;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.SshKeys;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.security.SecurityEventTypes;
+import be.elevenways.zenit.server.security.SecurityEvents;
+import be.elevenways.zenit.sftp.server.SftpCredentials;
+import be.elevenways.zenit.sftp.server.SftpLoginEvents;
+import be.elevenways.zenit.sftp.server.SshOfferedKey;
+import be.elevenways.zenit.sftp.server.SshPeer;
+import be.elevenways.zenit.sftp.server.SshProgram;
+import be.elevenways.zenit.sftp.server.SshRequest;
+import be.elevenways.zenit.sftp.server.SshService;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * The door a computer that backs up here comes in by: one login name on Hohenheim's SSH port, the key says which
+ * place, and nothing but that place's Borg answers.
+ *
+ * AIDEV-NOTE: a key that was ended is let through to the proof that it is held, and only then told so: offering a
+ * public key learns nothing, and the owner's own house is not counted as an attacker for a laptop that was stolen.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class ComputerBackupDoor implements SshService {
+
+    /** A computer reads its whole disk before it sends the first byte of a large backup. */
+    private static final Duration QUIET = Duration.ofHours(6);
+
+    /** What the last key a connection offered comes to. */
+    private sealed interface Offered {
+
+        /** It opens a place. */
+        record Opens(int instanceId, @NonNull SshKeyPrincipal login) implements Offered {}
+
+        /** It opened one once; {@code why} says why no more. */
+        record Closed(int instanceId, @NonNull Microcopy why) implements Offered {}
+
+        /** Nobody ever gave it to a place. */
+        record Unknown() implements Offered {}
+    }
+
+    @Override
+    public boolean claims(@NonNull String loginName) {
+        return ComputerBackups.LOGIN.equals(loginName);
+    }
+
+    @Override
+    public boolean password(@NonNull SshPeer peer, @NonNull String loginName, @NonNull String password) {
+        peer.attach(new Offered.Unknown());
+        return false;
+    }
+
+    @Override
+    public boolean key(@NonNull SshPeer peer, @NonNull String loginName, @NonNull SshOfferedKey key) {
+        Offered offered = judge(key.fingerprint());
+        peer.attach(offered);
+        return !(offered instanceof Offered.Unknown);
+    }
+
+    private static @NonNull Offered judge(@NonNull String fingerprint) {
+        SshKeys.BoundLogin login = SshKeys.signInBound(fingerprint);
+        if (login == null) {
+            Integer former = ComputerBackups.placeOfFormerKey(fingerprint);
+            return former == null ? new Offered.Unknown()
+                : new Offered.Closed(former, ComputerBackups.words("refused_key_ended"));
+        }
+        Integer place = InstanceModel.MODEL_ID.equals(login.record().model())
+            ? RawValues.parsedInt(login.record().recordId()) : null;
+        if (place == null) {
+            return new Offered.Unknown();
+        }
+        return switch (login) {
+            case SshKeys.BoundLogin.Open open -> new Offered.Opens(place, open.login());
+            case SshKeys.BoundLogin.Ended ended -> new Offered.Closed(place,
+                ComputerBackups.words("refused_key_ended_on").withArg("at", ended.at()));
+            case SshKeys.BoundLogin.AccountDisabled closed -> new Offered.Closed(place,
+                ComputerBackups.words("refused_account"));
+        };
+    }
+
+    @Override
+    public boolean signedIn(@NonNull SshPeer peer) {
+        Offered offered = peer.attached(Offered.class);
+        String address = peer.address();
+        return switch (offered) {
+            case Offered.Opens opens -> {
+                SshKeys.used(opens.login());
+                if (address != null) {
+                    SecurityEvents.report(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, address,
+                        SftpLoginEvents.detail(null, false));
+                }
+                yield true;
+            }
+            case Offered.Closed closed -> {
+                asSystem(() -> ComputerBackups.turnedAway(closed.instanceId(), Outcome.KEY_ENDED, address));
+                peer.disconnect(say(closed.why(), LocaleChain.empty()));
+                yield false;
+            }
+            case Offered.Unknown ignored -> false;
+            case null -> false;
+        };
+    }
+
+    @Override
+    public @NonNull Duration idleTimeout(@NonNull SshPeer peer) {
+        return QUIET;
+    }
+
+    /**
+     * Serves the place whatever the command says: {@link BorgPlaceServe} never reads it. A shell or a subsystem is
+     * none of this door's.
+     */
+    @Override
+    public @Nullable SshProgram open(@NonNull SshPeer peer, @NonNull SshRequest request) {
+        if (!(request instanceof SshRequest.Command)
+                || !(peer.attached(Offered.class) instanceof Offered.Opens opens)) {
+            return null;
+        }
+        String address = peer.address();
+        LocaleChain locales = localesOf(opens.login());
+        // Asked now, not at the sign-in: the connection may have stood open since, its key ended meanwhile.
+        AtomicReference<SshProgram> program = new AtomicReference<>();
+        asSystem(() -> program.set(switch (ComputerBackups.keyStillOpens(opens.instanceId(), opens.login())
+                ? ComputerBackups.admit(opens.instanceId())
+                : new ComputerBackups.Admission.Refused(ComputerBackups.words("refused_key_ended"))) {
+            case ComputerBackups.Admission.Admitted admitted -> new BorgPlaceServe(admitted.place(),
+                words -> say(words, locales),
+                received -> asSystem(() -> ComputerBackups.received(received, address)));
+            case ComputerBackups.Admission.Refused refused -> {
+                ComputerBackups.turnedAway(opens.instanceId(), Outcome.REFUSED, address);
+                yield BorgPlaceServe.refusing(say(refused.words(), locales));
+            }
+        }));
+        return program.get();
+    }
+
+    /** A connection that tried a key or a password nobody gave a place is a failed sign-in, as at SFTP. */
+    @Override
+    public void closed(@NonNull SshPeer peer) {
+        if (peer.attached(Offered.class) instanceof Offered.Unknown && peer.address() != null) {
+            SecurityEvents.report(SecurityEventTypes.AUTH_LOGIN_FAILED, peer.address(),
+                SftpLoginEvents.detail(null, true));
+        }
+    }
+
+    private static void asSystem(@NonNull Runnable body) {
+        ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.COMPUTER_BACKUPS, body);
+    }
+
+    private static @NonNull LocaleChain localesOf(@NonNull SshKeyPrincipal login) {
+        Row account = Models.get(UserModel.class).findById(login.id());
+        return SftpCredentials.localesOf(account == null ? null : account.get(UserModel.LOCALE));
+    }
+
+    private static @NonNull String say(@NonNull Microcopy words, @NonNull LocaleChain locales) {
+        return words.resolve(locales.isEmpty() ? SftpCredentials.localesOf(null) : locales,
+            Zenit.getMessageResolver());
+    }
+}

@@ -1,0 +1,69 @@
+{# The page of a place one computer backs up into (board FO304, "Its page"): how full it is, how safe it is, what
+   arrived, and the key that opens it with the address its Borg is given. Hohenheim cannot open a backup, so nothing
+   here says one is good: only what arrived. #}
+{% default t(scope: "computer_backups") %}
+{% declare widget: WidgetInstance %}
+{% declare data: ComputerBackupsView = null %}
+
+{% if data != null %}
+<div class="hh-computer-backups" data-computer-backups>
+    <pl-card>
+        <pl-card-header><pl-card-title>{{ t("size") }}</pl-card-title></pl-card-header>
+        <pl-card-content>
+            {% if data.usedPercent != null %}
+            <pl-progress value={% data.usedPercent %} max={% 100 %} ariaLabel={% t("size") %}></pl-progress>
+            {% /if %}
+            <p data-computer-backups-used>{{ data.used }}</p>
+        </pl-card-content>
+    </pl-card>
+    <pl-card>
+        <pl-card-header><pl-card-title>{{ t("safe") }}</pl-card-title></pl-card-header>
+        <pl-card-content>
+            {% each data.safe as sentence %}<p>{{ sentence }}</p>{% /each %}
+        </pl-card-content>
+    </pl-card>
+    <pl-card>
+        <pl-card-header><pl-card-title>{{ t("backups") }}</pl-card-title></pl-card-header>
+        <pl-card-content>
+            {% if data.arrived %}
+            <pl-table>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head>{{ t("head_when") }}</pl-table-head>
+                    <pl-table-head>{{ t("head_arrived") }}</pl-table-head>
+                    <pl-table-head>{{ t("head_took") }}</pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each data.arrived as line %}
+                    <pl-table-row data-computer-backup={% line.served ? "served" : "refused" %}>
+                        <pl-table-cell>{{ line.when }}</pl-table-cell>
+                        <pl-table-cell>{{ line.arrived }}</pl-table-cell>
+                        <pl-table-cell>{{ line.took }}</pl-table-cell>
+                    </pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+            {% else %}
+            <p>{{ t("nothing_yet") }}</p>
+            {% /if %}
+            <p>{{ t("cannot_open") }}</p>
+        </pl-card-content>
+    </pl-card>
+    <pl-card>
+        <pl-card-header><pl-card-title>{{ t("computer_key") }}</pl-card-title></pl-card-header>
+        <pl-card-content>
+            {% if data.key != null %}<p><code data-computer-key>{{ data.key }}</code></p>{% /if %}
+            <p>{{ data.keyNote }}</p>
+            <p>{{ t("address_lead") }}</p>
+            <p>
+                <code data-computer-address>{{ data.address }}</code>
+                <pl-copy-button value={% data.address %} ariaLabel={% t("copy_address") %}></pl-copy-button>
+            </p>
+            {% if data.hostKey != null %}
+            <p>{{ t("host_key_lead") }}</p>
+            <p><code>{{ data.hostKey }}</code></p>
+            {% /if %}
+            <p>{{ t("own_borg") }}</p>
+        </pl-card-content>
+    </pl-card>
+</div>
+{% /if %}
