@@ -176,6 +176,12 @@ public class ProcessDockerTransport implements DockerTransport, DockerStreamTran
             stdin.flush();
         }
 
+        /** The end of the subprocess's input, which {@code docker system dial-stdio} hands on to the daemon. */
+        @Override
+        public void endInput() throws IOException {
+            this.process.stdin().close();
+        }
+
         @Override
         public void close() {
             this.process.close();

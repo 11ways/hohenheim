@@ -27,6 +27,14 @@ public interface DockerStreamConnection {
     /** Write bytes toward the daemon (attach stdin) and flush. */
     void write(byte @NonNull [] data) throws IOException;
 
+    /**
+     * Says that nothing more is written, while what the daemon still sends is read on: a workload that reads its
+     * input to its end sees that end and answers. A connection that cannot refuses, never pretends.
+     */
+    default void endInput() throws IOException {
+        throw new IOException("This Docker connection cannot end its input alone");
+    }
+
     /** Release the socket / subprocess / drain thread; idempotent, never throws. */
     void close();
 

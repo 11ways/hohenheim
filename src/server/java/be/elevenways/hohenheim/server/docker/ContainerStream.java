@@ -500,6 +500,19 @@ public final class ContainerStream implements ConsoleStream {
         this.connection.write(data);
     }
 
+    /**
+     * Ends the workload's input while its output is read on. The daemon closes the workload's stdin only where the
+     * container was created with {@code StdinOnce}; elsewhere this ends this stream's writes alone.
+     *
+     * @throws IOException when the transport cannot end one direction alone
+     */
+    public void endStdin() throws IOException {
+        if (!this.stdinOpen) {
+            throw new IOException("This Docker stream endpoint does not accept stdin writes");
+        }
+        this.connection.endInput();
+    }
+
     @Override
     public @NonNull Termination termination() {
         Termination current = this.termination;

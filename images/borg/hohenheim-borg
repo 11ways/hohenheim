@@ -35,6 +35,34 @@ if [ -d "$cache" ]; then
     done
 fi
 
+# hohenheim-receive QUOTA_MB ID|new: answers one connection of a computer that backs up into the place bound at /place
+# (BorgPlaceServe), adding only. ID is the Borg id the place must hold; "new" says none is known yet. Anything else in
+# the place is refused before Borg starts, so a missing or emptied one is never begun again. What it held when the
+# connection ended, "ID BYTES", is left in the marks folder; the lines go nowhere else, as standard output is Borg's.
+#
+# AIDEV-NOTE: the lock of the place IS broken here, unlike a repository elsewhere (the note above): Hohenheim alone
+# opens a place, one helper at a time (BorgPlaceServe holds it), so a lock found now is a killed connection's.
+if [ "${1:-}" = "hohenheim-receive" ]; then
+    quota="$2"
+    expected="$3"
+    place=/place/backups
+    mkdir -p "$marks"
+    holds() { sed -n 's/^id = //p' "$place/config" 2>/dev/null | head -n 1; }
+    found="$(holds)"
+    if [ "$expected" != new ] && [ "$found" != "$expected" ]; then
+        echo "hohenheim-refused: absent" >&2
+        exit 70
+    fi
+    if [ -n "$found" ]; then
+        /usr/local/bin/borg break-lock "$place" </dev/null >/dev/null 2>&1 || true
+    fi
+    set +e
+    /usr/local/bin/borg serve --append-only --restrict-to-repository "$place" --storage-quota "${quota}M" --umask 077
+    code=$?
+    printf '%s %s\n' "$(holds)" "$(du -sb "$place" 2>/dev/null | cut -f1)" > "$marks/received"
+    exit "$code"
+fi
+
 # hohenheim-once BORG-ARGS...: the one command a waiting helper is given; the helper ends with it. A command that is
 # one of this script's own reads of an archive (hohenheim-list) is run by this script, never handed to Borg.
 if [ "${1:-}" = "hohenheim-once" ]; then

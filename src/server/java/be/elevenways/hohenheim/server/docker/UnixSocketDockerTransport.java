@@ -153,6 +153,11 @@ public class UnixSocketDockerTransport implements DockerTransport, DockerStreamT
         }
 
         @Override
+        public void endInput() throws IOException {
+            this.channel.shutdownOutput();
+        }
+
+        @Override
         public void close() {
             Closeables.closeQuietly(this.channel);
         }

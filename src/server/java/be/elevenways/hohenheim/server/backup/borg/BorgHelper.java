@@ -522,6 +522,16 @@ public final class BorgHelper {
         return command;
     }
 
+    /** Marks a helper another class of this package made as this process's own: no sweep takes it for a leftover. */
+    static void keep(@NonNull String handle) {
+        LIVE.add(handle);
+    }
+
+    /** Ends {@link #keep}, once that helper was removed or its removal failed: a sweep then takes what is left. */
+    static void letGo(@NonNull String handle) {
+        LIVE.remove(handle);
+    }
+
     /** Ends a waiting helper that is no longer needed and removes it with its network. */
     private static void end(@NonNull String serverName, @NonNull String handle) {
         try {

@@ -220,6 +220,11 @@ final class DockerWire {
         }
 
         @Override
+        public void endInput() throws IOException {
+            this.inner.endInput();
+        }
+
+        @Override
         public void close() {
             this.inner.close();
         }
