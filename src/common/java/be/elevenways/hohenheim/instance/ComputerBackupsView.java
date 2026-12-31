@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.instance;
 
+import be.elevenways.hohenheim.host.SystemCard;
 import be.elevenways.zenit.widget.common.data.WidgetFact;
 import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
@@ -16,6 +17,7 @@ import java.util.List;
  * @param silent      that no backup arrived for too long, null while that is not so
  * @param silentSince when the last one arrived, beside {@code silent}
  * @param connect     the press that gives the place a computer's key, null while it has one or the reader may not
+ * @param proof       what the form carries for the dialog it stands in for: the card says what a dialog would
  * @param replace     where a page with that press is for a place that has a key, null for a reader who may not
  * @param lost        ends its key, null while it has none or the reader may not
  * @param name        the computer's
@@ -34,6 +36,7 @@ import java.util.List;
 @HawkeyeClass
 public record ComputerBackupsView(@NonNull List<WidgetFact> facts, @Nullable Microcopy silent,
                                   @Nullable Microcopy silentSince, @Nullable InvokeActionState connect,
+                                  SystemCard.@NonNull Proof proof,
                                   @Nullable String replace, @Nullable InvokeActionState lost, @NonNull String name,
                                   @Nullable Integer usedPercent, @NonNull Microcopy used,
                                   @NonNull List<Microcopy> safe, @NonNull List<ComputerBackupLine> arrived,

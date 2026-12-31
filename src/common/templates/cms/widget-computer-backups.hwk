@@ -18,6 +18,7 @@
     <pl-card-content>
         <form method="post" action={% data.connect.target %} class="hh-computer-connect" data-hwk-retry-field={% Cms.invocationField() %}>
             {% csrf() %}
+            <input type="hidden" name={% data.proof.field %} value={% data.proof.value %}>
             <div>
                 <p>{{ t("address_lead") }}</p>
                 <pl-code value={% data.address %} copy={% true %} wrap="wrap" label={% t("copy_address") %}></pl-code>

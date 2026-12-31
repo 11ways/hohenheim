@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.zenit.common.routing.Endpoint;
+import be.elevenways.zenit.common.routing.MalformedQuery;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
@@ -241,6 +243,7 @@ public final class InstanceOverview {
     /** The page of a place one computer backs up into, with the presses this reader is offered on it. */
     private static @NonNull ComputerBackupsView placeView(@NonNull Row place, int instanceId,
                                                           @NonNull String panelSlug, @NonNull AccessContext access) {
+        Endpoint.declareQueryOn(access.conduit(), MalformedQuery.ABSENT, List.of(HohenheimParams.CONNECT));
         PanelRequest request = new PanelRequest(Objects.requireNonNull(PanelRegistry.getBySlug(panelSlug),
             "the page's panel"), access.conduit(), access, null);
         RouteTarget page = CmsRoutes.subpage(panelSlug, HohenheimSlugs.INSTANCES, instanceId, RecordOverview.SLUG);

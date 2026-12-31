@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.backup.computers;
 
+import be.elevenways.hohenheim.host.SystemCard;
 import java.util.function.Function;
 import java.util.Map;
 import java.util.LinkedHashMap;
@@ -354,6 +355,7 @@ public final class ComputerBackups {
         boolean silent = days >= presence.silentDays();
         return new ComputerBackupsView(facts, silent ? words("silent_for").withArg("days", days) : null,
             silent ? words("silent_since").withArg("at", lastAt) : null, key == null || asks ? connect : null,
+            SystemCard.Proof.PLAIN,
             key == null || asks || connect == null ? null : replace, key == null ? null : lost,
             InstanceModel.nameOf(app), held == null ? null : (int) Math.min(100, held * 100 / limit), used, safe,
             arrived, addressOf(), SftpHostKeys.fingerprint(), key == null ? null : key.get(SshKeyModel.FINGERPRINT),
