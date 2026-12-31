@@ -78,6 +78,7 @@ Linked servers are reached on the public internet only, unless the host declares
 | connection hand | `/api/cluster/connection/hand` | no key: the single-use `ticket` the server asking minted (ten minutes, one connection) and a `proof` made with the hand-over's agreed key | `received` and `token` (the receiving server's controller identity); 401 for an unknown or expired ticket, 403 for a spent one, another connection or a wrong proof |
 | challenge | `/api/cluster/challenge` | the key of a server this one manages or is managed by, its link confirmed here | `op` `holds` (`name`): `holds`; `op` `publish` (`name`, `value`): `holds` and `served`, once this server's own name server serves it and its zone's secondaries were waited for; `op` `cleanup` (`name`, `value`): `removed`; 400 for a `name` that is no `_acme-challenge` name or a `value` that is no ACME digest |
 | sftp | `/api/cluster/sftp` | the key of a server this one manages | `vouched` true with `person`, `name`, `locale`, the master's word (`permissions`, `capabilities`, `scopes`) and `again` (how to ask again without a secret); or `vouched` false |
+| recorded | `/api/cluster/recorded` | the key of a server this one manages or is managed by, its link confirmed here | `op` `ask`: `kept` (whether the caller is kept to chosen people here) and `have` (up to which change its copy is here); `op` `rows` (`standing`, `last`, `sign_ins`, `programs`, at most 300 together): `have`; 400 for a row that cannot be read, of which nothing is kept |
 
 The join body carries `code`, the master's `name`, `base_url`, `token`, `build`, `protocol`, `key` (the key the managed
 server presents to the master) and `ticket` (see "One code per thing"). A join refusal answers one of `no_such_code`,
@@ -517,6 +518,18 @@ that moves on, 200 runs, 30 seconds), reads so, never an error page. Every value
 kind and range (a fact by its `Fact.Kind`, a weekly time's weekday 1 to 7, hour 0 to 23, minute 0 to 59), and what
 fails is "not known". An older master does not declare the kind: its sync skips it as not declared here and keeps
 nothing of it.
+
+### What is started over SSH
+
+A server that records what is started after an SSH sign-in (`security.ssh_recording`, off by default; `SshRecording`, `SshRecorder`)
+keeps its own rows and hands every new or changed one over within a second (`SshRecordLink`): a managed server to its master, a master
+to the linked server `security.ssh_recording_keeper` names, never one kept to chosen people. Each change has a number that only rises
+and the keeper says up to which it has, so one that was away gets the rest. A copy never loses text and its counts never fall.
+
+- A server kept to chosen people hands over nothing while its own `security.ssh_recording_sent_while_kept` is off, the default: it
+  asks first, without content, and an answer that does not say is taken for kept. Root on the keeper reads what is stored there.
+- Its rows are shown to whom `ServerSight` shows the server, and go when the link is removed.
+- A sender says something each minute: five minutes of silence while its link answers is told (`linked_server_recording_silent`).
 
 ### The traffic of all servers
 

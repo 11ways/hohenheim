@@ -143,6 +143,9 @@ silently aborts used to make a run of nothing look green.
   (`tools/install-host.sh --ssh-trap on|off`), off by default. No class of it may start a program, open a connection
   or read this machine (`SshTrapJourneyTest` lists what it may name); it shares nothing with the controller but its
   spool, read through `TrapSpoolReader`. Whether a server is a trap is `SshTrapPlace`'s answer alone.
+- What is started after an SSH sign-in (`security.ssh_recording`) is Debian's auditd in a unit of ours (helper `ssh-recording`), read by
+  `SshRecorder` from files in memory and stored by `SshRecords` alone. A command passes `SshRecords.blanked` before anything else
+  sees it: never store, send or log one that did not.
 - Handlers are long-lived: created when a site loads, updated on config change, destroyed on removal. Not per-request.
 - ClientMain registers nothing by hand: models self-register at class-load (the generated `BlastAutoLoadInit`), and record sources are the server's alone (`HohenheimRecordSources`, `AdminSources`, `ManagePanel`). The one explicit call is `HohenheimChannels.init()`, before `ClientZenitRuntime.main`, because the stats channel must exist before a Stats tag opens a link.
 
