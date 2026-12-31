@@ -12,6 +12,7 @@ import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.http.HostPattern;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -162,7 +163,7 @@ public final class HostnameAuthority {
         }
 
         /** The live EXACT rows spelling exactly {@code name} (already canonical). */
-        private @NonNull List<Row> exactRowsAt(@NonNull String name) {
+        @NonNull List<Row> exactRowsAt(@NonNull String name) {
             List<Row> rows = new ArrayList<>();
             for (Row domain : this.domains) {
                 Row site = this.siteOf(domain);
@@ -211,10 +212,22 @@ public final class HostnameAuthority {
      * here -- this runs for NEW claims only, so every claim stored before the rule landed
      * keeps resolving through {@link #canManage} exactly as it did.
      *
+     * AIDEV-NOTE: beside it stands "Manage subdomains" ({@link SubdomainAuthority#mayClaim}): who holds a hosted domain
+     * claims a free name under it for a site of theirs. Free of records too, since a hostname then decides who may
+     * write its records ({@link #canManageOwnerName}).
+     *
      * @return false when a foreign owner holds an ancestor, or when ownership is unreadable
      */
     public static boolean mayClaim(int siteId, @Nullable String hostname) {
-        return mayClaim(Snapshot.load(), zoneOrigins(), siteId, hostname);
+        Snapshot snapshot = Snapshot.load();
+        if (mayClaim(snapshot, zoneOrigins(), siteId, hostname)) {
+            return true;
+        }
+        AccessContext caller = ExecutionIdentity.currentCaller();
+        String name = SiteDomainModel.canonicalHostname(hostname, SiteDomainModel.MATCH_EXACT);
+        return caller != null && name != null && !name.isEmpty()
+            && HohenheimAccess.manageSubjectsOf(SiteModel.MODEL_ID, siteId) != null
+            && SubdomainAuthority.mayClaim(snapshot, caller, name, null);
     }
 
     /** Snapshot-reusing variant of {@link #mayClaim(int, String)}. */

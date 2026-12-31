@@ -28,6 +28,7 @@ import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.code.CodeBlock;
 import be.elevenways.zenit.common.orm.code.CodeWant;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.peer.HeldSubjects;
 import be.elevenways.zenit.common.peer.MasterWord;
 import be.elevenways.zenit.common.peer.SharedRowsReader;
 import be.elevenways.zenit.common.peer.SpokenForPrincipal;
@@ -136,6 +137,8 @@ public final class ClusterHandlers {
         ClusterCalls.install();
         LinkedChallenges.install();
         HeldRows.SEAM.installSole(LinkedServers.SHOWN);
+        HeldSubjects.SEAM.installSole(HeldRows.SUBJECTS);
+        MovedGrants.install();
         AccountSight.SEAM.installSole(ServerPeople.SIGHT);
         OperationRuns.WORDS.installSole(ServerSight::wordsTold);
         offerStates();

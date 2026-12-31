@@ -377,8 +377,8 @@ only the moving sites and their paths name (no other site here, trashed ones inc
 along: its record, its rules in their order and nesting, their data as stored (a signed link's secret and the one it
 replaced while that still works, a password's hash), its shared flag and their codes, the secrets inside the
 encrypted archive and encrypted again by the receiving server's keyring at its save, the certificate's private key's
-road. A link signed before the move opens on the new server with no one doing anything. A tenant's grant on it does
-not follow (grants are a server's own accounts): it is the operator's there. Which lists move along is decided once,
+road. A link signed before the move opens on the new server with no one doing anything. A grant of a linked server's own
+accounts on it does not follow, the master's does (`MovedGrants`). Which lists move along is decided once,
 while the move holds its record (an address marked leaving; an app held by the move in this process until its
 capture is done and it is stamped migrating), and stored on it (`move_access_lists`, beside its other move facts; an
 app's on each of its sites, an empty set marking a site that travels) before the carry that is sent is made from that
@@ -489,9 +489,8 @@ the kept state of all of them. A silent server's state stays as it last told it.
 The master's Apps list draws its own apps and, for an administrator, every linked server's apps from that state
 with its own cell code (`AppDirectory.everyServer`): a Server column and filter exist only while it manages a
 server, a linked server's row says it has no page here yet and opens nothing, and a silent server's rows recede,
-draw no state glyph (`HealthTone.SILENT`), say when it last answered and are named by the list's notice. Who sees
-them is decided by permission alone today: an app's owners and grants are the linked server's own rows, so a person
-who is no administrator sees none of them until grants follow the master. The sidebar badge and the dashboard count
+draw no state glyph (`HealthTone.SILENT`), say when it last answered and are named by the list's notice. A person who is
+no administrator sees those the master's grants give them something on, in "Your services". The sidebar badge and the dashboard count
 this server's own apps only.
 
 ### A managed server's own updates
@@ -613,9 +612,26 @@ and the linked server needs no account for the person and decides nothing of the
 person's id and name as it knows them and its word: the permissions it says they hold (every declared permission the
 caller holds there, already narrowed by the scopes of the key the assistant used), the record capabilities that key
 covers there and its scopes; the linked server runs the call as a person spoken for (`SpokenForPrincipal`) holding
-exactly that word, and anything the word leaves out is refused there. Until grants follow the master, only an
-administrator of the master is carried; anyone else is refused on the master before anything is sent: "Only an
-administrator of this server can act on Kuifje from here for now; nothing was changed".
+exactly that word, and anything the word leaves out is refused there. For an administrator of the master the word is
+their permissions. For anybody else it is `records`: per kind and record key there, the rights the master's grants give
+them, beside the one permission that opens `/manage`; everything else they hold was given for the master's own things.
+They are carried only to a server on whose things something is given to them; any other code answers as an unknown one.
+A server on an older build ignores `records`, finds no permission and refuses everything.
+
+A right on a linked server's thing is given on the master, on the app's Access tab or with `share_set record=<code>
+to=<person or project>`, and stands there as an ordinary record grant whose record id is `held:<link>-<key there>`
+(zenit `HeldRow.subjectKey`); a project holds such a thing like its own. Core's `HeldRights` answers what a reader may do
+with a kept row; the linked server judges the call again, over its own rows, when it arrives. What is shared with every
+account there (an access list, a Git connection, a storage) is not shared with a person spoken for. Removing the link
+ends every grant on what that server has, in the same step.
+
+The grants follow a thing that moves, by its code (`MovedGrants`), an app's addresses, databases and containers with it.
+That hangs on the thing leaving, not on an answer of the move: a linked server's record that goes in a sync, or this
+server's own that a landed move takes out of service. When the new server has told of it, they go to its key there;
+until then they wait under its code (`HeldRow.waitingKey`), give nothing, and the nightly sweep of grants on things that
+are gone leaves them alone. Every sync looks again. A thing deleted on a linked server leaves in the same way, so its
+grants wait too and are there again when it is restored; they end after seven days, once every linked server is in step
+and none has the code.
 
 The linked server's history names the person by the name the master gave, alone ("Ada", never after a kind), kept
 there as a record of the master (`PeerRecords.keep`, kind `zenit:spoken_for`), through the master. A linked server's
@@ -664,7 +680,7 @@ A person of the master signs in to a linked server's own SFTP as themselves (`<t
 or an API key of theirs on the master), with no account there (`ClusterSftp`, zenit-sftp's `SftpVoucher`): only when
 no credential of that server matched and no enabled account there has the address, the linked server asks its master
 (sftp), which answers for an enabled account of that address whose credential it is, only for a person it carries
-(the same judgement as a carried call), with its word for that credential. The session runs as a person spoken for,
+there (the same judgement as a carried call), with its word for that credential. The session runs as a person spoken for,
 asked again at most every ten minutes in the background: a no ends it, silence keeps the last yes for at most an
 hour, asked again no sooner than thirty seconds after each silence. A server with no master asks nobody and reads
 nothing more for it (whether it has a master is known to the process from its start). Each peer address may ask at
@@ -680,7 +696,8 @@ the master's round keys handed with the round's `ask` call, accepted once).
 
 ## Who sees a linked server
 
-A server the master manages is open (everyone whose rights reach it sees it, today the administrators) or kept to
+A server the master manages is open (everyone whose rights reach it sees it: administrators, and people given something
+on it, who see those things alone) or kept to
 chosen people (`LinkedServerModel.KEPT_SINCE`; the people are grants on the server's record). A server that is added
 starts kept to whoever adds it. `ServerSight` is the one decision, `ServerPeople.change` the one change, behind the card
 "Who sees this server" on the server's page and the tool `linked_server_people_set`.
@@ -758,7 +775,8 @@ administrators need an account of its own there. Its master still tells it which
 - it did not answer: the link is gone here, and the other server keeps it until it is removed there too;
 - another database answers at the address: nothing is sent, the link is gone here.
 
-Removing a link also forgets, in the same step, everything the master kept of that server.
+Removing a link also forgets, in the same step, everything the master kept of that server and every right given on its
+things.
 
 ## After an update
 

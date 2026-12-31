@@ -37,6 +37,7 @@ import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.resource.HealthTone;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
+import be.elevenways.zenit.cms.common.resource.HeldRecords.Holder;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.ListLane;
@@ -63,6 +64,8 @@ import be.elevenways.zenit.auth.server.GroupDoors;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.peer.HeldRights;
+import be.elevenways.zenit.server.peer.HeldRows;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -74,6 +77,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -148,6 +152,14 @@ public final class AppParts {
             NAME.getName()).meta(MADE_FROM.getName(), ADDRESS_TEXT.getName())
         .facts(ONLINE_COLUMN, MEMORY_COLUMN, CPU_COLUMN).glyphLeading().titleOpensRecord();
 
+    /** The directory's own order, which a linked server's apps join. */
+    private static final Comparator<Listed> BY_NAME = Comparator
+        .comparing((Listed app) -> app.cells().name().toLowerCase(Locale.ROOT)).thenComparing(app -> app.cells().key());
+
+    /** The order at a project's address: band by band, by name within one. */
+    private static final Comparator<Listed> BY_BAND = Comparator.comparing((Listed app) -> Band.of(app.cells()))
+        .thenComparing(BY_NAME);
+
     private AppParts() {
     }
 
@@ -184,7 +196,10 @@ public final class AppParts {
         return ManageTwin.listed(onward(entry(ManageTwin.id("app"), HohenheimSlugs.MANAGE, false), related, shown,
                     putOnline, InstanceTemplateParts::offersTenantCatalog, List.of()),
                 access -> Projects.doorProjectId(access) != null || HohenheimAccess.managesAnySite(access)
-                    || HohenheimAccess.reachesAny(access, InstanceModel.MODEL_ID, HohenheimCapabilities.VIEW))
+                    || HohenheimAccess.reachesAny(access, InstanceModel.MODEL_ID, HohenheimCapabilities.VIEW)
+                    // Or an app of a linked server, given to the person or to a project of theirs here.
+                    || HeldRights.given(HeldRows.installs(access).keySet(), access).values().stream()
+                        .anyMatch(there -> there.containsKey(InstanceModel.MODEL_ID)))
             .shownAtDoors()
             .build();
     }
@@ -243,18 +258,18 @@ public final class AppParts {
 
     private static PanelResource.@NonNull Builder<Listed> entry(@NonNull Identifier id, @NonNull String panelSlug,
                                                                 boolean withHost) {
-        // The operator's list also shows every linked server's apps, as they last told them (THE declaration of a
-        // list of every server's things); the /manage twin lists the tenant's apps of this server alone.
-        HeldRecords<Listed> held = withHost ? held() : null;
+        // The list also shows every linked server's apps the reader is shown, as those servers last told them (THE
+        // declaration of a list of every server's things): the operator's all of them, a person's what is given them.
+        HeldRecords<Listed> held = held(withHost);
         StorePages<Listed> pages = new StorePages<>() {
             @Override
             public @NonNull List<Field<?, ?>> fields() {
                 List<Field<?, ?>> fields = new ArrayList<>(List.of(NAME, ADDRESS_TEXT, MADE_FROM, MADE_FROM_NOTE,
                     STATE));
-                if (held != null) {
+                if (withHost) {
                     fields.add(HOST);
-                    fields.add(held.field());
                 }
+                fields.add(held.field());
                 for (InstanceKindHandler kind : InstanceKinds.withListFacts()) {
                     kind.listFacts().stream().map(KindListFact::field).filter(Objects::nonNull).forEach(fields::add);
                 }
@@ -281,7 +296,7 @@ public final class AppParts {
                     access);
             }
         };
-        ResourceList.Builder<Listed> list = ResourceList.store(table(held), pages, APPS_FEED)
+        ResourceList.Builder<Listed> list = ResourceList.store(table(withHost), pages, APPS_FEED)
             // The notice about a silent server stands over the rows it speaks of (board FO119).
             .chrome(ListChrome.MINIMAL.withNoticeOverRows(true))
             .emptyDescription(access -> HohenheimMicrocopy.APP_LIST.of(
@@ -293,13 +308,15 @@ public final class AppParts {
                 return door != null && GroupDoors.KIND.equals(door.kind())
                     ? HohenheimMicrocopy.APP_LIST.of("lead_at_door") : null;
             });
-        if (held != null) {
+        if (withHost) {
             list.search(NAME.getName(), ADDRESS_TEXT.getName(), HOST.getName());
             list.held(held, HOST.getName());
             list.notice(held::notice);
             list.toolNote(access -> held.counted(access, own(panelSlug, access).size()));
         } else {
             list.search(NAME.getName(), ADDRESS_TEXT.getName());
+            list.held(held, MADE_FROM.getName());
+            list.notice(held::notice);
             // At a project's address where its reader may make no database, Home lists his databases under the apps.
             list.widgetsBelow(DatabaseParts::homeCard);
         }
@@ -407,17 +424,20 @@ public final class AppParts {
      * saying so: its sites' and stacks' facts serve their own pages and lists here. Its column names the Hohenheim an
      * app lives on, the Server column the server it runs on there.
      */
-    private static @NonNull HeldRecords<Listed> held() {
-        return ClusterLists.<Listed>declare(HohenheimIds.id("app"),
-                access -> AppStates.held(Wording.of(access)).stream()
-                    .filter(app -> app.cells().source() == null || app.cells().source() == Source.WORKLOAD)
-                    .map(app -> (Listed) app).toList(),
-                app -> app instanceof HeldApp linked ? linked.held() : null, app -> app.cells().key(), "held_band",
-                "list_app_count", "hohenheim_column", "list_hohenheim_count")
+    private static @NonNull HeldRecords<Listed> held(boolean withHost) {
+        Function<AccessContext, List<Listed>> records = access -> AppStates.held(Wording.of(access)).stream()
+            .filter(app -> app.cells().source() == null || app.cells().source() == Source.WORKLOAD)
+            .map(app -> (Listed) app).toList();
+        Function<Listed, @Nullable Holder> holder = app -> app instanceof HeldApp linked ? linked.held() : null;
+        // A person reads which server an app of theirs is on; the operator's own column names the machine beside it.
+        return (withHost ? ClusterLists.declare(HohenheimIds.id("app"), records, holder, app -> app.cells().key(),
+                "held_band", "list_app_count", "hohenheim_column", "list_hohenheim_count")
+            : ClusterLists.declare(HohenheimIds.id("manage_app"), records, holder, app -> app.cells().key(),
+                "held_band", "list_app_count"))
             .cells((app, column) -> values(app, Map.of(), Map.of()).get(column.name()))
             .health(app -> app.cells().health())
-            .order(Comparator.comparing((Listed app) -> app.cells().name().toLowerCase(Locale.ROOT))
-                .thenComparing(app -> app.cells().key()))
+            .order(BY_NAME)
+            .groupedOrder(BY_BAND)
             .opens((app, request) -> app instanceof HeldApp linked ? heldTarget(linked, request.panelSlug()) : null)
             .build();
     }
@@ -428,9 +448,9 @@ public final class AppParts {
      * says of its apps; then the framework's fix cell. The main
      * address's HTTPS and the filter columns stay hidden, HTTPS in the column picker.
      *
-     * @param held the operator's declaration of every linked server's apps, null on the /manage twin
+     * @param withHost whether the server an app runs on is named: the operator's list, not the /manage twin's
      */
-    private static @NonNull TableSpec<Listed> table(@Nullable HeldRecords<Listed> held) {
+    private static @NonNull TableSpec<Listed> table(boolean withHost) {
         TableSpec.Builder<Listed> table = TableSpec.<Listed>builder()
             .column(ResourceHealth.column())
             .column(ColumnSpec.fromField(NAME).sortable().subtext(USED_FOR_COLUMN).build())
@@ -444,7 +464,7 @@ public final class AppParts {
             .column(ColumnSpec.fromField(ADDRESS_TEXT).hidden().build())
             .column(ColumnSpec.fromField(MADE_FROM).sortable().subtext(MADE_FROM_NOTE.getName()).build())
             .column(ColumnSpec.fromField(MADE_FROM_NOTE).hidden().build());
-        if (held != null) {
+        if (withHost) {
             // An app whose server is not named (a told one that named none): a dash, never the framework's "None".
             table.column(ColumnSpec.fromField(HOST).sortable().absent(HohenheimMicrocopy.APP_LIST.of("host_none"))
                 .build());
@@ -465,7 +485,7 @@ public final class AppParts {
         table.column(ColumnSpec.virtual(HTTPS_COLUMN, HohenheimMicrocopy.APP_LIST.of("https"))
             .renderer(HohenheimTemplateIds.CELL_STATE_LINE).hidden().build())
             .column(ResourceHealth.fixColumn());
-        if (held == null) {
+        if (!withHost) {
             // The door face's band and figures, offered hidden in the column picker beside the table's own.
             table.column(ColumnSpec.virtual(BAND_COLUMN, HohenheimMicrocopy.APP_LIST.of("band"))
                     .renderer(CmsTemplateIds.CELL_BAND).hidden().build())
@@ -483,7 +503,7 @@ public final class AppParts {
         // the server it runs on.
         table.filter(FilterSpec.leaf(MADE_FROM, CoreTypes.CONTAINS).label(HohenheimMicrocopy.APP_LIST.of("made_from"))
             .build());
-        if (held != null) {
+        if (withHost) {
             table.filter(FilterSpec.leaf(HOST, CoreTypes.CONTAINS).label(HohenheimMicrocopy.APP_LIST.of("host"))
                 .build());
         }
@@ -578,7 +598,7 @@ public final class AppParts {
         }
         List<Listed> apps = new ArrayList<>(AppDirectory.read(panel, access));
         if (GroupDoors.groupOf(Door.of(access.conduit())) != null) {
-            apps.sort(Comparator.comparing(app -> Band.of(app.cells())));
+            apps.sort(BY_BAND);
         }
         return List.copyOf(apps);
     }

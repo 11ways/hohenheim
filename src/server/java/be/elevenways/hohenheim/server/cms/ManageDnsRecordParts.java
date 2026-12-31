@@ -301,6 +301,7 @@ public final class ManageDnsRecordParts {
      */
     public boolean hasInScopeRecords(@NonNull AccessContext access) {
         return HohenheimAccess.managesAnySite(access)
+            || HohenheimAccess.reachesAny(access, DnsZoneModel.MODEL_ID, HohenheimCapabilities.MANAGE)
             || HohenheimAccess.reachesAny(access, DnsRecordModel.MODEL_ID, HohenheimCapabilities.VIEW);
     }
 }

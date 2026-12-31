@@ -216,12 +216,13 @@ public final class ProjectMembershipParts {
     public record SetInput(@Nullable String project, @Nullable String email, @Nullable String service,
                            @Nullable String role, @Nullable Boolean console_power, @Nullable String files,
                            @Nullable Boolean backups, @Nullable Boolean config, @Nullable Boolean shell,
-                           @Nullable Boolean remove) {
+                           @Nullable Boolean commands, @Nullable Boolean remove) {
     }
 
     /** The role form, one component per form entry. */
     public record RoleInput(@Nullable String role, @Nullable Boolean console_power, @Nullable String files,
-                            @Nullable Boolean backups, @Nullable Boolean config, @Nullable Boolean shell) {
+                            @Nullable Boolean backups, @Nullable Boolean config, @Nullable Boolean shell,
+                            @Nullable Boolean commands) {
     }
 
     /**
@@ -242,7 +243,8 @@ public final class ProjectMembershipParts {
             values.get(SERVICE.getName()) instanceof String service ? service : null,
             values.get(ROLE_INPUT.getName()) instanceof String role ? role : null,
             picked(values, "console_power"), chosen(values, "files"), picked(values, "backups"),
-            picked(values, "config"), picked(values, "shell"), picked(values, REMOVE_ARGUMENT))))
+            picked(values, "config"), picked(values, "shell"), picked(values, "commands"),
+            picked(values, REMOVE_ARGUMENT))))
         .result(Microcopy.class)
         .command(CmsCommands.TRANSACTIONAL)
         .register();
@@ -259,7 +261,7 @@ public final class ProjectMembershipParts {
         .input(OperationInput.of(ROLE_FORM, RoleInput.class, values -> new RoleInput(
             values.get(ROLE_INPUT.getName()) instanceof String role ? role : null,
             picked(values, "console_power"), chosen(values, "files"), picked(values, "backups"),
-            picked(values, "config"), picked(values, "shell"))))
+            picked(values, "config"), picked(values, "shell"), picked(values, "commands"))))
         .result(String.class)
         .command(CmsCommands.TRANSACTIONAL)
         .register();
@@ -336,7 +338,7 @@ public final class ProjectMembershipParts {
                 told(projectRow(person), person.member(), false);
                 ProjectPeople.setRole(Objects.requireNonNull(call.access(), "a change has its caller"),
                     projectRow(person), tagOf(person), roleOf(input.role()), picks(input.console_power(),
-                        input.files(), input.backups(), input.config(), input.shell()));
+                        input.files(), input.backups(), input.config(), input.shell(), input.commands()));
                 return person.member();
             });
         OperationHandlers.attach(REMOVE)
@@ -434,7 +436,8 @@ public final class ProjectMembershipParts {
                                                               ProjectPeople.@Nullable Person listed) {
         List<ProjectRoles.Right> held = listed == null ? List.of() : listed.picks();
         return picks(kept(input.console_power(), 0, held), kept(input.files(), 1, held),
-            kept(input.backups(), 2, held), kept(input.config(), 3, held), kept(input.shell(), 4, held));
+            kept(input.backups(), 2, held), kept(input.config(), 3, held), kept(input.shell(), 4, held),
+            kept(input.commands(), 5, held));
     }
 
     /** @return the service accounts a set may name, by their names: an administrator's alone, who alone gives one */
@@ -730,7 +733,10 @@ public final class ProjectMembershipParts {
                 form.add(Select.of(field).options(FieldFormEntryDefaults.enumOptionSource(field))
                     .presentation(Select.Presentation.SEGMENTS).build());
             }
-            form.showWhen(choice.key(), ROLE_INPUT.getName(), ProjectRoles.HELPER.key());
+            // Running commands is given beside any role; every other choice is a Helper's.
+            if (!ProjectRoles.COMMANDS.key().equals(choice.key())) {
+                form.showWhen(choice.key(), ROLE_INPUT.getName(), ProjectRoles.HELPER.key());
+            }
         }
         return form;
     }
@@ -987,7 +993,9 @@ public final class ProjectMembershipParts {
                 Microcopy says = person.invited() ? HohenheimMicrocopy.PROJECT.of("may_invited")
                     : person.whole() ? HohenheimMicrocopy.PROJECT.of("may_whole")
                     : person.role() == null ? HohenheimMicrocopy.PROJECT.of("may_nothing")
-                    : may.isEmpty() ? person.role().may() : Microcopy.list(may, ListStyle.UNITS);
+                    : person.role().picksRights() ? Microcopy.list(may, ListStyle.UNITS)
+                    : may.isEmpty() ? person.role().may()
+                    : HohenheimMicrocopy.PROJECT.of("reach_with_commands").withArg("role", person.role().may());
                 String label = person.invited() ? Objects.requireNonNull(person.invitedAs())
                     : String.valueOf(labels.getOrDefault(subject, subject));
                 Row user = person.invited() ? null : users.get(person.subject().id());

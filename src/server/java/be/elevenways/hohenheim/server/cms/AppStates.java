@@ -1,10 +1,17 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.cms.AppDirectory.HeldApp;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Wording;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.resource.HeldRecords.Holder;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedStates;
@@ -74,7 +81,29 @@ public final class AppStates {
                 apps.add(appOf(kept.record(), held, words));
             }
         }
-        return apps;
+        return shownOf(apps);
+    }
+
+    /**
+     * @return the apps whom the current work is done for is shown: every one to an administrator, to anybody else those
+     *         whose record they may see by this server's grants; one this build cannot read names no record, so it is
+     *         an administrator's alone
+     */
+    private static @NonNull List<HeldApp> shownOf(@NonNull List<HeldApp> apps) {
+        AccessContext reader = ExecutionIdentity.currentCaller();
+        if (TenantWrites.actsAsOperator()) {
+            return apps;
+        }
+        if (reader == null) {
+            return List.of();
+        }
+        Map<String, KeptRow> workloads = ClusterLists.byKey(Models.get(InstanceModel.class), InstanceModel.MODEL_ID);
+        Map<String, KeptRow> sites = ClusterLists.byKey(Models.get(SiteModel.class), SiteModel.MODEL_ID);
+        return apps.stream().filter(app -> app.cells().source() != null && switch (app.cells().source()) {
+            case WORKLOAD -> workloads.containsKey(app.held().key() + "-" + app.cells().id());
+            case WEBSITE -> sites.containsKey(app.held().key() + "-" + app.cells().id());
+            case STACK -> false;
+        }).toList();
     }
 
     /**
@@ -86,7 +115,8 @@ public final class AppStates {
             String prefix = held.key() + "-";
             if (key.startsWith(prefix)) {
                 PeerRecords.KeptRecord kept = PeerRecords.read(held.key(), KIND, key.substring(prefix.length()));
-                return kept == null ? null : appOf(kept, held, words);
+                return kept == null ? null : shownOf(List.of(appOf(kept, held, words))).stream().findFirst()
+                    .orElse(null);
             }
         }
         return null;

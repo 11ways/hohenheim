@@ -52,6 +52,7 @@ decided 5b7d01c63ad90736 ignores three new fields of shared kinds: of a server t
 decided 70563f523f525f89 ignores a new shared kind hohenheim:site_file_backup, the backups of a static address's own files; a new field files_backup_overdue_at of the shared kind hohenheim:site; a new field write_once of the shared kinds hohenheim:instance_volume and hohenheim:instance_template_volume, whether a folder's files never change; and the archive format 6, written only for an app with such a folder. An older server drops the kind and the fields and draws nothing of them, refuses an archive of format 6 by its number, and never gets such an app by a move, which the newer one refuses
 decided dac42db4d92cdd77 ignores a new call, recorded: a linked server hands over what was started there after an SSH sign-in (op ask, answered kept and have; op rows, answered have), a master to a server it manages as well. An older server answers it 404 unknown call: nothing is kept there, the sender keeps its own rows and hands them over once the other is updated.
 decided 77eae9ca0301c68a ignores a new key only_look of the status answer and a new carried call refusal only_look (422): a managed server whose own setting lets its master only look says so and refuses every call that does more before reading it. An older master ignores the key and says of each refused call that the server takes no calls from it now, nothing changed; an older managed server sends neither, and its master may do everything as before.
+decided 54e6c16edb35ee9d ignores the word's records: what a person who is no administrator was given there; an older server reads the word without them, finds no permission in it for the call and refuses it
 shape call /api/cluster/ask
 shape call /api/cluster/call
 shape call /api/cluster/challenge
@@ -82,7 +83,8 @@ shape call error error=no such order
 shape call error error=no such run
 shape call error error=unknown call
 shape call error error=unknown key
-shape carried call call capabilities name order permissions person scopes surface
+shape carried call call capabilities name order permissions person records scopes surface
+shape carried call records {hohenheim:instance={7=[view]}}
 shape carried call refusal gone
 shape carried call refusal may_have_arrived
 shape carried call refusal newer_protocol

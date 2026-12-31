@@ -28,6 +28,7 @@ import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.StandIn;
 import be.elevenways.zenit.delivery.server.DeliveryModel;
 import be.elevenways.zenit.notifications.server.NotificationInboxModel;
+import be.elevenways.zenit.server.peer.HeldRights;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -36,6 +37,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -196,7 +198,7 @@ public final class ServerSight {
 
     /** @return the linked servers a reader is shown, by name: two reads, whatever their number */
     public static @NonNull List<Row> shown(@Nullable AccessContext reader) {
-        // Step 5 (grants follow the master) widens this first question alone: whose things reach a non-administrator.
+        // Whose things the grants reach is reached(): a server's own row is an administrator's to see.
         if (reader == null || !HohenheimAccess.isAdmin(reader)) {
             return List.of();
         }
@@ -243,6 +245,40 @@ public final class ServerSight {
     public static @Nullable Row byId(@NonNull UUID id, @NonNull AccessContext reader) {
         Row server = LinkedServers.byId(id);
         return server != null && HohenheimAccess.isAdmin(reader) && opens(server, reader) ? server : null;
+    }
+
+    /**
+     * The servers whose things the grants of this one reach for a reader: for an administrator the ones they are shown,
+     * for anybody else those on which something is given to them or to a project of theirs, a kept one only when they
+     * are among its people too.
+     *
+     * AIDEV-NOTE: this answers whose THINGS a list, a code or a call may be about, each thing then judged by itself
+     * (core HeldRights). {@link #shown} stays the administrator's: it opens a server's own row, state and history.
+     *
+     * @return the servers this one manages, by name
+     */
+    static @NonNull List<Row> reached(@NonNull AccessContext reader) {
+        if (HohenheimAccess.isAdmin(reader)) {
+            return managed(reader);
+        }
+        if (reader.accountId() == null) {
+            return List.of();
+        }
+        Map<String, Row> servers = new LinkedHashMap<>();
+        for (Row server : LinkedServers.all()) {
+            if (LinkedServers.roleOf(server) == LinkRole.MANAGES) {
+                servers.put(ClusterRecords.peerKey(server), server);
+            }
+        }
+        Set<String> given = HeldRights.given(servers.keySet(), reader).keySet();
+        servers.keySet().retainAll(given);
+        return among(List.copyOf(servers.values()), reader);
+    }
+
+    /** @return {@link #reached(AccessContext)} for whom the current work is done, the system's as {@link #managed()} */
+    public static @NonNull List<Row> reached() {
+        AccessContext reader = viewer();
+        return reader == null ? managed() : reached(reader);
     }
 
     /** @return the servers this one manages whom the current work is done for is shown, by name */

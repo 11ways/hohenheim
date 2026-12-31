@@ -277,6 +277,8 @@ public final class InstanceParts {
             .build();
         return ManageTwin.reached(entry(ManageTwin.id("instance")), TenantScopes.INSTANCES,
                 ResourceTabs.of(manageTabs()))
+            // An app of a linked server given to the person opens on this same page, as the operator's does.
+            .opensHeld(HELD)
             // The tenant's words, where the toolbar, the heading and the command palette read them: what the rows ARE
             // (machines and services, each row's subtext naming its kind from the kind options), never "apps" or the
             // operator's "Instances".

@@ -250,6 +250,13 @@ public final class TenantWrites {
                 checkRecordWrite(row);
             }
         });
+        DnsRecordModel.SCHEMA.addAfterSaveHook(context -> {
+            Row row = context.getRow();
+            AccessContext ctx = acting();
+            if (row != null && context.isCreate() && isTenantOriginated() && ctx != null && ctx.actsAsPerson()) {
+                SubdomainAuthority.remember(ctx, row);
+            }
+        });
         // A domain row answers to its SITE on removal exactly as on a write: the resource's
         // AccessFunction scoping which rows a tenant SEES is not a gate on a criteria delete
         // that reaches the datasource past it (the class docblock's premise).
@@ -347,6 +354,7 @@ public final class TenantWrites {
                 boolean authorized = ctx != null && ctx.actsAsPerson()
                     && (ctx.hasCapability(DnsRecordModel.MODEL_ID, doomed.get(DnsRecordModel.ID),
                             HohenheimCapabilities.EDIT)
+                        || SubdomainAuthority.made(snapshot, ctx, doomed, fqdnOf(doomed, doomed))
                         || HostnameAuthority.canManageOwnerName(snapshot, ctx, fqdnOf(doomed, doomed)));
                 if (!authorized) {
                     throw Violations.ofField(DnsRecordModel.NAME.getName(), doomed.get(DnsRecordModel.NAME),
@@ -1431,7 +1439,8 @@ public final class TenantWrites {
 
         HostnameAuthority.Snapshot snapshot = HostnameAuthority.Snapshot.load();
         boolean ownsStoredName = stored != null
-            && HostnameAuthority.canManageOwnerName(snapshot, ctx, fqdnOf(stored, stored));
+            && (HostnameAuthority.canManageOwnerName(snapshot, ctx, fqdnOf(stored, stored))
+                || SubdomainAuthority.made(snapshot, ctx, stored, fqdnOf(stored, stored)));
 
         // A CREATE has no row to hold authority over, so it answers to the claim half
         // alone. (A dyndns grant is authority over the CREDENTIAL table only -- see
@@ -1442,9 +1451,11 @@ public final class TenantWrites {
         }
 
         String claimed = fqdnOf(row, stored);
+        Object claimedIn = row.afterWrite(DnsRecordModel.ZONE_ID, stored);
         boolean claimsNewName = stored == null
             || !claimed.equals(fqdnOf(stored, stored));
-        if (claimsNewName && !HostnameAuthority.canManageOwnerName(snapshot, ctx, claimed)) {
+        if (claimsNewName && !HostnameAuthority.canManageOwnerName(snapshot, ctx, claimed)
+                && (claimedIn == null || !SubdomainAuthority.mayClaim(snapshot, ctx, claimed, claimedIn))) {
             throw Violations.ofField(DnsRecordModel.NAME.getName(), claimed,
                 HohenheimMicrocopy.VIOLATIONS.of("tenant_record_not_authorized"));
         }
@@ -1523,8 +1534,10 @@ public final class TenantWrites {
         }
         // memoized, not load(): this runs per LIST ROW through updatableBy/deletableBy,
         // and a fresh load is two full table scans. The write lanes stay fresh.
-        return HostnameAuthority.canManageOwnerName(HostnameAuthority.Snapshot.memoized(ctx), ctx,
-            fqdnOf(stored, stored));
+        HostnameAuthority.Snapshot snapshot = HostnameAuthority.Snapshot.memoized(ctx);
+        String fqdn = fqdnOf(stored, stored);
+        return HostnameAuthority.canManageOwnerName(snapshot, ctx, fqdn)
+            || SubdomainAuthority.made(snapshot, ctx, stored, fqdn);
     }
 
     /**

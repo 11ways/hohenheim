@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
@@ -21,19 +22,23 @@ import be.elevenways.hohenheim.model.StackFileModel;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.hohenheim.server.cms.HohenheimPanel;
 import be.elevenways.hohenheim.server.cms.ManagePanel;
+import be.elevenways.hohenheim.server.cms.PersonReachFacts;
 import be.elevenways.hohenheim.server.cms.SiteGuards;
 import be.elevenways.hohenheim.server.cms.TrafficTvLinkLevel;
 import be.elevenways.hohenheim.server.project.ProjectRoles;
 import be.elevenways.hohenheim.server.project.ProjectPeople;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.zenit.auth.server.GrantableModel;
 import be.elevenways.zenit.auth.server.GroupRights;
 import be.elevenways.zenit.auth.server.RecordCompanion;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.auth.server.SharingOperations;
+import be.elevenways.zenit.auth.server.cms.PersonReachLines;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.KnownCapabilities;
@@ -59,8 +64,10 @@ import static be.elevenways.hohenheim.HohenheimCapabilities.EXEC;
 import static be.elevenways.hohenheim.HohenheimCapabilities.FILES_READ;
 import static be.elevenways.hohenheim.HohenheimCapabilities.FILES_WRITE;
 import static be.elevenways.hohenheim.HohenheimCapabilities.IMAGE_ANY;
+import static be.elevenways.hohenheim.HohenheimCapabilities.MADE;
 import static be.elevenways.hohenheim.HohenheimCapabilities.MANAGE;
 import static be.elevenways.hohenheim.HohenheimCapabilities.POWER;
+import static be.elevenways.hohenheim.HohenheimCapabilities.SHARE;
 import static be.elevenways.hohenheim.HohenheimCapabilities.SHELL;
 import static be.elevenways.hohenheim.server.auth.HohenheimAccess.SITES_MANAGE_ALL;
 import static be.elevenways.hohenheim.HohenheimCapabilities.SNAPSHOTS;
@@ -194,15 +201,12 @@ final class HohenheimGrantPolicy {
         RecordCapabilityRules.declare(SiteOutageModel.MODEL_ID, RecordCapabilityRules.create().visibility(VIEW)
             .admin(HohenheimPanel.ACCESS));
 
-        // AIDEV-NOTE: DnsZoneModel, DnsPeerModel and DnsZonePeerModel declare NO vocabulary
-        // and are NOT grantable, PERMANENTLY and by decision.
-        // A zone row is the DNSSEC/TSIG trust
-        // root (dnssec_private_key, tsig_secret, api_key) and every remaining field is SOA
-        // policy whose blast radius is the whole zone going dark, so there is no per-field
-        // split leaving a tenant a safe subset; creating a zone also ASSERTS a delegation
-        // from the parent that hohenheim cannot verify. A tenant never sees a zone row, only
-        // names inside one. Do not "helpfully" add one here: the tenant-facing DNS surface is
-        // ManageDnsRecordResource, scoped by hostname authority and per-record grants.
+        // AIDEV-NOTE: DnsPeerModel and DnsZonePeerModel declare NO vocabulary and are NOT grantable, by decision; a
+        // zone holds one right alone, "Manage subdomains" (Jelle, 2026-12-30), which is about the names under it and
+        // opens nothing of the row itself: that is the DNSSEC/TSIG trust root (dnssec_private_key, tsig_secret,
+        // api_key) and SOA policy whose blast radius is the whole zone going dark, and creating one ASSERTS a
+        // delegation from the parent that hohenheim cannot verify. The tenant-facing DNS surface is
+        // ManageDnsRecordParts, scoped by hostname authority, per-record grants and SubdomainAuthority.
         // AIDEV-NOTE: asOwnerImplied() on these two is DECLARED but INERT today -- the walk's
         // owner row only runs when the model's rules name an ownerField, and dns_records has
         // no owning-principal column. It is written down anyway because the decision is that
@@ -232,11 +236,35 @@ final class HohenheimGrantPolicy {
             // every writer rather than offered as something an operator could grant.
             KnownCapability.of(DYNDNS)
                 .label(HohenheimMicrocopy.CAPABILITY.of("dyndns"))
-                .elevated());
+                .elevated(),
+            KnownCapability.of(MADE)
+                .label(HohenheimMicrocopy.CAPABILITY.of("made_record"))
+                .describe(HohenheimMicrocopy.CAPABILITY.of("made_record_description"))
+                .elevated()
+                .asDelegable());
         RecordCapabilityRules.declare(DnsRecordModel.MODEL_ID,
             RecordCapabilityRules.create()
                 .gate(ManagePanel.ACCESS)
                 .admin(HohenheimPanel.ACCESS));
+        // A domain (a hosted zone): "Manage subdomains" is all a person who is no administrator is ever given on one,
+        // and what it gives is SubdomainAuthority's to say. A project that holds a domain holds this right on it.
+        // SHARE is declared so nobody below the administrator hands a domain on.
+        RecordGrants.declareGrantable(GrantableModel.of(DnsZoneModel.MODEL_ID));
+        KnownCapabilities.register(DnsZoneModel.MODEL_ID,
+            KnownCapability.of(MANAGE)
+                .label(HohenheimMicrocopy.CAPABILITY.of("manage_subdomains"))
+                .describe(HohenheimMicrocopy.CAPABILITY.of("manage_subdomains_description"))
+                .elevated()
+                .asDelegable(),
+            KnownCapability.of(SHARE)
+                .label(HohenheimMicrocopy.CAPABILITY.of("share_domain"))
+                .describe(HohenheimMicrocopy.CAPABILITY.of("share_domain_description"))
+                .admin());
+        RecordCapabilityRules.declare(DnsZoneModel.MODEL_ID,
+            RecordCapabilityRules.create()
+                .gate(ManagePanel.ACCESS)
+                .admin(HohenheimPanel.ACCESS)
+                .sharedBy(SHARE));
 
         // Instances: registering the vocabulary in the SAME commit as the model is
         // load-bearing -- without one, sameOwner on instances compares two EMPTY subject
@@ -258,9 +286,7 @@ final class HohenheimGrantPolicy {
         // Widening manage to imply those would be a silent privilege grant to every
         // already-stored row, which is why the umbrella deliberately stops where it does.
         //
-        // exec cannot be listed as an implier at all: it is ADMIN, and KnownCapability
-        // refuses ADMIN + impliedBy structurally. "manage does not imply exec" is thus an
-        // invariant of the mechanism, not a line someone could edit here by accident.
+        // exec is listed as implied by nothing: "manage does not imply exec" (InstanceCapabilitySplitTest).
         RecordGrants.declareGrantable(GrantableModel.of(InstanceModel.MODEL_ID).accompaniedBy(
             HohenheimMicrocopy.ACCESS_LIST.of("companions_app"),
             id -> guardingLists(SiteGuards.accessListsOfApp((Integer) id))));
@@ -286,7 +312,7 @@ final class HohenheimGrantPolicy {
                 .describe(HohenheimMicrocopy.CAPABILITY.of("view_description"))
                 .asDelegable()
                 .impliedBy(MANAGE, CONSOLE, POWER, CONFIG, DESTROY,
-                    FILES_READ, SNAPSHOTS, BACKUPS, SHELL),
+                    FILES_READ, SNAPSHOTS, BACKUPS, SHELL, EXEC),
             KnownCapability.of(CONSOLE)
                 .label(HohenheimMicrocopy.CAPABILITY.of("console"))
                 .describe(HohenheimMicrocopy.CAPABILITY.of("console_instance_description"))
@@ -309,14 +335,17 @@ final class HohenheimGrantPolicy {
                 .elevated()
                 .asDelegable()
                 .impliedBy(MANAGE),
-            // ADMIN, so the record enforces non-delegable AND not-owner-implied AND
-            // not-implied-by-anything. An operator may still plant it (admins bypass
-            // GrantAdministration's containment); the holder can never pass it on, mint it
-            // into an API-key scope, or reach it by holding manage.
+            // AIDEV-NOTE: given on its own, off by default, by the administrator or by who holds it AND manages the app
+            // (Jelle, 2026-12-31): who only holds it runs commands and passes it to nobody. It reads every secret the
+            // app holds, so MANAGE never implies it (a stored manage grant would have gained it). It was ADMIN until
+            // 2026-12-31, which no project and no assistant's key could carry, so running one command took the
+            // administrator's role over every server.
             KnownCapability.of(EXEC)
                 .label(HohenheimMicrocopy.CAPABILITY.of("exec"))
                 .describe(HohenheimMicrocopy.CAPABILITY.of("exec_instance_description"))
-                .admin(),
+                .elevated()
+                .asDelegable()
+                .handedOnBy(MANAGE),
             // The snapshot/backup actions now exist (InstanceSnapshots /
             // InstanceBackups behind the admin resources), so their capabilities
             // register now that an action wires them. Elevated -- a snapshot
@@ -530,6 +559,12 @@ final class HohenheimGrantPolicy {
                 .admin(HohenheimPanel.ACCESS)
                 .sharedBy(MANAGE));
         GroupRights.SEAM.install(ProjectRoles.READING);
+        PersonReachLines.SEAM.install(new PersonReachFacts());
+        // A project named as whom something is shared with is its group; who may read the project may name it.
+        SharingOperations.namedBy(ProjectModel.MODEL_ID, HohenheimGrantPolicy.class, (key, access) ->
+            new SharingOperations.Subject(GrantSubjectType.GROUP, Objects.requireNonNull(Objects.requireNonNull(
+                Models.get(ProjectModel.class).findById(Integer.valueOf(key)), "the project just named")
+                .get(ProjectModel.GROUP_ID), "a project has its group")));
 
         // What a project may use: a use grant its group holds on a template's, a host's or a database server's row
         // (and on a database server the default of its kind), written by ProjectAllowances alone and asked by it

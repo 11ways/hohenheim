@@ -1,9 +1,11 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.cluster.LinkRole;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.auth.AuthKeys;
@@ -20,10 +22,14 @@ import be.elevenways.zenit.common.session.SessionToken;
 import be.elevenways.zenit.server.http.SessionCookies;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.peer.PeerWire;
+import be.elevenways.zenit.server.peer.SharedRow;
+import be.elevenways.zenit.server.peer.SharedRowsPage;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.test.support.OutboundFixture;
 import be.elevenways.zenit.test.support.OutboundTlsStub;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -35,6 +41,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Deque;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -110,7 +117,7 @@ public final class ClusterJourneys {
             .POST(HttpRequest.BodyPublishers.ofString(body)), session, HttpClient.Redirect.NORMAL);
     }
 
-    private static @NonNull Session sessionOf(@NonNull UUID account) {
+    static @NonNull Session sessionOf(@NonNull UUID account) {
         return Zenit.getSessionStore().get(SessionToken.of(TestSessions.signedIn(account)));
     }
 
@@ -141,6 +148,26 @@ public final class ClusterJourneys {
         row.set(LinkedServerModel.CONFIRMED_AT, Now.instant());
         Models.get(LinkedServerModel.class).insert(row, Change.PLAIN);
         return id;
+    }
+
+    /** A server that tells of exactly these apps, as a sync of it takes them in at that number. */
+    static @NonNull PeerWire telling(long generation, @NonNull SharedRow... apps) {
+        return new PeerWire() {
+            @Override
+            public @NonNull Map<Identifier, Long> generations() {
+                return Map.of(InstanceModel.MODEL_ID, generation);
+            }
+
+            @Override
+            public @NonNull SharedRowsPage rows(@NonNull Identifier asked, @Nullable String after, int limit) {
+                return new SharedRowsPage(generation, generation, List.of(apps), null);
+            }
+        };
+    }
+
+    /** @return an app a server tells of ({@link #telling}) */
+    static @NonNull SharedRow toldApp(@NonNull String key, @NonNull String code) {
+        return new SharedRow(key, code, "app " + code, "{}");
     }
 
     /** @return a loopback port nothing listens on: the address of a server that answers nothing */

@@ -18,6 +18,7 @@ public final class HohenheimSystemPurposes {
     public static final @NonNull SystemPurpose BOOT = declare("boot");
     public static final @NonNull SystemPurpose SHUTDOWN = declare("shutdown");
     public static final @NonNull SystemPurpose GIT_POLL = declare("git_poll");
+    public static final @NonNull SystemPurpose MOVED_GRANTS = declare("moved_grants");
     public static final @NonNull SystemPurpose GIT_WEBHOOK = declare("git_webhook");
     /** A build hook's secret URL was POSTed; the hook is named on the deploys it starts. */
     public static final @NonNull SystemPurpose BUILD_HOOK = declare("build_hook");

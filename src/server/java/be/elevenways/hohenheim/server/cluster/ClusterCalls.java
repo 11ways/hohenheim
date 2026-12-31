@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cms.ManagePanel;
 import be.elevenways.hohenheim.server.cms.RememberedReads;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -32,6 +33,7 @@ import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.operation.RecordCodeOperations;
 import be.elevenways.zenit.server.peer.CarriedReads;
+import be.elevenways.zenit.server.peer.HeldRights;
 import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.server.peer.RelayedChannels;
@@ -63,8 +65,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * their rights: it runs the call as a SpokenForPrincipal holding exactly that word, through the surface's own choke
  * point here (core's operation pipeline, the MCP server's carriedHere), which never carries a call on, and its history
  * names the person by the name the master gave, kept as a record of the master (PeerRecords.keep), through the master.
- * AIDEV-NOTE: until grants follow the master, only an administrator of the master is carried; anyone else is refused
- * on the master before anything is sent (NOT_ADMINISTRATOR), so no word widens what a person may see or do.
+ * AIDEV-NOTE: rights live on the master: a caller who is no administrator of it is carried only to a server on whose
+ * things its grants give them something, and their word names those records alone ({@link #wordOf}). A server that does
+ * not read them (an older build) finds no permission in the word and refuses everything.
  * AIDEV-NOTE: a refusal or failure answers in words naming the server, never the master's record of it and never a
  * write here; a call that may change something and got no usable answer says it may or may not have been carried
  * out. After a carried change the master brings its record of that server in step before it answers.
@@ -163,8 +166,8 @@ final class ClusterCalls implements PeerCalls.Carrier {
      *
      * @return why a call of the caller about the things of a server is not carried whatever it asks, null when it
      *         may be: a server that is gone, that stopped being sent to, that speaks another link protocol (never
-     *         merely another build), a caller who is no administrator of this server signed in as an account, and one
-     *         that lets this server only look (MasterReach)
+     *         merely another build), a caller who is no account of this server or is given nothing on that one, and
+     *         one that lets this server only look (MasterReach)
      */
     static @Nullable CarriedCallRefusal refusal(@Nullable Row server, @NonNull AccessContext caller) {
         if (server == null || LinkedServers.roleOf(server) != LinkRole.MANAGES) {
@@ -174,6 +177,17 @@ final class ClusterCalls implements PeerCalls.Carrier {
         if (!ServerSight.opens(server, caller)) {
             return CarriedCallRefusal.GONE;
         }
+        // The person, signed in here or through a key of theirs: an account, its scopes the key's (a session
+        // declares none), never a principal that is no account.
+        PrincipalRef reference = caller.principal().reference();
+        // Anyone else is carried only to a server their grants here reach (the word then names those records alone).
+        if (reference == null || !reference.kind().account()) {
+            return CarriedCallRefusal.NOT_ADMINISTRATOR;
+        }
+        if (!HohenheimAccess.isAdmin(caller) && !HeldRights.given(Set.of(ClusterRecords.peerKey(server)), caller)
+                .containsKey(ClusterRecords.peerKey(server))) {
+            return CarriedCallRefusal.GONE;
+        }
         if (LinkedServers.stopsSending(server)) {
             return CarriedCallRefusal.REFUSED;
         }
@@ -181,13 +195,20 @@ final class ClusterCalls implements PeerCalls.Carrier {
         if (protocol != null) {
             return protocol;
         }
-        // The person, signed in here or through a key of theirs: an account, its scopes the key's (a session
-        // declares none), never a principal that is no account.
-        PrincipalRef reference = caller.principal().reference();
-        if (!HohenheimAccess.isAdmin(caller) || reference == null || !reference.kind().account()) {
-            return CarriedCallRefusal.NOT_ADMINISTRATOR;
-        }
         return MasterReach.onlyLooksAt(server) ? CarriedCallRefusal.ONLY_LOOK : null;
+    }
+
+    /**
+     * THE word this master gives for a caller on one server: an administrator's permissions, for anybody else what the
+     * grants here give on that server's records, with the one permission that opens the panel of a project's person.
+     *
+     * @param administrator whether the person is one, whatever the credential covers: an SSH key carries files alone
+     */
+    static @NonNull MasterWord wordOf(@NonNull AccessContext caller, boolean administrator, @NonNull String install,
+                                      @NonNull List<String> scopes) {
+        MasterWord word = MasterWord.of(caller, scopes);
+        return administrator ? word : word.ofRecords(Set.of(ManagePanel.ACCESS.value()),
+            HeldRights.given(Set.of(install), caller).getOrDefault(install, Map.of()));
     }
 
     @Override
@@ -224,7 +245,8 @@ final class ClusterCalls implements PeerCalls.Carrier {
         if (remembered != null) {
             return remembered;
         }
-        MasterWord word = MasterWord.of(caller, person instanceof ScopedPrincipal scoped ? scoped.scopes() : List.of());
+        MasterWord word = wordOf(caller, HohenheimAccess.isAdmin(caller), install,
+            person instanceof ScopedPrincipal scoped ? scoped.scopes() : List.of());
         // The one carried call that moves an app carries the master's order with it: what the managed server can ask
         // its master a step of that move under (AppMoveOrders), made from what this master knows. Every other carried
         // write carries an order the managed server asks a Git connection be handed to it under (ConnectionHandOvers).

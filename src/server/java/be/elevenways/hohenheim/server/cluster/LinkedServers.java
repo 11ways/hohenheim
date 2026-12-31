@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.LinkedServerCodeModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.MachineName;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.InstallationCounts;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -305,11 +306,16 @@ public final class LinkedServers {
         @Override
         public @NonNull Map<String, String> installs(@NonNull AccessContext access) {
             Map<String, String> installs = new LinkedHashMap<>();
-            for (Row server : ServerSight.managed(access)) {
+            for (Row server : ServerSight.reached(access)) {
                 installs.put(ClusterRecords.peerKey(server), String.valueOf((Object) server.get(
                     LinkedServerModel.NAME)));
             }
             return installs;
+        }
+
+        @Override
+        public boolean administers(@NonNull AccessContext access) {
+            return HohenheimAccess.isAdmin(access);
         }
 
         @Override

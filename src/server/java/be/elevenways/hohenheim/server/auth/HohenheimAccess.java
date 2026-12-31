@@ -465,6 +465,11 @@ public final class HohenheimAccess {
         return CapabilityScopes.accessListScope(ctx);
     }
 
+    /** Whether what is shared with every account here is this caller's too; see {@link CapabilityScopes#sharesWith}. */
+    public static boolean sharesWith(@NonNull AccessContext ctx) {
+        return CapabilityScopes.sharesWith(ctx);
+    }
+
     /** Whether the context may ATTACH this list; see {@link CapabilityScopes#canUseAccessList}. */
     public static boolean canUseAccessList(@NonNull AccessContext ctx, @Nullable Object listId) {
         return CapabilityScopes.canUseAccessList(ctx, listId);

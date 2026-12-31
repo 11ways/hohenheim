@@ -43,13 +43,13 @@ public enum CarriedCallRefusal {
      */
     NOT_KNOWN("not_known"),
 
-    /** The server holding the thing is no longer linked to this one. */
+    /**
+     * The server holding the thing is no longer linked to this one. Whoever is not shown that server, or is given
+     * nothing on it, is answered the same, so its name is not told.
+     */
     GONE("gone"),
 
-    /**
-     * The caller is no administrator of this server: until grants follow the master, nobody else may act on a
-     * managed server from here. Nothing is sent.
-     */
+    /** The caller is no account of this server (nobody, a machine's key): no rights are kept for it. Nothing is sent. */
     NOT_ADMINISTRATOR("not_administrator"),
 
     /** The server lets its master only look, by its own setting: it refuses every call before reading it. */

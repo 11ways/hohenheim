@@ -254,7 +254,7 @@ public final class StorageListParts {
             own.add(id);
             rows.add(new Stored("record-" + id, values, id));
         }
-        if (!admin) {
+        if (!admin && HohenheimAccess.sharesWith(access)) {
             for (Row shared : Models.get(BackupTargetModel.class).find()
                     .where(BackupTargetModel.SHARED.eq(true)).all()) {
                 Object id = shared.get(BackupTargetModel.ID);

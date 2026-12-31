@@ -60,7 +60,12 @@ class ServerSightGuardTest {
         Map.entry("cluster/SiblingServers.java", 1),
         Map.entry("cluster/MoveSubject.java", 6),
         Map.entry("cluster/ServerPeople.java", 2),
-        Map.entry("cluster/ServerSight.java", 9),
+        // The last: whose things a person's grants reach (reached), narrowed to the servers they give something on.
+        Map.entry("cluster/ServerSight.java", 10),
+        // The system finds where a thing that left a server stands, by its code: its grants follow, no reader is told.
+        Map.entry("cluster/MovedGrants.java", 3),
+        // A person's page: what is kept is read through core HeldRights for the reader before it is named.
+        Map.entry("cms/PersonReachFacts.java", 1),
         Map.entry("outside/CheckRounds.java", 1),
         Map.entry("outside/CheckTargets.java", 1),
         Map.entry("security/LinkedServerHostnames.java", 2),

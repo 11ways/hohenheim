@@ -19729,7 +19729,7 @@
     "scope": "capability"
   },
   "exec_instance_description": [
-    {"text": "er commando's in uitvoeren", "scope": "capability"},
+    {"text": "er elke opdracht in uitvoeren, wat ook de geheimen en de gegevens leest", "scope": "capability"},
     {"text": "Voert één commando uit in de draaiende app, naast het hoofdproces, en antwoordt met de uitvoer en de exitcode. Het commando kan de gegevens van de app lezen en wijzigen.", "scope": "hohenheim"}
   ],
   "snapshots_instance_description": {
@@ -20417,6 +20417,21 @@
   "right_config_description": {"scope": "project", "text": "Wijzigen wat de sjabloon vraagt en de instellingen van de server."},
   "right_shell": {"scope": "project", "text": "Shell"},
   "right_shell_description": {"scope": "project", "text": "Een opdrachtregel in de server."},
+  "reach_whole": {"scope": "project", "text": "Alles erin"},
+  "reach_empty": {"scope": "project", "text": "Project. Er zit nog niets in"},
+  "reach_with_commands": {"scope": "project", "text": "{$role}, voert opdrachten uit"},
+  "reach_things": {"scope": "project", "text": "Project. {$things}, op {$servers}"},
+  "reach_things_more": {"scope": "project", "text": "Project. {$things} en nog {$more}, op {$servers}"},
+  "reach_everything": {"scope": "project", "text": "Alles op {$servers}"},
+  "right_commands": {"scope": "project", "text": "Opdrachten uitvoeren"},
+  "right_commands_description": {"scope": "project", "text": "Elke opdracht uitvoeren in een app van het project, ook door een assistent. Een opdracht draait als de app: het leest de geheimen en wachtwoorden, en leest en wijzigt de gegevens. Uit, tenzij je het geeft."},
+  "right_commands_option": {"scope": "project", "text": "Opdrachten uitvoeren"},
+  "manage_subdomains": {"scope": "capability", "text": "Subdomeinen beheren"},
+  "manage_subdomains_description": {"scope": "capability", "text": "namen onder het domein maken, wijzigen en verwijderen: hun eigen DNS-records en de namen van apps en adressen die ze beheren. Niets van het domein zelf, en geen naam die iemand anders maakte"},
+  "share_domain": {"scope": "capability", "text": "Het domein delen"},
+  "share_domain_description": {"scope": "capability", "text": "anderen het recht geven om de subdomeinen te beheren"},
+  "made_record": {"scope": "capability", "text": "Heeft het gemaakt"},
+  "made_record_description": {"scope": "capability", "text": "een record dat ze maakten wijzigen en verwijderen, zolang ze de subdomeinen van het domein beheren"},
   "right_files": {"scope": "project", "text": "Bestanden"},
   "right_files_description": {"scope": "project", "text": "De bestanden van de server, in de browser en via SFTP."},
   "right_console_power_option": {"scope": "project", "text": "Console en aan/uit"},

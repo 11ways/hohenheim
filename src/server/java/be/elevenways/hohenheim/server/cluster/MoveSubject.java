@@ -194,6 +194,7 @@ sealed interface MoveSubject {
             MovedConnections.dropUnused(MovedConnections.namedBy(record), this.id);
             // The containers that took its image from it moved with it: they go before it, whose delete they refuse.
             outcome.addAll(MovedFollowers.retire(this.id, moved, forwarding, target));
+            MovedGrants.leaving(InstanceModel.MODEL_ID, List.of(this.id));
             new InstanceService().destroy(this.id, UnfinishedDestroys.Policy.REQUESTED);
             AppMoves.forgetCode(this.id);
             outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_source_trashed")

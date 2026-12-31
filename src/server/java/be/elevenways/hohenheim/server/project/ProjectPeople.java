@@ -239,8 +239,7 @@ public final class ProjectPeople {
                 }
                 Set<String> held = rights.getOrDefault(group + "|" + membership.subject().token(), Set.of());
                 ProjectRoles.Role role = ProjectRoles.roleOf(held);
-                List<ProjectRoles.Right> picks = role != null && role.picksRights()
-                    ? Objects.requireNonNull(ProjectRoles.picksOf(held)) : List.of();
+                List<ProjectRoles.Right> picks = ProjectRoles.picksHeld(role, held);
                 persons.add(new Person(project.get(ProjectModel.ID), group, membership.subject(), role, picks,
                     false, null));
             }
@@ -555,10 +554,10 @@ public final class ProjectPeople {
         }
         invitation.set(ProjectInvitationModel.ROLE, role.key());
         List<String> keys = new ArrayList<>();
-        for (ProjectRoles.Right pick : picks) {
+        for (ProjectRoles.Right pick : ProjectRoles.picksHeld(role, rights)) {
             keys.add(pick.key());
         }
-        invitation.set(ProjectInvitationModel.RIGHTS, role.picksRights() && !rights.isEmpty()
+        invitation.set(ProjectInvitationModel.RIGHTS, !keys.isEmpty()
             ? String.join(",", keys) : null);
         invitation.set(ProjectInvitationModel.INVITED_BY, account);
         Models.get(ProjectInvitationModel.class).save(invitation);

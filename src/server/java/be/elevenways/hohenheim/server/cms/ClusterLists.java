@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.cluster.ServerSight;
@@ -28,6 +29,8 @@ import be.elevenways.zenit.common.peer.PeerRecordModel;
 import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.server.peer.HeldRights;
 import be.elevenways.zenit.server.peer.HeldRows;
 import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.server.peer.PeerRecords;
@@ -159,7 +162,7 @@ final class ClusterLists {
 
     private static @NonNull Map<String, Holder> readServers() {
         Map<String, Holder> servers = new HashMap<>();
-        for (Row server : ServerSight.managed()) {
+        for (Row server : ServerSight.reached()) {
             String peer = ClusterRecords.peerKey(server);
             servers.put(peer, new Holder(peer, String.valueOf((Object) server.get(LinkedServerModel.NAME)),
                 LinkState.of(server) == LinkState.NOT_ANSWERING,
@@ -189,7 +192,10 @@ final class ClusterLists {
                     rows.add(row);
                 }
             }
-            return List.copyOf(rows);
+            AccessContext reader = ExecutionIdentity.currentCaller();
+            // A state kind's rows are another model's told facts: only an administrator's lists read them whole.
+            return TenantWrites.actsAsOperator() ? List.copyOf(rows) : reader == null ? List.of()
+                : kind.equals(model.getModelId()) ? HeldRights.readable(rows, model, reader) : List.of();
         });
     }
 

@@ -30,6 +30,7 @@ import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.HostnameAuthority;
+import be.elevenways.hohenheim.server.auth.SubdomainAuthority;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.project.Projects;
@@ -422,6 +423,13 @@ public final class TenantScopes {
         if (!grantedIds.isEmpty()) {
             reachable.add(DnsRecordModel.ID.in(grantedIds));
         }
+        // What they made under a domain is theirs to see while they still manage its subdomains, as it is to change.
+        Set<Integer> domains = HohenheimAccess.grantedRecordIds(ctx, DnsZoneModel.MODEL_ID, HohenheimCapabilities.MANAGE);
+        Set<Integer> made = domains.isEmpty() ? Set.of() : HohenheimAccess.grantedRecordIds(ctx,
+            DnsRecordModel.MODEL_ID, HohenheimCapabilities.MADE);
+        if (!made.isEmpty()) {
+            reachable.add(Criteria.and(DnsRecordModel.ID.in(made), DnsRecordModel.ZONE_ID.in(domains)));
+        }
 
         if (reachable.isEmpty()) {
             return Models.get(DnsRecordModel.class).matchNone();
@@ -548,7 +556,7 @@ public final class TenantScopes {
                 .where(scope).first() != null) {
             return true;
         }
-        return holdsManagedHost(zone, managedDomains(ctx));
+        return SubdomainAuthority.holds(ctx, zone.get(DnsZoneModel.ID)) || holdsManagedHost(zone, managedDomains(ctx));
     }
 
     /**
@@ -566,6 +574,7 @@ public final class TenantScopes {
         for (Row record : Models.get(DnsRecordModel.class).find().where(scope).all()) {
             reached.add(record.get(DnsRecordModel.ZONE_ID));
         }
+        reached.addAll(HohenheimAccess.grantedRecordIds(ctx, DnsZoneModel.MODEL_ID, HohenheimCapabilities.MANAGE));
         List<Row> domains = managedDomains(ctx);
         if (!domains.isEmpty()) {
             for (Row zone : Models.get(DnsZoneModel.class).find().all()) {

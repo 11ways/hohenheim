@@ -1504,7 +1504,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
             String doorBrowser = cookieOf(departed);
             assertThat(doorBrowser).as("step 2: the address's own session").isNotNull();
             assertThat(ProxyTestSupport.headerValue(departed, "Location")).as("step 2: to the main address")
-                .startsWith(MAIN_URL + start + "?door=");
+                .startsWith(MAIN_URL + start + "?trip=");
             assertThat(realm.requests()).as("step 2: the provider is not asked from the address").hasSize(asked);
 
             // 3. There the provider's own trip starts in the main session, returning to the one registered callback.
@@ -1515,9 +1515,17 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 .as("step 3: the realm learns the main address's callback alone")
                 .isEqualTo(MAIN_URL + "/login/" + REALM + "/callback");
 
-            // 4a. A forged callback (no trip of this browser's) is refused and spends nothing of the door's sign-in.
-            assertThat(main("/login/" + REALM + "/callback?rlid=forged&code=forged", mainBrowser))
-                .as("step 4a: a forged callback").startsWith("HTTP/1.1 401");
+            // 4a. A forged callback is refused and spends nothing of the door's sign-in: in the browser on its way it is
+            //     read where that began, in any other here; it opens a session at neither.
+            String forged = "/login/" + REALM + "/callback?rlid=forged&code=forged";
+            String sentBack = main(forged, mainBrowser);
+            String refusal = ProxyTestSupport.headerValue(sentBack, "Location");
+            assertThat(refusal).as("step 4a: a forged callback goes back to the address, without a code")
+                .startsWith("http://" + ROWAN + "/login/" + REALM + "/arrive?refused=");
+            assertThat(cookieOf(sentBack)).as("step 4a: no session cookie on the main address").isNull();
+            assertThat(atDoor(port, ROWAN, pathOf(refusal), doorBrowser)).as("step 4a: where it is refused")
+                .startsWith("HTTP/1.1 401");
+            assertThat(main(forged, null)).as("step 4a: a browser on no trip").startsWith("HTTP/1.1 401");
 
             // 4. The callback signs nobody in on the main address and sends the browser to the address with a code.
             String called = main(pathOf(realm.signIn(ProxyTestSupport.headerValue(relayed, "Location"), person)),
@@ -1622,7 +1630,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
                 Models.get(SiteModel.class).save(site);
             }
             int before = realm.requests().size();
-            assertThat(main(start + "?door=k1.Zm9yZ2Vk.ABCDEFGHIJKLMNOPQRSTUV", null))
+            assertThat(main(start + "?trip=k1.Zm9yZ2Vk.ABCDEFGHIJKLMNOPQRSTUV", null))
                 .as("step 12: a forged ticket").startsWith("HTTP/1.1 401");
             assertThat(realm.requests()).as("step 12: asks the realm nothing").hasSize(before);
         } finally {

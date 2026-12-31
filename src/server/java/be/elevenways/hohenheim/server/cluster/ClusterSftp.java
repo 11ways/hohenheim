@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.auth.EmailAddresses;
@@ -206,7 +207,8 @@ public final class ClusterSftp implements SftpVoucher {
         if (locale != null && !locale.isBlank()) {
             answer.put(LOCALE, locale.strip());
         }
-        answer.putAll(MasterWord.of(AccessContext.detached(principal), scopes).wire());
+        answer.putAll(ClusterCalls.wordOf(AccessContext.detached(principal), HohenheimAccess.isAdmin(person),
+            ClusterRecords.peerKey(server), scopes).wire());
         answer.put(AGAIN, again);
         return answer;
     }

@@ -273,6 +273,7 @@ final class MovedFollowers {
                 Map<String, Object> carried = MovedSites.carried(id);
                 MoveSubject.said(MovedSites.retire(id, moved, null, forwarding), forwarding, carried, target, said);
                 said.addAll(MovedSites.retireGuards(MovedSites.sitesOf(id), target));
+                MovedGrants.leaving(InstanceModel.MODEL_ID, List.of(id));
                 new InstanceService().destroy(id, UnfinishedDestroys.Policy.REQUESTED);
                 AppMoves.forgetCode(id);
             });

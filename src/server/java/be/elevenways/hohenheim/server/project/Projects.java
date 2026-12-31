@@ -36,6 +36,7 @@ import be.elevenways.zenit.common.routing.RouteLocales;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.peer.HeldRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -154,17 +155,36 @@ public final class Projects {
      * a record (a grant on a whole model names none).
      *
      * @param heldGrants a group's live allowing record grants (RecordGrants.liveAllowsHeldBy), null for none
+     * @return the ids of this server's own records among them; a linked server's stand in {@link #managedHeld}
      */
     public static @NonNull List<Object> managedIds(@Nullable List<Row> heldGrants, @NonNull Identifier model) {
         List<Object> ids = new ArrayList<>();
         for (Row grant : heldGrants == null ? List.<Row>of() : heldGrants) {
             Object record = grant.get(RecordGrantModel.RECORD_ID);
-            if (record != null && model.toString().equals(grant.get(RecordGrantModel.MODEL))
+            if (record != null && !HeldRow.isSubjectKey(record)
+                    && model.toString().equals(grant.get(RecordGrantModel.MODEL))
                     && HohenheimCapabilities.MANAGE.equals(grant.get(RecordGrantModel.CAPABILITY))) {
                 ids.add(record);
             }
         }
         return ids;
+    }
+
+    /**
+     * @return per model, the records of linked servers a group owns, by the id its grants name them by; not one that
+     *         left its server and is waited for
+     */
+    public static @NonNull Map<Identifier, List<String>> managedHeld(@Nullable List<Row> heldGrants) {
+        Map<Identifier, List<String>> held = new LinkedHashMap<>();
+        for (Row grant : heldGrants == null ? List.<Row>of() : heldGrants) {
+            String key = grant.get(RecordGrantModel.RECORD_ID);
+            Identifier model = !HeldRow.isSubjectKey(key) || HeldRow.waitingCodeOf(key) != null ? null
+                : Identifier.tryParse(grant.get(RecordGrantModel.MODEL));
+            if (model != null && HohenheimCapabilities.MANAGE.equals(grant.get(RecordGrantModel.CAPABILITY))) {
+                held.computeIfAbsent(model, any -> new ArrayList<>()).add(key);
+            }
+        }
+        return held;
     }
 
     // -- membership -----------------------------------------------------------

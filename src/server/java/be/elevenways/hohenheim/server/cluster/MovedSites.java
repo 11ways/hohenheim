@@ -1564,6 +1564,7 @@ final class MovedSites {
                     rules.add(String.valueOf((Object) rule.get(AccessRuleModel.ID)));
                 }
                 forget(AccessRuleModel.CODE, Models.get(AccessRuleModel.class), rules);
+                MovedGrants.leaving(AccessListModel.MODEL_ID, List.of(listId));
                 forget(AccessListModel.CODE, Models.get(AccessListModel.class), List.of(String.valueOf(listId)));
                 Models.get(AccessListModel.class).delete(list);
             }
@@ -1588,6 +1589,7 @@ final class MovedSites {
      * handed on to the server it moved to, never released here (DnsClaimReleases.handingOn): each still serves there.
      */
     static void takeOutOfService(@NonNull Row site, @Nullable AccessContext caller) {
+        MovedGrants.leaving(SiteModel.MODEL_ID, List.of(site.get(SiteModel.ID)));
         DnsClaimReleases.handingOn(() -> {
             if (caller == null) {
                 SiteOperationHandlers.deleteSite(site);

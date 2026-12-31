@@ -150,7 +150,7 @@ class InstanceCapabilitySplitTest extends HohenheimHttpTestBase {
      * matter for security are structural rather than conventional.
      */
     @Test
-    void theVocabularyDeclaresExecUnreachableAndTheNarrowVerbsDelegable() {
+    void theVocabularyDeclaresExecOnItsOwnAndTheNarrowVerbsDelegable() {
         // Step 1: every narrow verb the gates name exists and is delegable, so an
         // operator can hand out console ALONE.
         for (String capability : List.of(HohenheimCapabilities.VIEW, HohenheimCapabilities.CONSOLE,
@@ -163,18 +163,17 @@ class InstanceCapabilitySplitTest extends HohenheimHttpTestBase {
                 .isTrue();
         }
 
-        // Step 2: exec is registered (so it is refusable by name rather than unknown)
-        // and is NOT delegable -- the dyndns standard applied to a host-escape verb.
+        // Step 2: exec is registered and given on its own (FO295: running commands is a right, off until somebody
+        // who holds it gives it), and nobody holds it for owning the app.
         assertThat(KnownCapabilities.get(InstanceModel.MODEL_ID, HohenheimCapabilities.EXEC))
             .as("step 2: exec must be a registered capability").isNotNull();
         assertThat(KnownCapabilities.isDelegable(InstanceModel.MODEL_ID, HohenheimCapabilities.EXEC))
-            .as("step 2: exec must never be delegable").isFalse();
+            .as("step 2: exec is a right somebody may be given").isTrue();
         assertThat(KnownCapabilities.isOwnerImplied(InstanceModel.MODEL_ID, HohenheimCapabilities.EXEC))
             .as("step 2: exec must never be owner-implied").isFalse();
 
         // Step 3 (LOAD-BEARING): exec is implied by NOTHING. This is the clause the
-        // capability split rests on, and KnownCapability enforces it structurally -- an
-        // ADMIN capability cannot even carry an impliedBy set.
+        // capability split rests on: a stored manage grant must never have gained it.
         assertThat(KnownCapabilities.impliersOf(InstanceModel.MODEL_ID, HohenheimCapabilities.EXEC))
             .as("step 3: no capability may imply exec").isEmpty();
 
@@ -340,9 +339,9 @@ class InstanceCapabilitySplitTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * The delegation half: a console-only delegate cannot pass on what it does not hold,
-     * and NOBODY below admin can pass on exec -- asserted on the stored rows, because a
-     * refusal that still wrote the grant would pass a message-only test.
+     * The delegation half: a console-only delegate cannot pass on what it does not hold, and exec is passed on by
+     * nobody below admin but who holds it and manages the app -- asserted on the stored rows, because a refusal that
+     * still wrote the grant would pass a message-only test.
      */
     @Test
     void theConsoleDelegateCannotDelegateConfigDestroyOrExec() {
@@ -375,19 +374,18 @@ class InstanceCapabilitySplitTest extends HohenheimHttpTestBase {
             .as("step 3: refused because the actor does not hold destroy")
             .contains("record_grant");
 
-        // Step 4 (LOAD-BEARING): EXEC is refused for a DIFFERENT reason -- not
-        // delegable -- which is what makes it unreachable even for a holder.
+        // Step 4 (LOAD-BEARING): EXEC is refused the same way: nobody hands on what they do not hold.
         Throwable exec = catchThrowable(() -> GrantAdministration.requireAuthorizedRecordDiff(
             delegate, InstanceModel.MODEL_ID, instanceId, "grants",
             List.of(new RecordGrantChange(GrantSubjectType.USER, powerUserId, HohenheimCapabilities.EXEC,
                 Boolean.TRUE))));
         assertThat(refusalTargets(exec))
-            .as("step 4: exec is refused as NON-DELEGABLE, not merely as unheld")
-            .contains("record_delegate");
+            .as("step 4: exec is refused because the actor does not hold it")
+            .contains("record_grant");
 
         // Step 5: the same refusal for the widest non-admin authority there is. This is
-        // the delegation rule: no per-record grant administrator, however broad, can
-        // mint exec. (There is deliberately no separate "access.manage" capability --
+        // the delegation rule: no per-record grant administrator, however broad, gives
+        // exec without holding it. (There is deliberately no separate "access.manage" capability --
         // the per-record boundary IS holding a delegable capability, and it is strictly
         // narrower than a dedicated one would be.)
         Throwable byManager = catchThrowable(() -> GrantAdministration.requireAuthorizedRecordDiff(
@@ -395,15 +393,37 @@ class InstanceCapabilitySplitTest extends HohenheimHttpTestBase {
             List.of(new RecordGrantChange(GrantSubjectType.USER, powerUserId, HohenheimCapabilities.EXEC,
                 Boolean.TRUE))));
         assertThat(refusalTargets(byManager))
-            .as("step 5: even a manage holder cannot mint exec")
-            .contains("record_delegate");
+            .as("step 5: even a manage holder cannot give exec")
+            .contains("record_grant");
 
-        // Step 6 (STATE): not one of those refusals wrote a row.
+        // Step 6: who holds exec passes it to nobody; what they hold beside it (console) they hand on as anybody
+        // does. Holding it and managing the app, they give it.
+        UUID runnerId = ApiSupport.user("runner@capsplit.test", "Runner");
+        AccessContext runner = contextOf(new UserPrincipal(runnerId, "Runner"));
+        List<RecordGrantChange> passOnExec = List.of(new RecordGrantChange(GrantSubjectType.USER, powerUserId,
+            HohenheimCapabilities.EXEC, Boolean.TRUE));
+        RecordGrants.grant(GrantSubjectType.USER, runnerId, InstanceModel.MODEL_ID, instanceId,
+            HohenheimCapabilities.EXEC, true);
+        assertThat(runner.hasCapability(InstanceModel.MODEL_ID, instanceId, HohenheimCapabilities.EXEC))
+            .as("step 6: the runner may run commands").isTrue();
+        RecordGrants.grant(GrantSubjectType.USER, runnerId, InstanceModel.MODEL_ID, instanceId,
+            HohenheimCapabilities.CONSOLE, true);
+        assertThat(GrantAdministration.requireAuthorizedRecordDiff(runner, InstanceModel.MODEL_ID, instanceId,
+            "grants", passOnConsole)).as("step 6: console they hand on").hasSize(1);
+        assertThat(refusalTargets(catchThrowable(() -> GrantAdministration.requireAuthorizedRecordDiff(runner,
+            InstanceModel.MODEL_ID, instanceId, "grants", passOnExec))))
+            .as("step 6: THE ASSERTION -- exec they do not").contains("record_handed_on");
+        RecordGrants.grant(GrantSubjectType.USER, runnerId, InstanceModel.MODEL_ID, instanceId,
+            HohenheimCapabilities.MANAGE, true);
+        assertThat(GrantAdministration.requireAuthorizedRecordDiff(runner, InstanceModel.MODEL_ID, instanceId,
+            "grants", passOnExec)).as("step 6: managing the app beside it, they do").hasSize(1);
+
+        // Step 7 (STATE): not one of those refusals wrote a row.
         for (String capability : List.of(HohenheimCapabilities.CONFIG, HohenheimCapabilities.DESTROY,
                 HohenheimCapabilities.EXEC)) {
             assertThat(contextOf(powerPrincipal)
                     .hasCapability(InstanceModel.MODEL_ID, instanceId, capability))
-                .as("step 6 (STATE): no refused delegation may have granted " + capability)
+                .as("step 7 (STATE): no refused delegation may have granted " + capability)
                 .isFalse();
         }
     }
@@ -508,24 +528,28 @@ class InstanceCapabilitySplitTest extends HohenheimHttpTestBase {
             Models.get(InstanceModel.class).save(renamed);
         }
 
-        // Step 3: an admin may plant exec deliberately (a deliberate operator
-        // choice) -- and the recipient STILL cannot pass it on.
+        // Step 3: an operator gives exec, and it is effective: exec alone, never the config or the removal of the app;
+        // and its holder hands on neither those nor exec itself.
         RecordGrants.grant(GrantSubjectType.USER, consoleUserId, InstanceModel.MODEL_ID, instanceId,
             HohenheimCapabilities.EXEC, true);
         try {
             assertThat(contextOf(consolePrincipal)
                     .hasCapability(InstanceModel.MODEL_ID, instanceId, HohenheimCapabilities.EXEC))
                 .as("step 3: an operator-planted exec grant is effective").isTrue();
-            Throwable relay = catchThrowable(() -> GrantAdministration.requireAuthorizedRecordDiff(
+            for (String beyond : List.of(HohenheimCapabilities.CONFIG, HohenheimCapabilities.DESTROY,
+                    HohenheimCapabilities.MANAGE)) {
+                assertThat(contextOf(consolePrincipal).hasCapability(InstanceModel.MODEL_ID, instanceId, beyond))
+                    .as("step 3: exec is not " + beyond).isFalse();
+                Throwable relay = catchThrowable(() -> GrantAdministration.requireAuthorizedRecordDiff(
+                    contextOf(consolePrincipal), InstanceModel.MODEL_ID, instanceId, "grants",
+                    List.of(new RecordGrantChange(GrantSubjectType.USER, powerUserId, beyond, Boolean.TRUE))));
+                assertThat(refusalTargets(relay)).as("step 3: a holder of exec cannot give " + beyond)
+                    .contains("record_grant");
+            }
+            assertThat(refusalTargets(catchThrowable(() -> GrantAdministration.requireAuthorizedRecordDiff(
                 contextOf(consolePrincipal), InstanceModel.MODEL_ID, instanceId, "grants",
-                List.of(new RecordGrantChange(GrantSubjectType.USER, powerUserId,
-                    HohenheimCapabilities.EXEC, Boolean.TRUE))));
-            assertThat(refusalTargets(relay))
-                .as("step 3: a HOLDER of exec still cannot re-delegate it")
-                .contains("record_delegate");
-            assertThat(contextOf(powerPrincipal)
-                    .hasCapability(InstanceModel.MODEL_ID, instanceId, HohenheimCapabilities.EXEC))
-                .as("step 3 (STATE): and no exec row was written for the third party").isFalse();
+                List.of(new RecordGrantChange(GrantSubjectType.USER, powerUserId, HohenheimCapabilities.EXEC,
+                    Boolean.TRUE)))))).as("step 3: nor exec itself").contains("record_handed_on");
         } finally {
             // In a finally: the console journey asserts the delegate holds no exec.
             RecordGrants.revoke(GrantSubjectType.USER, consoleUserId, InstanceModel.MODEL_ID,

@@ -472,8 +472,9 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                 .isFalse();
 
             // 6. (LE7) Gobelijn's shape: a service account seated as an administrator, its key from the assistant
-            //    preset. describe offers no call the key is then refused for want of the right; the exec right shared
-            //    with it says it gives it nothing; share_read says what each right of an app gives, never a ladder.
+            //    preset. describe offers no call the key is then refused for want of the right; running commands is a
+            //    right a key carries too (FO295), so sharing it warns of nothing and the key is no longer refused for
+            //    want of it; share_read says what each right of an app gives, never a ladder.
             String serviceName = PREFIX + "service-" + tag;
             UUID serviceAccount = Accounts.createService(serviceName);
             cleanUp.push(() -> HardDeletes.byId(Models.get(UserModel.class), serviceAccount));
@@ -491,14 +492,16 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer sharedExec = admin.call("share_set", Map.of("record", appCode, "to", accountCode,
                 "access", HohenheimCapabilities.EXEC));
             assertThat(sharedExec.error()).as("step 6: " + sharedExec.text()).isFalse();
-            assertThat(sharedExec.text()).as("step 6: THE ASSERTION (LE7), the giver is told it gives nothing")
-                .contains(accountCode + " acts only through keys, and no key carries exec");
+            assertThat(sharedExec.text()).as("step 6: THE ASSERTION, a key carries it")
+                .doesNotContain("no key carries");
+            assertThat(service.call("app_exec", Map.of("code", appCode, "command", "true")).text())
+                .as("step 6: so what refuses it now is never the right").doesNotContain("instance_not_permitted");
             McpHttpSession.Answer rights = admin.call("share_read", Map.of("code", appCode));
             assertThat(rights.error()).as("step 6: " + rights.text()).isFalse();
             assertThat(rights.text()).as("step 6: THE ASSERTION (LE7), what each right gives, from the rules")
                 .contains("Rights of this kind, each given on its own, not a ladder: manage, view")
                 .contains("manage also gives view, console, power, config, destroy, and no other.")
-                .contains("Only an administrator gives exec").doesNotContain("Access levels");
+                .doesNotContain("Only an administrator gives").doesNotContain("Access levels");
 
             // 7. (LE8) Manage shared on an app whose server is set to Trusted only, which takes no
             //    apps of others. Its giver is told before the giving (share_read) and after it (share_set's answer)

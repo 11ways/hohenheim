@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
@@ -53,6 +54,7 @@ import be.elevenways.zenit.cms.common.panel.PanelLink;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.RecordReadLines;
+import be.elevenways.zenit.server.peer.HeldRows;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
@@ -117,6 +119,9 @@ public final class ManagePanel extends Panel {
             || HohenheimAccess.reachesAny(ctx, GitProviderModel.MODEL_ID, HohenheimCapabilities.MANAGE)
             || HohenheimAccess.reachesAny(ctx, AccessListModel.MODEL_ID, HohenheimCapabilities.MANAGE)
             || HohenheimAccess.reachesAny(ctx, BackupTargetModel.MODEL_ID, HohenheimCapabilities.MANAGE)
+            || HohenheimAccess.reachesAny(ctx, DnsZoneModel.MODEL_ID, HohenheimCapabilities.MANAGE)
+            // Things of linked servers, given to the person or to a project of theirs here.
+            || !HeldRows.installs(ctx).isEmpty()
             || !Projects.visibleTo(ctx).isEmpty()
             // A person a shared folder is shared with: its page, where he reads how he opens it (FO183 screen 2).
             || HohenheimAccess.reachesAny(ctx, SharedFolderModel.MODEL_ID, HohenheimCapabilities.FILES_READ)

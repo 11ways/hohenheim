@@ -19729,7 +19729,7 @@
     "scope": "capability"
   },
   "exec_instance_description": [
-    {"text": "running commands in it", "scope": "capability"},
+    {"text": "run any command in it, which reads its secrets and its data", "scope": "capability"},
     {"text": "Runs one command inside the running app, beside its main process, and answers its output and exit code. The command can read and change the app's data.", "scope": "hohenheim"}
   ],
   "snapshots_instance_description": {
@@ -20417,6 +20417,21 @@
   "right_config_description": {"scope": "project", "text": "Change what the template asks and the server's settings."},
   "right_shell": {"scope": "project", "text": "Shell"},
   "right_shell_description": {"scope": "project", "text": "A command line inside the server."},
+  "reach_whole": {"scope": "project", "text": "Everything in it"},
+  "reach_empty": {"scope": "project", "text": "Project. Nothing in it yet"},
+  "reach_with_commands": {"scope": "project", "text": "{$role}, runs commands"},
+  "reach_things": {"scope": "project", "text": "Project. {$things}, on {$servers}"},
+  "reach_things_more": {"scope": "project", "text": "Project. {$things} and {$more} more, on {$servers}"},
+  "reach_everything": {"scope": "project", "text": "Everything on {$servers}"},
+  "right_commands": {"scope": "project", "text": "Run commands"},
+  "right_commands_description": {"scope": "project", "text": "Run any command in an app of the project, also by an assistant. A command runs as the app: it reads its secrets and passwords, and reads and changes its data. Off unless you give it."},
+  "right_commands_option": {"scope": "project", "text": "Run commands"},
+  "manage_subdomains": {"scope": "capability", "text": "Manage subdomains"},
+  "manage_subdomains_description": {"scope": "capability", "text": "make, change and remove names under the domain: their own DNS records and the names of apps and addresses they manage. Nothing of the domain itself, and no name somebody else made"},
+  "share_domain": {"scope": "capability", "text": "Share the domain"},
+  "share_domain_description": {"scope": "capability", "text": "give others the right to manage its subdomains"},
+  "made_record": {"scope": "capability", "text": "Made it"},
+  "made_record_description": {"scope": "capability", "text": "change and remove a record they made, while they manage the subdomains of its domain"},
   "right_files": {"scope": "project", "text": "Files"},
   "right_files_description": {"scope": "project", "text": "The server's files, in the browser and over SFTP."},
   "right_console_power_option": {"scope": "project", "text": "Console and power"},

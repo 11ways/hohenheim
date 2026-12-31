@@ -13,6 +13,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.lease.Lease;
@@ -142,9 +143,13 @@ public final class ClusterRecords {
         return PeerRecords.counts(peerKey(server));
     }
 
-    /** Forgets everything kept of a linked server; the step that removes its row calls it. */
+    /**
+     * Forgets everything kept of a linked server, and with it every right given here on its things; the step that
+     * removes its row calls it.
+     */
     static void forget(@NonNull UUID server) {
         PeerRecords.forget(server.toString());
+        RecordGrants.revokeAllOnInstall(server.toString());
         ASKED.remove(server);
     }
 
@@ -324,6 +329,7 @@ public final class ClusterRecords {
                 return;
             }
             kept(server, outcome);
+            MovedGrants.arrived();
             Row marked = LinkedServers.byId(id);
             if (marked != null && wentBack(marked)) {
                 LinkFailure untold = ClusterCodes.tellGranted(marked);

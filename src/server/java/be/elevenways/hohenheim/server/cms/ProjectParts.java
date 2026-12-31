@@ -39,6 +39,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.peer.HeldRights;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -172,8 +173,8 @@ public final class ProjectParts {
             UUID group = groupOf(project);
             return switch (column.name()) {
                 case MEMBERS_COLUMN -> group == null ? 0 : members.getOrDefault(group, 0);
-                case OWNED_SITES_COLUMN -> ownedCount(held.get(group), SiteModel.MODEL_ID);
-                case OWNED_INSTANCES_COLUMN -> ownedCount(held.get(group), InstanceModel.MODEL_ID);
+                case OWNED_SITES_COLUMN -> ownedCount(held.get(group), SiteModel.MODEL_ID, access);
+                case OWNED_INSTANCES_COLUMN -> ownedCount(held.get(group), InstanceModel.MODEL_ID, access);
                 case INSTANCE_QUOTA_COLUMN -> group == null ? "-" : quota(limits.get(buckets.get(group)),
                     used.getOrDefault(buckets.get(group), 0L));
                 default -> null;
@@ -207,8 +208,10 @@ public final class ProjectParts {
             : HohenheimMicrocopy.PROJECT.of("quota_used_of").withArg("used", used).withArg("limit", limit);
     }
 
-    /** @return how many records of the model the group's live grants let it manage */
-    private static long ownedCount(@Nullable List<Row> grants, Identifier model) {
-        return Projects.managedIds(grants, model).size();
+    /** @return how many records of the model the group's live grants let it manage, on every server the reader is shown */
+    private static long ownedCount(@Nullable List<Row> grants, @NonNull Identifier model,
+                                   @NonNull AccessContext reader) {
+        List<String> held = Projects.managedHeld(grants).getOrDefault(model, List.of());
+        return Projects.managedIds(grants, model).size() + HeldRights.shownAmong(held, reader).size();
     }
 }

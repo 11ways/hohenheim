@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.MovedGrants;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.protoblast.common.Blast;
@@ -278,6 +279,7 @@ public final class CarriedDatabases {
             }
         }
         if (!keys.isEmpty()) {
+            MovedGrants.leaving(DatabaseModel.MODEL_ID, keys);
             DatabaseModel model = Models.get(DatabaseModel.class);
             DatabaseModel.CODE.forget(model, model.getResolvedDatasource(), keys);
         }

@@ -17,6 +17,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.CompositeCriteria;
 import be.elevenways.zenit.common.orm.query.criteria.CompositeOperator;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
+import be.elevenways.zenit.common.peer.SpokenForPrincipal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.security.RecordCapabilityScope;
@@ -90,6 +91,14 @@ final class CapabilityScopes {
             BackupTargetModel.SHARED, BackupTargetModel.ID);
     }
 
+    /**
+     * @return whether what is shared with every account here is this caller's too: not a person a master speaks for,
+     *         who has no account here and is given what the master names
+     */
+    static boolean sharesWith(@NonNull AccessContext ctx) {
+        return !(ctx.principal() instanceof SpokenForPrincipal);
+    }
+
     /** @return null for an every-record holder, else the rows {@code shared} marks plus those the walk confirms */
     private static @Nullable Criteria sharedOrManaged(@NonNull AccessContext ctx, @NonNull Model model,
                                                       @NonNull Identifier modelId, @NonNull BooleanField sharedField,
@@ -102,7 +111,7 @@ final class CapabilityScopes {
         if (scope.isAll()) {
             return null;
         }
-        Criteria shared = sharedField.eq(true);
+        Criteria shared = sharesWith(ctx) ? sharedField.eq(true) : model.matchNone();
         if (scope.isNone()) {
             return shared;
         }
@@ -138,7 +147,7 @@ final class CapabilityScopes {
         if (reachesRecord(ctx, AccessListModel.MODEL_ID, id, MANAGE)) {
             return true;
         }
-        Row list = Models.get(AccessListModel.class).findById(id);
+        Row list = sharesWith(ctx) ? Models.get(AccessListModel.class).findById(id) : null;
         return list != null && Boolean.TRUE.equals(list.get(AccessListModel.SHARED));
     }
 

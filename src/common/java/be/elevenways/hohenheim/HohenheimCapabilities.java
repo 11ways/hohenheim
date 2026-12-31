@@ -46,8 +46,20 @@ public final class HohenheimCapabilities {
     /** Tear the workload down and trash the record: elevated, but delegable since it reaches one instance only. */
     public static final String DESTROY = "destroy";
 
-    /** Run any command as any user in the workload: admin-only, never delegable or implied by {@link #MANAGE}. */
+    /**
+     * Run commands in the workload, as any of its users, with everything it holds: elevated, given on its own and never
+     * implied by {@link #MANAGE}, which would hand it to every stored manage grant.
+     */
     public static final String EXEC = "exec";
+
+    /**
+     * A DNS record its holder made as a subdomain of a domain whose subdomains they manage: planted by that create
+     * alone, and worth something only while they still hold {@link #MANAGE} on the domain.
+     */
+    public static final String MADE = "made";
+
+    /** Hand a domain on to others: the administrator's alone, declared so no holder of a right on it does. */
+    public static final String SHARE = "share";
 
     /**
      * Open an interactive shell inside the workload as its non-root user: elevated and delegable, unlike {@link #EXEC}.

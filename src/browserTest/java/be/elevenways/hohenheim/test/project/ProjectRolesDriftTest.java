@@ -34,7 +34,7 @@ class ProjectRolesDriftTest {
     private static final Map<String, String> ROLES = Map.ofEntries(
         entry("manager", "fixed backups,files.read,files.write,manage,shell,snapshots"),
         entry("creator", "fixed backups,config,console,destroy,files.read,files.write,power,shell,snapshots"),
-        entry("helper", "picked backups,config,console,files.read,files.write,power,shell,snapshots"));
+        entry("helper", "picked backups,config,console,exec,files.read,files.write,power,shell,snapshots"));
 
     /** Each pick of a Helper and the rights it stores. */
     private static final Map<String, String> PICKS = Map.ofEntries(
@@ -43,7 +43,8 @@ class ProjectRolesDriftTest {
         entry("files_change", "files.read,files.write"),
         entry("backups", "backups,snapshots"),
         entry("config", "config"),
-        entry("shell", "shell"));
+        entry("shell", "shell"),
+        entry("commands", "exec"));
 
     @Test
     void everyRoleAndPickStoresThePinnedRights() {

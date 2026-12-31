@@ -19,6 +19,7 @@ import static be.elevenways.hohenheim.HohenheimCapabilities.BACKUPS;
 import static be.elevenways.hohenheim.HohenheimCapabilities.CONFIG;
 import static be.elevenways.hohenheim.HohenheimCapabilities.CONSOLE;
 import static be.elevenways.hohenheim.HohenheimCapabilities.DESTROY;
+import static be.elevenways.hohenheim.HohenheimCapabilities.EXEC;
 import static be.elevenways.hohenheim.HohenheimCapabilities.FILES_READ;
 import static be.elevenways.hohenheim.HohenheimCapabilities.FILES_WRITE;
 import static be.elevenways.hohenheim.HohenheimCapabilities.MANAGE;
@@ -68,10 +69,14 @@ public final class ProjectRoles {
             return this.id.getPath();
         }
 
-        /** @return whether this role stores exactly these rights */
+        /** @return whether this role stores exactly these rights, those given beside any role aside */
         boolean recognises(@NonNull Set<String> held) {
-            return this.picksRights ? !held.isEmpty() && this.rights.containsAll(held) && picksOf(held) != null
-                : this.rights.equals(held);
+            if (this.picksRights) {
+                return !held.isEmpty() && this.rights.containsAll(held) && picksOf(held) != null;
+            }
+            Set<String> own = new LinkedHashSet<>(held);
+            own.removeAll(COMMANDS.capabilities());
+            return this.rights.equals(own);
         }
     }
 
@@ -107,6 +112,14 @@ public final class ProjectRoles {
         }
     }
 
+    /**
+     * Running commands in the project's apps: no role holds it by itself, each may be given it beside its rights.
+     *
+     * AIDEV-NOTE: a command reads every secret of its app, which a Manager's own rights do not open, so it is asked for
+     * a Manager and a Creator too and is off until somebody who holds it gives it.
+     */
+    public static final Right COMMANDS = right("commands", Set.of(EXEC));
+
     public static final Registry<Role> ROLES = Registry.create(HohenheimIds.id("project_role_kind"));
 
     /**
@@ -124,7 +137,8 @@ public final class ProjectRoles {
             right("files_change", Set.of(FILES_READ, FILES_WRITE))),
         single(right("backups", Set.of(BACKUPS, SNAPSHOTS))),
         single(right("config", Set.of(CONFIG))),
-        single(right("shell", Set.of(SHELL))));
+        single(right("shell", Set.of(SHELL))),
+        single(COMMANDS));
 
     /** The picks of a Helper, in the order they are shown; a wider pick is listed after the one it contains. */
     public static final List<Right> RIGHTS = CHOICES.stream().flatMap(choice -> choice.options().stream()).toList();
@@ -197,13 +211,22 @@ public final class ProjectRoles {
         }
         return covered.equals(held) ? picks : null;
     }
+    /** @return the picks a person of the role holds: every one of a role whose rights are picked, else the commands */
+    public static @NonNull List<Right> picksHeld(@Nullable Role role, @NonNull Set<String> held) {
+        return role == null ? List.of() : role.picksRights() ? Objects.requireNonNull(picksOf(held))
+            : held.containsAll(COMMANDS.capabilities()) ? List.of(COMMANDS) : List.of();
+    }
 
-    /** @return the rights a role stores for these picks: its fixed rights, or the union of the picks */
+    /** @return the rights a role stores for these picks: its fixed rights and the commands, or the union of the picks */
     public static @NonNull Set<String> rightsOf(@NonNull Role role, @NonNull List<Right> picks) {
-        if (!role.picksRights()) {
-            return role.rights();
-        }
         Set<String> rights = new LinkedHashSet<>();
+        if (!role.picksRights()) {
+            rights.addAll(role.rights());
+            if (picks.contains(COMMANDS)) {
+                rights.addAll(COMMANDS.capabilities());
+            }
+            return rights;
+        }
         for (Right pick : picks) {
             rights.addAll(pick.capabilities());
         }

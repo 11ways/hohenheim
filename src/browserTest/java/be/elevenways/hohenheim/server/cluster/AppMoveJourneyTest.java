@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
@@ -62,6 +63,7 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.BlastLog;
 import be.elevenways.protoblast.common.util.Uuids;
@@ -71,9 +73,12 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.render.action.PageFormState;
@@ -90,6 +95,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
@@ -465,6 +471,15 @@ class AppMoveJourneyTest {
         assertThat(siteCodes).as("step 1: its site's codes").doesNotContain("none");
         settleLinked();
         String subject = from == ROBBEDOES ? appKey : peerOf(from) + "-" + appKey;
+        // Somebody who is no administrator holds the console of the app and manages its site, by the master's grants.
+        UUID holder = ApiSupport.user(name + "@move.test", "Holder of " + name);
+        String siteCode = siteCodes.split(" ")[1];
+        String siteBefore = subjectOf(from, SiteModel.MODEL_ID, siteCode);
+        String appBefore = subjectOf(from, InstanceModel.MODEL_ID, code);
+        RecordGrants.grant(GrantSubjectType.USER, holder, InstanceModel.MODEL_ID, appBefore,
+            HohenheimCapabilities.CONSOLE, true);
+        RecordGrants.grant(GrantSubjectType.USER, holder, SiteModel.MODEL_ID, siteBefore,
+            HohenheimCapabilities.MANAGE, true);
 
         // 2. The Move tab on the master's page of the app offers "To another server": the target can take it; the
         //    source is where it runs; a server that does not answer is listed but cannot be chosen, and says why.
@@ -600,6 +615,15 @@ class AppMoveJourneyTest {
             assertThat(PeerRecords.read(peerOf(from), InstanceModel.MODEL_ID, appKey))
                 .as("step 8: nothing kept of the source's").isNull();
         }
+
+        // 8b. Who held a right on the app or its site holds it where they stand now, and none on what was left.
+        assertThat(rightsOn(InstanceModel.MODEL_ID, subjectOf(to, InstanceModel.MODEL_ID, code)))
+            .as("step 8b: the console of the app, on %s", to.name())
+            .containsExactly(holder + " " + HohenheimCapabilities.CONSOLE);
+        assertThat(rightsOn(SiteModel.MODEL_ID, subjectOf(to, SiteModel.MODEL_ID, siteCode)))
+            .as("step 8b: its site").containsExactly(holder + " " + HohenheimCapabilities.MANAGE);
+        assertThat(rightsOn(InstanceModel.MODEL_ID, appBefore)).as("step 8b: none on the app left").isEmpty();
+        assertThat(rightsOn(SiteModel.MODEL_ID, siteBefore)).as("step 8b: nor on its site").isEmpty();
 
         // 9. The source's run of the move stays readable by its operator, its app in the trash.
         assertThat(source.ask("run " + runCode.group()))
@@ -2622,6 +2646,11 @@ class AppMoveJourneyTest {
                 shapes.put(hostname, shape);
             }
             settleLinked();
+            // Somebody who is no administrator holds the console of the worker, by the master's grant.
+            UUID holder = ApiSupport.user(worker + "@move.test", "Holder of " + worker);
+            String workerCode = followers.get(worker)[1];
+            RecordGrants.grant(GrantSubjectType.USER, holder, InstanceModel.MODEL_ID,
+                subjectOf(KUIFJE, InstanceModel.MODEL_ID, workerCode), HohenheimCapabilities.CONSOLE, true);
 
             // 2. A container moved alone is refused, in words that say to move its app.
             assertThat(refusedIn(() -> moveAsked(followers.get(worker)[0], "Robbedoes", TenantConduits.operator(),
@@ -2703,8 +2732,11 @@ class AppMoveJourneyTest {
 
             // 6. The app moves back to Kuifje with both containers, nothing deleted by hand: Kuifje replaced what their
             //    move away left in its trash, and runs them under their codes; Robbedoes trashed its copies, holding
-            //    one leftover of each, and every moved name points at Kuifje, served and answered.
+            //    one leftover of each, and every moved name points at Kuifje, served and answered. The right given on
+            //    the worker went along each way.
             settleLinked();
+            assertThat(rightsOn(InstanceModel.MODEL_ID, subjectOf(ROBBEDOES, InstanceModel.MODEL_ID, workerCode)))
+                .as("step 6: held on Robbedoes").containsExactly(holder + " " + HohenheimCapabilities.CONSOLE);
             String back = moved(assistant, code, KUIFJE, "step 6");
             assertThat(back).as("step 6: the run back, what the servers said:\n%s", moveLines())
                 .contains("status: succeeded")
@@ -2747,6 +2779,8 @@ class AppMoveJourneyTest {
                     .isEqualTo(leftoversThere.get(each.getKey()));
             }
             settleLinked();
+            assertThat(rightsOn(InstanceModel.MODEL_ID, subjectOf(KUIFJE, InstanceModel.MODEL_ID, workerCode)))
+                .as("step 6: and back on Kuifje").containsExactly(holder + " " + HohenheimCapabilities.CONSOLE);
             robbedoes.duringNextStart(() -> robbedoes.failNextCreate(new IOException("the daemon refused it")));
             String failedAgain = moved(assistant, code, ROBBEDOES, "step 6b");
             assertThat(failedAgain).as("step 6b: the run failed in the container's landing words\n%s", moveLines())
@@ -5533,6 +5567,20 @@ class AppMoveJourneyTest {
         }
         ForkedHohenheim fork = server == KUIFJE ? kuifje : haddock;
         return fork::ask;
+    }
+
+    /** @return the id the master's grants name a record of a server by: its own id, or a held record's key */
+    private static String subjectOf(Server server, Identifier model, String code) {
+        String peer = peerOf(server);
+        return peer == null ? Objects.requireNonNull(RecordCodes.keyOfCode(model, code), code)
+            : PeerRecords.byCodes(peer, List.of(code)).stream().filter(kept -> kept.model().equals(model)).findFirst()
+                .map(kept -> HeldRow.of(peer, kept.key()).subjectKey()).orElseThrow();
+    }
+
+    /** @return who holds what on a record by the master's grants, as "person right" */
+    private static List<String> rightsOn(Identifier model, String subject) {
+        return RecordGrants.listForRecord(model, subject).stream().map(grant -> grant.get(RecordGrantModel.SUBJECT_ID)
+            + " " + grant.get(RecordGrantModel.CAPABILITY)).toList();
     }
 
     /** @return the master's key of what it keeps of the server, null for the master itself */

@@ -1,6 +1,9 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.zenit.auth.AuthEndpoints;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimChannels;
@@ -146,6 +149,7 @@ import be.elevenways.zenit.common.orm.model.GlobalModelHooks;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelHook;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.peer.MasterWord;
 import be.elevenways.zenit.common.peer.PeerModelSyncModel;
 import be.elevenways.zenit.common.peer.PeerRecordModel;
@@ -263,6 +267,7 @@ import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.plant;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.settle;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -481,11 +486,11 @@ class LinkedServersJourneyTest {
             assertThat(typed.body()).as("step 2: Kuifje's app, by Kuifje's facts").contains("later-site")
                 .contains("Kuifje").doesNotContain(OWN_SITE)
                 .contains("Protection, Traffic, Access log, " + english(CmsMicrocopy.of("revisions"))
-                    + ", History and Access wait");
+                    + " and History wait");
             assertThat(pagesLinked(typed.body(), "/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made))
-                .as("step 2: the overview, the Addresses tab, the kept redirects and the Move tab, no other")
-                .containsExactlyInAnyOrder(RecordOverview.SLUG, SiteParts.DOMAINS_TAB, HohenheimSlugs.REDIRECTS,
-                    HohenheimSlugs.Tab.MIGRATE);
+                .as("step 2: the overview, the Addresses tab, the kept redirects, the Move tab and who may do what,"
+                    + " no other").containsExactlyInAnyOrder(RecordOverview.SLUG, SiteParts.DOMAINS_TAB,
+                    HohenheimSlugs.REDIRECTS, HohenheimSlugs.Tab.MIGRATE, AuthEndpoints.RECORD_ACCESS_SLUG);
             assertThat(asAdministrator("/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made).statusCode())
                 .as("step 2: the master serves no form of Kuifje's site").isEqualTo(404);
             //    Its state settles: with nothing changed on Kuifje, two reads answer the same generations, so a
@@ -1246,8 +1251,8 @@ class LinkedServersJourneyTest {
 
             int beforePanel = relay.accepted();
             //    By panel too: the same person's Restart, pressed on the master's page of Kuifje's app, is refused, and
-            //    asked on the panel's own surface past that page its run here ends refused in the same words: nothing is
-            //    sent, and Kuifje's app did not start again.
+            //    asked on the panel's own surface past that page it is refused as of an app that is not there: nothing
+            //    is sent, and Kuifje's app did not start again.
             AccessContext strangerAccess = AccessContext.of(TenantConduits.stubFor(
                 new UserPrincipal(stranger, "Cluster Stranger")));
             Instant runningSince = startedOn(kuifje, appKey, "step 5");
@@ -1255,14 +1260,10 @@ class LinkedServersJourneyTest {
                     InstanceOperations.RESTART_NOW.id(), peer + "-" + appKey, Map.of(), CmsConfirmation.PLAIN_PROOF,
                     strangerAccess).result())
                 .as("step 5: the page's Restart is refused").isNull();
-            OperationRun strangers = RunWaits.ended(RunWaits.runOf(OperationPipeline.invoke(OperationRequest
+            assertThat(catchThrowableOfType(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
                 .of(InstanceOperations.RESTART_NOW, CmsPlacementSurface.ADMIN_ACTION).caller(strangerAccess)
-                .subjectKeys(List.of(peer + "-" + appKey)))), strangerAccess, "step 5");
-            assertThat(strangers.status()).as("step 5: refused on the panel's surface")
-                .isEqualTo(OperationRunStatus.REFUSED);
-            assertThat(english(Objects.requireNonNull(strangers.outcome()))).as("step 5: in words, the"
-                + " server unnamed to who is not shown it").isEqualTo("Only an administrator of this server can act on"
-                + " another server from here for now; nothing was changed.");
+                .subjectKeys(List.of(peer + "-" + appKey)))).reason()).as("step 5: refused on the panel's surface")
+                .isEqualTo(ZenitRefusalReason.NOT_FOUND);
             assertThat(relay.accepted()).as("step 5: nothing was sent for the stranger's panel").isEqualTo(beforePanel);
             assertThat(startedOn(kuifje, appKey, "step 5")).as("step 5: Kuifje's app did not start again")
                 .isEqualTo(runningSince);
@@ -1300,16 +1301,17 @@ class LinkedServersJourneyTest {
             assertThat(shown.statusCode()).as("step 8: the master's page of Kuifje's app").isEqualTo(200);
             assertThat(shown.body()).as("step 8: by Kuifje's facts").contains("carried-app")
                 .contains(ForkedHohenheim.FAKE_HOST).contains("Kuifje")
-                .contains("History and Access wait").doesNotContain("Console, logs, files")
+                .contains("Network and History wait").doesNotContain("Console, logs, files")
                 .contains("restart_instance_now").contains("stop_instance_now").doesNotContain("rollback_instance")
                 .doesNotContain(InstanceOperations.APP_UPDATE.id().getPath());
             assertThat(pagesLinked(shown.body(), appBase))
-                .as("step 8: beside the overview only the tabs drawn from what Kuifje tells and the master keeps, and"
-                    + " the Move tab of the master's own servers")
+                .as("step 8: beside the overview only the tabs drawn from what Kuifje tells and the master keeps, the"
+                    + " Move tab of the master's own servers and who may do what, which the master decides")
                 .contains(HohenheimSlugs.Tab.STATS).isSubsetOf(RecordOverview.SLUG, HohenheimSlugs.Tab.STATS,
                     HohenheimSlugs.Tab.VARIABLES, HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES,
                     HohenheimSlugs.Tab.BACKUPS,
-                    HohenheimSlugs.Tab.PROVISIONING, HohenheimSlugs.Tab.CONSOLE, HohenheimSlugs.Tab.MIGRATE);
+                    HohenheimSlugs.Tab.PROVISIONING, HohenheimSlugs.Tab.CONSOLE, HohenheimSlugs.Tab.MIGRATE,
+                    AuthEndpoints.RECORD_ACCESS_SLUG);
             assertThat(asAdministrator(appBase + "/page/deployments").statusCode())
                 .as("step 8: a tab that shows what runs on Kuifje is not served").isEqualTo(404);
             assertThat(asAdministrator(appBase).statusCode()).as("step 8: nor is a form of it").isEqualTo(404);
@@ -1963,13 +1965,14 @@ class LinkedServersJourneyTest {
             assertThat(kuifje.ask("stats-viewers " + gaugedKey + " 0")).as("step 11r: Kuifje's hub is released")
                 .isEqualTo("viewers 0");
             assertThat(RelayedChannels.relaying()).as("step 11r: nothing relayed here").isZero();
-            //      A person who is no administrator of the master is refused before anything is sent.
+            //      A person who is given nothing on Kuifje is refused before anything is sent, as of a server that is
+            //      not linked: its name is not told.
             int beforeStranger = relay.accepted();
             DomainRefusal strangerGauges = assertThrows(DomainRefusal.class, () -> RelayedChannels.handler(
                 new FakeChannelLink<>(HohenheimChannels.INSTANCE_STATS, "stranger-gauges").principal(
                     new UserPrincipal(stranger, "Cluster Stranger"))).onOpen(gaugedList));
-            assertThat(strangerGauges.getMessage()).as("step 11r: refused in words").isEqualTo("Only an"
-                + " administrator of this server can act on Kuifje from here for now; nothing was changed.");
+            assertThat(strangerGauges.getMessage()).as("step 11r: refused in words").isEqualTo("The server"
+                + " this is kept on is no longer linked to this server; nothing was changed.");
             assertThat(relay.accepted()).as("step 11r: nothing sent for it").isEqualTo(beforeStranger);
             //      Its console is served on the master too, the one console Kuifje's own page shows: the Console tab
             //      opens the console channel by the app's key, and a link of it opens Kuifje's own console there with
@@ -2932,7 +2935,7 @@ class LinkedServersJourneyTest {
 
             // 7. Every refusal answers the refusal every login gets; only Kuifje's event says which it was: a key
             //    nobody registered (the master says no), the person's key while Kuifje cannot reach the master, an
-            //    account of the master that is no administrator, and a disabled one.
+            //    account of the master that is given nothing there, and a disabled one.
             kuifje.ask("sftp-events");
             KeyPair stranger = KeyUtils.generateKeyPair("ssh-ed25519", 256);
             refusedOnKuifje(kuifje, catchThrowable(() -> sftp.signIn(port, login, stranger)),
@@ -2945,7 +2948,7 @@ class LinkedServersJourneyTest {
             KeyPair plainKey = KeyUtils.generateKeyPair("ssh-ed25519", 256);
             SshKeys.add(plain, "plain", PublicKeyEntry.toString(plainKey.getPublic()));
             refusedOnKuifje(kuifje, catchThrowable(() -> sftp.signIn(port, "fs1-plain@cluster.test." + siteCode,
-                plainKey)), SecurityEventTypes.SSH_PUBLICKEY_FAILED + " no", "step 7: no administrator");
+                plainKey)), SecurityEventTypes.SSH_PUBLICKEY_FAILED + " no", "step 7: given nothing there");
             enabled(operatorId, false);
             try {
                 refusedOnKuifje(kuifje, catchThrowable(() -> sftp.signIn(port, login, laptop)),
@@ -2953,6 +2956,22 @@ class LinkedServersJourneyTest {
             } finally {
                 enabled(operatorId, true);
             }
+
+            // 7b. Given that address, a person who is no administrator signs in to it by their own key; the right taken
+            //     away, they are nobody there again.
+            String subject = HeldRow.of(peer, PeerRecords.byCodes(peer, List.of(siteCode)).getFirst().key())
+                .subjectKey();
+            RecordGrants.grant(GrantSubjectType.USER, plain, SiteModel.MODEL_ID, subject,
+                HohenheimCapabilities.MANAGE, true);
+            try (SftpTestClient.Connection given = sftp.signIn(port, "fs1-plain@cluster.test." + siteCode, plainKey)) {
+                assertThat(SftpTestClient.names(given.sftp(), "/")).as("step 7b: the address's files")
+                    .contains("film.bin");
+            }
+            RecordGrants.revoke(GrantSubjectType.USER, plain, SiteModel.MODEL_ID, subject,
+                HohenheimCapabilities.MANAGE);
+            kuifje.ask("sftp-events");
+            refusedOnKuifje(kuifje, catchThrowable(() -> sftp.signIn(port, "fs1-plain@cluster.test." + siteCode,
+                plainKey)), SecurityEventTypes.SSH_PUBLICKEY_FAILED + " no", "step 7b: taken away");
 
             // 8. A session lives on the master's word: unreachable mid-session it keeps the last word, and the master
             //    is not asked again within thirty seconds of that doubt; back again it goes on; once the master says
@@ -4106,8 +4125,11 @@ class LinkedServersJourneyTest {
         }
         shapes.add("join body " + keys(LinkedServers.joinBody("code", "https://" + MASTER_HOST, "key", "ticket")));
         shapes.add("status answer " + keys(LinkedServers.ownStatus((Row) null)));
-        shapes.add("carried call " + keys(ClusterCalls.carriedBody("person", "name", MasterWord.of(
-            TestAccessContexts.allAllowed(), List.of()).withOrder("order"), McpCarriedCalls.SURFACE, Map.of())));
+        MasterWord word = MasterWord.of(TestAccessContexts.allAllowed(), List.of()).ofRecords(Set.of(),
+            Map.of(InstanceModel.MODEL_ID, Map.of("7", Set.of("view")))).withOrder("order");
+        shapes.add("carried call " + keys(ClusterCalls.carriedBody("person", "name", word, McpCarriedCalls.SURFACE,
+            Map.of())));
+        shapes.add("carried call records " + word.wire().get("records"));
         shapes.addAll(ClusterSftp.shapes());
         shapes.addAll(TrafficWire.shapes());
         shapes.addAll(SpeedHeld.shapes());
