@@ -11,8 +11,12 @@ import be.elevenways.hohenheim.server.auth.BasicCredentials;
 import be.elevenways.hohenheim.server.auth.SiteAuthGate;
 import be.elevenways.hohenheim.server.proxy.auth.CredentialOwner;
 import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
+import be.elevenways.hohenheim.server.proxy.auth.VerifiedCredentials;
+import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.session.InMemorySessionStore;
 import be.elevenways.zenit.common.session.SessionStore;
 import be.elevenways.zenit.server.http.RateLimitMiddleware;
@@ -26,11 +30,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -134,6 +141,61 @@ class AccessRuleTreeTest {
             .isEqualTo(AccessRuleTree.Verdict.PENDING);
         assertThat(verdict(changed, client, basic("operator", "n3w-secret")))
             .as("step 6: the new password verifies").isEqualTo(AccessRuleTree.Verdict.PASS);
+    }
+
+    /**
+     * A page's requests come together, each with the same credential: they share one verification, and one that cannot
+     * run now is answered as busy, never as a wrong password. Sixteen at once took a gigabyte (robbedoes, 2026-12-31).
+     */
+    @Test
+    void requestsOfOnePageShareOneVerificationAndABusyOneIsNeverAWrongPassword() throws Exception {
+        String client = "198.51.100.9";
+        AccessRuleTree tree = tree(AccessListModel.SATISFY_ANY,
+            List.of(credentialLeaf("operator", BasicCredentials.hashIfNeeded("s3cret"))));
+
+        // 1. One verification is left in the client's budget, and sixteen requests bring the pair at once: all pass,
+        //    which they could not if each were verified.
+        for (int i = 1; i < ProxyAuthThrottle.POLICY.requests(); i++) {
+            ProxyAuthThrottle.spendFor(exchange(client, null), 1);
+        }
+        List<AccessRuleTree.Verdict> verdicts = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch together = new CountDownLatch(1);
+        try (Racers page = Racers.named("one page's requests")) {
+            List<Racers.Running<Void>> requests = new ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                requests.add(page.start("picture " + i, () -> {
+                    together.await();
+                    verdicts.add(verdict(tree, client, basic("operator", "s3cret")));
+                    return null;
+                }));
+            }
+            together.countDown();
+            for (Racers.Running<Void> request : requests) {
+                request.await(Duration.ofSeconds(30)).value();
+            }
+        }
+        assertThat(verdicts).as("step 1: THE ASSERTION, one verification for them all").hasSize(16)
+            .containsOnly(AccessRuleTree.Verdict.PASS);
+
+        // 2. While no memory is free to hash in, a right pair is answered 503 with when to ask again, in words, and
+        //    nothing is remembered of it: asked again it is verified.
+        RateLimitMiddleware.limiter().clear();
+        VerifiedCredentials credentials = new VerifiedCredentials();
+        String key = credentials.keyOf("operator", "s3cret");
+        HttpServerExchange busy = exchange(client, null);
+        VerifiedCredentials.Answer answer = credentials.judge(busy, 1, key, () -> {
+            throw new DomainRefusal(ZenitRefusalReason.SERVER_OVERLOADED, "no memory came free");
+        });
+        assertThat(answer.verdict()).as("step 2").isEqualTo(VerifiedCredentials.Verdict.BUSY);
+        assertThat(answer.undecided(busy)).as("step 2: said as busy, never as wrong")
+            .isEqualTo(SiteAuthDecision.deny(503,
+                "The server is busy, so your password was not checked. Try again in a moment."));
+        assertThat(busy.getResponseHeaders().getFirst(Headers.RETRY_AFTER)).as("step 2: and when to ask again")
+            .isEqualTo("5");
+        assertThat(credentials.judge(exchange(client, null), 1, key, () -> true).verdict())
+            .as("step 2: asked again it is verified").isEqualTo(VerifiedCredentials.Verdict.RIGHT);
+        assertThat(credentials.judge(exchange(client, null), 1, key, () -> false).verdict())
+            .as("step 2: and remembered from then on").isEqualTo(VerifiedCredentials.Verdict.RIGHT);
     }
 
     @Test

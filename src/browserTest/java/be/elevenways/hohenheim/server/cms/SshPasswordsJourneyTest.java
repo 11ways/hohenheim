@@ -75,13 +75,15 @@ class SshPasswordsJourneyTest extends HohenheimHttpTestBase {
                 Now.instant().truncatedTo(ChronoUnit.HOURS).plus(Duration.ofDays(2)));
 
             // 1. Somebody still has a password: nothing starts by itself, and who it is needs attention, alerted once.
-            box.answer = SshPasswords.Sshd.PEOPLE.line() + " roel,jan";
+            //    A program that lets accounts of its own in is said as that program, never as a person's name.
+            box.answer = SshPasswords.Sshd.PEOPLE.line() + " roel,jan,pam_winbind";
             minutes.readWith(id, 0, "");
             assertThat(box.calls).as("step 1: on, unless somebody could").containsExactly("auto");
-            assertThat(line(id, operator)).as("step 1").isEqualTo("Passwords over SSH: not refused yet, as roel, jan can"
-                + " still sign in with one. ssh_passwords=on refuses them all.");
+            String still = "roel, jan and Samba's accounts (pam_winbind in /etc/pam.d) can still sign in with";
+            assertThat(line(id, operator)).as("step 1").isEqualTo("Passwords over SSH: not refused yet, as " + still
+                + " one. ssh_passwords=on refuses them all.");
             assertThat(attention(id)).as("step 1").singleElement().asString().startsWith("The SSH of " + name
-                + " does not refuse every password | roel, jan can still sign in with a password");
+                + " does not refuse every password | " + still + " a password");
             assertThat(judged(id)).as("step 1").isEqualTo("warning");
 
             // 2. Asked again a quarter of an hour later, not before; their passwords gone it starts, and nothing is wrong.

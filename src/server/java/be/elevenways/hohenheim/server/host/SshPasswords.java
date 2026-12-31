@@ -17,6 +17,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -244,6 +245,32 @@ public final class SshPasswords {
         return state == null ? List.of() : state.people();
     }
 
+    /** What signs a directory's accounts in, by the PAM module the arm names where an account's name stands. */
+    private static final Map<String, String> PROGRAMS = Map.of("pam_winbind", "Samba", "pam_sss", "SSSD",
+        "pam_ldap", "LDAP", "pam_krb5", "Kerberos");
+
+    /**
+     * Who could still sign in with a password, in words: accounts by their names, and a program that lets accounts of
+     * its own in as that program with the PAM module it stands in, since no account of this server is what holds the
+     * refusal back there.
+     *
+     * @param people as the machine said them ({@link State#people})
+     */
+    public static @NonNull Microcopy namesOf(@NonNull Collection<String> people) {
+        List<String> accounts = people.stream().filter(name -> !PROGRAMS.containsKey(name)).toList();
+        List<Microcopy> said = new ArrayList<>();
+        if (!accounts.isEmpty()) {
+            said.add(Microcopy.literal(String.join(", ", accounts)));
+        }
+        for (String name : people) {
+            if (PROGRAMS.containsKey(name)) {
+                said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("ssh_passwords_program")
+                    .withArg("program", PROGRAMS.get(name)).withArg("module", name));
+            }
+        }
+        return Microcopy.list(said);
+    }
+
     /** @return whether a person has nothing to switch: a container, an sshd too old for it, or none */
     public static boolean unavailable(@NonNull Row through) {
         State state = stateOf(through);
@@ -268,7 +295,7 @@ public final class SshPasswords {
             case ABSENT -> "absent";
         };
         Microcopy line = HohenheimMicrocopy.SERVER_OVERVIEW.of("ssh_passwords_read_" + key)
-            .withArg("words", Objects.toString(state.refusal(), "")).withArg("names", String.join(", ", state.people()));
+            .withArg("words", Objects.toString(state.refusal(), "")).withArg("names", namesOf(state.people()));
         return chosen.on() || chosen.at() == null || chosen.by() == null ? line : Microcopy.sentences(List.of(line,
             HohenheimMicrocopy.SERVER_OVERVIEW.of("ssh_passwords_off_by")
                 .withArg("by", chosen.by()).withArg("since", chosen.at())));

@@ -15,6 +15,7 @@ import be.elevenways.zenit.common.task.ScheduledTask;
 import be.elevenways.zenit.common.task.TaskContext;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
 
@@ -61,24 +62,31 @@ public class BackupControlPlane extends ScheduledTask {
     }
 
     /**
-     * AIDEV-NOTE: a backup with no destination chosen is NOT SET UP, not a failure: no alert, and the run's refusal
-     * folds on the dashboard under the item saying where to choose one (AttentionCollector.failedTasks). A real failure
+     * No destination chosen, or one that refuses every archive for now in its own words (a Borg repository whose
+     * passphrase nobody was shown yet). The dashboard says it with the way to that choice, for as long as it lasts
+     * (AttentionCollector.controlPlaneBackupDestination, borgPassphrasesNeverShown).
+     */
+    @Override
+    public @Nullable Microcopy notSetUp() {
+        return ControlPlaneBackups.configuredDestinationName() == null
+            ? HohenheimMicrocopy.VIOLATIONS.of("control_plane_backup_not_set_up")
+            : ControlPlaneBackups.destinationRefusal();
+    }
+
+    /**
+     * AIDEV-NOTE: a backup that is not set up is no failure: its nights pass without a run ({@link #notSetUp}), and a
+     * run somebody asks for is refused in those words, without an alert. A real failure
      * is alerted and stored as a sentence naming the target; the exception's own text (setting paths, target lists,
      * transport errors), its credentials redacted, goes to the log and the administrators' alert only, never to the
      * run's stored reason the dashboard reads.
      */
     @Override
     public void executor(TaskContext ctx) {
+        Microcopy missing = this.notSetUp();
+        if (missing != null) {
+            throw Violations.ofForm(missing);
+        }
         String target = ControlPlaneBackups.configuredDestinationName();
-        if (target == null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("control_plane_backup_not_set_up"));
-        }
-        // Refused in its own words before anything is made (a Borg repository whose passphrase nobody was shown yet):
-        // the run says them, and the storage's attention item says where to show it. Not set up yet, so no alert.
-        Microcopy refused = ControlPlaneBackups.destinationRefusal();
-        if (refused != null) {
-            throw Violations.ofForm(refused);
-        }
         try {
             ControlPlaneBackups.backupNow();
         } catch (Exception error) {

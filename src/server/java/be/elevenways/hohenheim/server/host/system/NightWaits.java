@@ -9,7 +9,7 @@ import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.database.DatabaseContentLock;
-import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.server.instance.BackupTurn;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -51,7 +51,8 @@ final class NightWaits {
                 apps.add(backup.get(InstanceBackupModel.INSTANCE_ID));
             }
         }
-        if (InstanceOperationLock.anyHeld(apps)) {
+        // A backup holds its turn until its storage read it back, long after it let go of the app itself.
+        if (BackupTurn.anyHeld(apps)) {
             return "backup";
         }
         List<Integer> databases = new ArrayList<>();

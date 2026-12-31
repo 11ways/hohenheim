@@ -1294,7 +1294,8 @@ public final class UsageTrouble {
                 yield HohenheimMicrocopy.ATTENTION_DETAIL.of(words == null ? "server_ssh_passwords_people"
                     : "server_ssh_passwords_refused").withArg("since", finding.since())
                     .withArg("words", Objects.requireNonNullElse(words, ""))
-                    .withArg("names", Objects.requireNonNullElse(finding.text("names"), ""))
+                    .withArg("names", SshPasswords.namesOf(finding.text("names") == null ? List.of()
+                        : List.of(finding.text("names").split(", "))))
                     .withArg("minutes", SshPasswords.RETRY.toMinutes());
             }
             case MEMORY_GUARD -> {

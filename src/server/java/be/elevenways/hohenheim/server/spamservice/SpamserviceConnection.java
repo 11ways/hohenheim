@@ -623,6 +623,7 @@ public final class SpamserviceConnection {
 
     private static long reputationTtlMs() {
         Integer seconds = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.REPUTATION_TTL_SECONDS);
-        return Math.max(1, seconds != null ? seconds : 300) * 1000L;
+        return Math.max(1, seconds != null ? seconds
+            : HohenheimSettings.Security.REPUTATION_TTL_SECONDS.getDefaultValue()) * 1000L;
     }
 }

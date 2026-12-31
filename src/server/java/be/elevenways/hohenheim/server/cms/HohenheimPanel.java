@@ -162,8 +162,10 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, OwnNetworkNameParts.names(), NetworkParts.ROLE);
         addIf(peers, SharedFolderParts.admin(), SharedFolderParts.ROLE);
         addIf(peers, SharedFolderUseParts.admin(), SharedFolderParts.ROLE);
-        addIf(peers, BackupTargetParts.admin(), Role.INSTANCES);
-        addIf(peers, StorageListParts.admin(), Role.INSTANCES);
+        // Every node has a recovery archive of its own to send somewhere, whatever it runs, and
+        // hohenheim.database.control_plane_backup_target names one of these: never gated on the apps' role.
+        peers.add(BackupTargetParts.admin());
+        peers.add(StorageListParts.admin());
         // Build history serves the two tiers that produce images today (Docker sites
         // through the proxy role, container instances through the instances role).
         addIf(peers, OperationHistoryParts.builds(), Role.PROXY, Role.INSTANCES);

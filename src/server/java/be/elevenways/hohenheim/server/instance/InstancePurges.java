@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.SubjectArity;
@@ -347,24 +348,28 @@ public final class InstancePurges {
     }
 
     /**
-     * Refuses any removal of the app, a delete, a delete with its data or a purge, while a backup of it is being sent
-     * to a Borg repository: that backup reads copies of its folders, a guest's from a snapshot Incus removes with it
-     * (design BG8 2d). Its archives stay in the repository after, as every backup of it stays (design BG0 2c).
+     * Refuses any removal of the app, a delete, a delete with its data or a purge, while a backup of it is being made or
+     * sent, to whichever storage: that backup reads copies of its folders, a guest's from a snapshot Incus removes with
+     * it (design BG8 2d). Its backups stay after, as every backup of it stays (design BG0 2c).
      *
      * @throws Violations naming the app
      */
     static void requireNotSending(@NonNull Row app) {
-        requireNotSending(app, "borg_backup_sending_now");
+        Microcopy sending = InstanceBackups.sendingRefusal(app, "backup_sending_now");
+        if (sending != null) {
+            throw Violations.ofForm(sending);
+        }
     }
 
     /**
-     * {@link #requireNotSending(Row)} for another change a sending backup's hold forbids: a data disk added or taken
-     * away, whose snapshot the hold made or the backup's release removes by the guest's definition.
+     * Refuses a change the hold of a guest being sent to a Borg repository forbids: a data disk added or taken away,
+     * whose snapshot the hold made or the backup's release removes by the guest's definition. A backup to a file storage
+     * holds none: its guest was exported whole under its claim.
      *
      * @param words the refusal's key, naming the app as {@code name}
      * @throws Violations naming the app
      */
-    static void requireNotSending(@NonNull Row app, @NonNull String words) {
+    static void requireNotHeldForBorg(@NonNull Row app, @NonNull String words) {
         if (BorgBackups.sending(app.get(InstanceModel.ID))) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(words)
                 .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))));

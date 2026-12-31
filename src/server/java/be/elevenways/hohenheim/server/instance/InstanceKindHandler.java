@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.SpecFeature;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 
 import java.io.IOException;
@@ -817,5 +818,16 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default @NonNull Egress egress() {
         return Egress.OPEN;
+    }
+
+    /**
+     * The ports these settings publish on the app's server that its place on a network of one's own cannot carry: once
+     * that network is its connection, a start refuses every one of them (DeployFailure.OWN_NETWORK_PORTS), so taking
+     * the network's way out and declaring one of them are refused together (OwnNetworks).
+     *
+     * @return the publications, a port whose number is still a variable among them; empty when none stands in the way
+     */
+    default @NonNull List<PortPublication> publishedOutsideItsNetwork(@NonNull Map<String, Object> settings) {
+        return PublishedPort.of(settings).stream().map(PortPublication::claimOf).toList();
     }
 }

@@ -125,6 +125,15 @@ public record BackupManifest(int version,
             this.profile, this.application, this.folders, carried, this.notKept, this.guest);
     }
 
+    /** @return this manifest carrying these payloads, its folders aside ({@link #withFolders}) */
+    public @NonNull BackupManifest withPayloads(@NonNull List<VolumeEntry> captured, @NonNull List<DiskEntry> exported,
+                                                @NonNull List<HostVolumeEntry> held) {
+        return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
+            this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
+            this.ownership, this.containerPort, this.portProtocol, List.copyOf(captured), List.copyOf(exported),
+            List.copyOf(held), this.profile, this.application, this.folders, this.moved, this.notKept, this.guest);
+    }
+
     /** @return this manifest carrying the folders its app owns, written as {@link #VERSION_FOLDERS} when it holds any */
     public @NonNull BackupManifest withFolders(@NonNull List<FolderEntry> owned) {
         return new BackupManifest(owned.isEmpty() ? this.version : Math.max(this.version, VERSION_FOLDERS),

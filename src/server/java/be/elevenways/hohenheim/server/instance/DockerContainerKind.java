@@ -388,13 +388,29 @@ public final class DockerContainerKind implements InstanceKindHandler {
                                                          boolean onItsNetwork) {
         List<PortPublication> publications = new ArrayList<>();
         PortPublication single = publicationOf(settings);
-        if (single != null && !(onItsNetwork && !single.publicExposure()
-                && PortPublication.TCP.equals(single.protocol()) && single.declaredHostPort() == null)) {
+        if (single != null && !(onItsNetwork && reachedOnItsNetwork(single))) {
             publications.add(single);
         }
         for (PublishedPort port : PublishedPort.of(settings)) {
             publications.add(PortPublication.of(port));
         }
+        return publications;
+    }
+
+    /** @return whether the single port is of the plain shape, which its own network's address serves as well */
+    private static boolean reachedOnItsNetwork(@NonNull PortPublication single) {
+        return !single.publicExposure() && PortPublication.TCP.equals(single.protocol())
+            && single.declaredHostPort() == null;
+    }
+
+    @Override
+    public @NonNull List<PortPublication> publishedOutsideItsNetwork(@NonNull Map<String, Object> settings) {
+        List<PortPublication> publications = new ArrayList<>();
+        PortPublication single = publicationOf(settings);
+        if (single != null && !reachedOnItsNetwork(single)) {
+            publications.add(single);
+        }
+        publications.addAll(InstanceKindHandler.super.publishedOutsideItsNetwork(settings));
         return publications;
     }
 

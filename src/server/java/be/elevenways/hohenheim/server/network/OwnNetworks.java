@@ -42,6 +42,7 @@ import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
 import be.elevenways.hohenheim.server.runtime.GuestCardRefused;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
+import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.hohenheim.server.vpn.VpnReaches;
@@ -1824,6 +1825,9 @@ public final class OwnNetworks {
             throw Violations.ofField(NetworkMemberModel.TAKES_WAY_OUT.getName(), true,
                 HohenheimMicrocopy.VIOLATIONS.of("network_member_releases_way_out").withArg("app", shownNameOf(app)));
         }
+        if (becomesConnection) {
+            requireNothingPublished(app);
+        }
         boolean addressGiven = stored == null ? address != null && !address.isBlank()
             : row.changes(NetworkMemberModel.ADDRESS, stored);
         if (becomesConnection && !addressGiven) {
@@ -1856,6 +1860,32 @@ public final class OwnNetworks {
                 }
             }
         }
+    }
+
+    /**
+     * Refuses the network's way out to an app that publishes a port on its server: that way out becomes its one
+     * connection, which has nothing to publish it on, so its next start would refuse it and leave the app stopped.
+     */
+    private static void requireNothingPublished(@NonNull Row app) {
+        InstanceKindHandler kind = InstanceKinds.handlerOf(app);
+        List<PortPublication> publications = kind == null ? List.of()
+            : kind.publishedOutsideItsNetwork(InstanceModel.settingsOf(app));
+        if (!publications.isEmpty()) {
+            throw Violations.ofField(NetworkMemberModel.TAKES_WAY_OUT.getName(), true,
+                HohenheimMicrocopy.VIOLATIONS.of("network_member_publishes_way_out").withArg("app", shownNameOf(app))
+                    .withArg("ports", portsText(publications)).withArg("count", publications.size()));
+        }
+    }
+
+    /** @return the ports as a person knows them: each on its server where it chose one, else the app's own */
+    public static @NonNull String portsText(@NonNull List<PortPublication> publications) {
+        List<String> ports = new ArrayList<>();
+        for (PortPublication published : publications) {
+            ports.add((published.declaredHostPort() != null ? published.declaredHostPort() : published.containerPort())
+                + (published.lastPort() == null ? "" : "-" + published.lastPort())
+                + (PortPublication.UDP.equals(published.protocol()) ? "/udp" : ""));
+        }
+        return String.join(", ", ports);
     }
 
     /** The unique index of a network's members' addresses (M023_KeptDatabases). */

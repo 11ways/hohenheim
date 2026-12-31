@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.database.DatabaseEngines;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.docker.DockerClient;
@@ -20,6 +21,7 @@ import be.elevenways.hohenheim.AttentionSubject;
 import be.elevenways.hohenheim.server.cms.InstanceAttention;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.instance.BackupTurn;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
@@ -31,6 +33,7 @@ import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.stack.StackInstances;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -61,6 +64,7 @@ import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.auth.test.RecordHistory;
+import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -207,6 +211,149 @@ class InstanceOperationSerializationTest {
                 .as("step 4: the restart's own two halves never collide")
                 .isEqualTo(InstanceModel.STATUS_RUNNING);
         });
+    }
+
+    /**
+     * A backup to a file storage holds its app for the capture alone: while its archive is read back and kept, the app
+     * is restarted, changed and stopped as ever (an app of 37 GB refused all of it for 29 minutes, 2026-12-31). A
+     * second backup of it waits for the first, and nothing takes the app away from under one.
+     */
+    @Test
+    void aBackupHoldsItsAppForTheCaptureAloneAndKeepsASecondBackupAndEveryRemovalAway() throws Exception {
+        int[] made = new int[2];
+        CountDownLatch goesOn = new CountDownLatch(1);
+        CountDownLatch sending = new CountDownLatch(1);
+        Db.run(datasource, () -> {
+            int id = BackupLaneFixture.instanceRecord("backup-beside", hostId);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                .assign(InstanceModel.BACKUP_TARGET_ID, fixture.targetId).updateAll();
+            new InstanceService().deploy(id);
+
+            // 1. A backup took its snapshot and is still at work on its archive.
+            Racers.Running<Void> first = this.operations.start("the backup being sent", () -> {
+                Db.run(datasource, () -> made[0] = new InstanceBackups().backupNow(id, new HeldAtSending(sending,
+                    goesOn)));
+                return null;
+            });
+            try {
+                assertThatCode(() -> assertThat(sending.await(60, TimeUnit.SECONDS)).isTrue())
+                    .as("step 1: the backup got past its capture").doesNotThrowAnyException();
+                assertThat((String) theBackupOf(id).get(InstanceBackupModel.STATUS)).as("step 1: it is being sent")
+                    .isEqualTo(InstanceBackupModel.STATUS_UPLOADING);
+                assertThat(BackupTurn.anyHeld(List.of(id))).as("step 1: the app's backup turn is taken").isTrue();
+
+                // 2. THE ASSERTION: the app itself is free. It restarts, its settings change and it stops.
+                assertThat(InstanceOperationLock.anyHeld(List.of(id))).as("step 2: nothing holds the app").isFalse();
+                new InstanceService().restart(id);
+                Row app = Models.get(InstanceModel.class).findById(id);
+                app.set(InstanceModel.SETTINGS, Map.of("image", "fake/changed-meanwhile"));
+                Models.get(InstanceModel.class).save(app);
+                new InstanceService().stop(id);
+                assertThat(statusOf(id)).as("step 2: stopped while its backup is sent")
+                    .isEqualTo(InstanceModel.STATUS_STOPPED);
+
+                // 3. A second backup waits for the first, holding nothing of the app meanwhile.
+                Racers.Running<Void> second = this.operations.start("the second backup", () -> {
+                    Db.run(datasource, () -> made[1] = new InstanceBackups().backupNow(id));
+                    return null;
+                });
+                Poll.until("step 3: the second backup waits for the first", Duration.ofSeconds(30),
+                    () -> Leases.of(datasource).isAwaited("hohenheim_backup_" + id));
+                assertThat(InstanceOperationLock.anyHeld(List.of(id))).as("step 3: the app stays free").isFalse();
+                assertThat(theBackupOf(id)).as("step 3: it captured nothing yet").isNotNull();
+
+                // 4. The app is not deleted from under it, with its data or without, in words naming it.
+                for (Runnable removal : List.<Runnable>of(() -> new InstanceService().destroy(id),
+                        () -> new InstanceService().destroyWithData(id))) {
+                    assertThatThrownBy(removal::run).as("step 4: refused while it is sent")
+                        .isInstanceOfSatisfying(Violations.class, refused -> assertThat(refused.all()).singleElement()
+                            .satisfies(violation -> assertThat(violation.message().key())
+                                .isEqualTo("backup_sending_now")));
+                }
+                assertThat(Models.get(InstanceModel.class).findById(id)).as("step 4: it is still there").isNotNull();
+
+                // 5. The first ends whole; the second takes its turn and ends whole too.
+                goesOn.countDown();
+                first.await(Duration.ofSeconds(60)).value();
+                second.await(Duration.ofSeconds(60)).value();
+            } finally {
+                goesOn.countDown();
+            }
+            for (int backupId : made) {
+                assertThat((String) Models.get(InstanceBackupModel.class).findById(backupId)
+                    .get(InstanceBackupModel.STATUS)).as("step 5: both are complete")
+                    .isEqualTo(InstanceBackupModel.STATUS_COMPLETE);
+            }
+            assertThat(BackupTurn.anyHeld(List.of(id))).as("step 5: the turn is given back").isFalse();
+
+            // 6. With no backup under way the app is deleted as ever.
+            new InstanceService().destroy(id);
+            assertThat(Models.get(InstanceModel.class).findById(id)).as("step 6: deleted").isNull();
+        });
+    }
+
+    /** @return the app's one backup */
+    private static Row theBackupOf(int instanceId) {
+        List<Row> backups = Models.get(InstanceBackupModel.class).find().noCache()
+            .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).all();
+        assertThat(backups).as("one backup of the app").hasSize(1);
+        return backups.get(0);
+    }
+
+    /** A backup's run that stands still once its archive was written, until the test lets it go on. */
+    private record HeldAtSending(CountDownLatch reached, CountDownLatch goesOn) implements BackupRun {
+
+        @Override
+        public void stepDone(Microcopy detail) {
+            if (!"back_up_file_sent".equals(detail.key())) {
+                return;
+            }
+            this.reached.countDown();
+            try {
+                this.goesOn.await(60, TimeUnit.SECONDS);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        @Override
+        public void stepSkipped() {
+        }
+
+        @Override
+        public void stepUndone(Microcopy why) {
+        }
+
+        @Override
+        public void progress(Microcopy line) {
+        }
+
+        @Override
+        public void lead(Microcopy lead) {
+        }
+
+        @Override
+        public void outcome(Microcopy outcome) {
+        }
+
+        @Override
+        public Duration took() {
+            return null;
+        }
+
+        @Override
+        public OperationCall.StopListening onStop(Runnable listener) {
+            return OperationCall.StopListening.NONE;
+        }
+
+        @Override
+        public boolean stopAsked() {
+            return false;
+        }
+
+        @Override
+        public void following(int backupId) {
+        }
     }
 
     @Test

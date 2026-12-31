@@ -9,10 +9,10 @@ import be.elevenways.hohenheim.server.auth.SiteAuthContext;
 import be.elevenways.hohenheim.server.auth.SiteAuthGate;
 import be.elevenways.hohenheim.server.proxy.auth.CredentialOwner;
 import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthKeys;
-import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
 import be.elevenways.hohenheim.server.proxy.auth.ProxySessionSupport;
 import be.elevenways.hohenheim.server.proxy.auth.SessionAuthority;
 import be.elevenways.hohenheim.server.proxy.auth.SignedInIdentity;
+import be.elevenways.hohenheim.server.proxy.auth.VerifiedCredentials;
 import be.elevenways.zenit.common.session.Session;
 import be.elevenways.zenit.common.session.SessionStore;
 import io.undertow.server.HttpServerExchange;
@@ -42,6 +42,7 @@ public class BasicAuthGate implements SiteAuthGate, CredentialOwner, SessionAuth
     private final int providerId;
     private final Map<String, String> credentials;
     private final String challenge;
+    private final VerifiedCredentials verified = new VerifiedCredentials();
 
     BasicAuthGate(SiteAuthContext context) {
         this.store = context.sessionStore();
@@ -71,17 +72,22 @@ public class BasicAuthGate implements SiteAuthGate, CredentialOwner, SessionAuth
 
         // Nothing presented costs nothing: no argon2, no budget, no session.
         String header = exchange.getRequestHeaders().getFirst(Headers.AUTHORIZATION);
-        if (BasicCredentials.parse(header) == null) {
+        BasicCredentials.Presented presented = BasicCredentials.parse(header);
+        if (presented == null) {
             return challenge(exchange);
         }
 
-        SiteAuthDecision throttled = ProxyAuthThrottle.spend(exchange, siteId);
-        if (throttled != null) {
-            return throttled;
+        // The requests of one page come together, before the first of them has the session the gate would give it.
+        VerifiedCredentials.Answer answer = this.verified.judge(exchange, siteId,
+            this.verified.keyOf(presented.username(), presented.password()),
+            () -> BasicAuthProviderType.verify(header, credentials) != null);
+        SiteAuthDecision undecided = answer.undecided(exchange);
+        if (undecided != null) {
+            return undecided;
         }
 
-        String username = BasicAuthProviderType.verify(header, credentials);
-        String binding = username != null ? bindingFor(username) : null;
+        String username = presented.username();
+        String binding = answer.verdict() == VerifiedCredentials.Verdict.RIGHT ? bindingFor(username) : null;
         if (binding == null) {
             return challenge(exchange);
         }

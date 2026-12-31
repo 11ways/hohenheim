@@ -118,7 +118,7 @@ public final class InstanceDevices {
         Resolved resolved = target.resolved();
         DeviceAttachSupport support = target.support();
         requireAbsentRow(instanceId, name);
-        InstancePurges.requireNotSending(resolved.row(), DISKS_WHILE_SENDING);
+        InstancePurges.requireNotHeldForBorg(resolved.row(), DISKS_WHILE_SENDING);
 
         Row row = newDevice(instanceId, DeviceType.DISK, name);
         row.set(InstanceDeviceModel.SIZE_GB, sizeGb);
@@ -1014,7 +1014,7 @@ public final class InstanceDevices {
         // for it: there is no member to say it owns one.
         DeviceType type = DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
         if (type == DeviceType.DISK) {
-            InstancePurges.requireNotSending(resolved.row(), DISKS_WHILE_SENDING);
+            InstancePurges.requireNotHeldForBorg(resolved.row(), DISKS_WHILE_SENDING);
         }
         if (type == null || type.operatorOnly()) {
             HohenheimAccess.requireOperatorOperation();

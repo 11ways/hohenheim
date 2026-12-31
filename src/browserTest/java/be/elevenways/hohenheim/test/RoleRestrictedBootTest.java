@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimSettingsBoot;
 import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
@@ -49,15 +50,19 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -81,6 +86,10 @@ class RoleRestrictedBootTest {
     /** The class's own migrated file, which the real ServerMain opens through database.url. */
     @RegisterExtension
     static final MigratedDatabase DATABASE = MigratedDatabase.sqliteFile("role-restricted.db");
+
+    /** Where step 6d's storage keeps the node's recovery archive. */
+    @TempDir
+    static Path archives;
 
     @Test
     void dnsOnlyApplianceBootsGreenWithEverythingElseHonestlyAbsent() throws Exception {
@@ -134,11 +143,13 @@ class RoleRestrictedBootTest {
         List<String> slugs = admin.entries().stream().map(PanelEntry::slug).toList();
         assertThat(slugs)
             .as("step 5: DNS, settings and the core peers are present")
-            .contains("dashboard", "dns-zones", "dns-records", "settings", "activity", "users");
+            .contains("dashboard", "dns-zones", "dns-records", "settings", "activity", "users")
+            .as("step 5: and the storages, for its own recovery archive").contains("storages", "backup-targets");
         assertThat(slugs)
             .as("step 5: disabled roles' peers are gone from the peer list")
             .doesNotContain("sites", "domains", "certificates", "stacks",
-                "databases", "database-engines", "instances", "hosts", "bans", "spamservice");
+                "databases", "database-engines", "instances", "instance-backups", "instance-snapshots",
+                "instance-schedules", "hosts", "bans", "spamservice");
 
         // 6. Omitted slugs 404 over real HTTP -- the routes are GONE, not merely
         //    hidden from the nav. The enabled peers answer 200 with the same
@@ -234,6 +245,28 @@ class RoleRestrictedBootTest {
                 .isEqualTo("role_off");
             assertThat(String.valueOf(((DomainRefusal) roleOff).shown().args().get("settings")))
                 .as("step 6c: naming the setting").isEqualTo(HohenheimRoles.Role.DATABASES.setting().getPath());
+
+            // 6d. A node that runs no app still has its own recovery archive to send: a storage is made, named in the
+            //     Backups settings, and the nightly task archives to it (Kuifje had no way to, 2026-12-31).
+            BackupControlPlane nightly = new BackupControlPlane();
+            assertThat(nightly.notSetUp()).as("step 6d: nowhere to go yet").isNotNull();
+            assertThat(statusOf(client, port, session, "/admin/backup-targets/new"))
+                .as("step 6d: the form of a storage").isEqualTo(200);
+            OperationPipeline.invoke(OperationRequest.of(BackupTargetParts.WRITES.create(),
+                    CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator())
+                .form(Map.of("name", "recovery", "kind", "storage_local_folder",
+                    "settings", Map.of("folder", archives.toString()))));
+            HttpResponse<String> settingsPage = pageOf(client, port, session, "/admin/settings?section=backups");
+            assertThat(settingsPage.statusCode()).as("step 6d: the Backups settings").isEqualTo(200);
+            assertThat(settingsPage.body()).as("step 6d: list the storage").contains("recovery");
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, "recovery");
+            assertThat(nightly.notSetUp()).as("step 6d: set up").isNull();
+            nightly.executor(null);
+            try (Stream<Path> kept = Files.walk(archives)) {
+                assertThat(kept.filter(Files::isRegularFile)).as("step 6d: THE ASSERTION, its archive is there")
+                    .isNotEmpty();
+            }
         } finally {
             server.stop();
         }
@@ -349,11 +382,16 @@ class RoleRestrictedBootTest {
 
     private static int statusOf(HttpClient client, int port, String session, String path)
             throws Exception {
+        return pageOf(client, port, session, path).statusCode();
+    }
+
+    /** What a path answers the signed-in administrator, redirects never followed. */
+    private static HttpResponse<String> pageOf(HttpClient client, int port, String session, String path)
+            throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
             .uri(URI.create("http://127.0.0.1:" + port + path))
             .header("Cookie", SessionCookies.name() + "=" + session)
             .GET().build();
-        HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
-        return response.statusCode();
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
     }
 }

@@ -1262,10 +1262,11 @@ public class HohenheimSettings {
 
         public static final SettingDefinition<Integer> REPUTATION_TTL_SECONDS =
                 GROUP.buildSetting("reputation_ttl_seconds", Integer.class)
-            .defaultValue(300)
+            .defaultValue(3600)
             .suffix("s")
-            .description("How long a spamservice reputation answer is cached in-process "
-                + "(minimum 1 second; changing this requires a restart)")
+            .description("How long a spamservice reputation answer is remembered in-process: bans of other servers "
+                + "arrive by themselves, and a ban that is lifted empties it (minimum 1 second; changing this requires "
+                + "a restart)")
             .restartRequired()
             .build();
 

@@ -411,6 +411,17 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(web))
                 .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
             int givenBefore = machine.changed.size();
+            // 4a. An app that publishes a port on its server is refused the way out, naming the port: its next start
+            //     would have refused it, and left it down. Nor is one that took the way out given a port after.
+            Map<String, Object> webSettings = InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(web));
+            publishes(web, webSettings, "7777:8080/udp");
+            assertRefused(admin.call("network_app_set", Map.of("network", networkCode, "label", "web",
+                "takes_way_out", true)), "step 4a: THE ASSERTION, refused at the join",
+                "publishes port 7777/udp on its server");
+            assertThat(OwnNetworks.cardsFor(web)).as("step 4a: it keeps its own way out").singleElement()
+                .matches(card -> !card.takesWayOut());
+            assertThat(restarts).as("step 4a: and was not restarted for it").isEmpty();
+            publishes(web, webSettings, null);
             assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "web",
                 "takes_way_out", true)).error()).as("step 4: the web app takes the way out").isFalse();
             assertThat(restarts).as("step 4: THE ASSERTION, restarted onto its new connection")
@@ -418,6 +429,11 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(machine.changed.subList(givenBefore, machine.changed.size())).as("step 4: no card given at once")
                 .isEmpty();
             assertThat(machine.settled).as("step 4: no name changed, no guest set up again").isEmpty();
+            assertThatThrownBy(() -> publishes(web, webSettings, "7777:8080/udp"))
+                .as("step 4a: nor a port to an app that leaves through the network")
+                .isInstanceOfSatisfying(Violations.class, refused -> assertThat(refused.all()).singleElement()
+                    .satisfies(violation -> assertThat(violation.message().key())
+                        .isEqualTo("network_connection_publishes")));
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(web))
                 .assign(InstanceModel.STATUS, webStatus).updateAll();
             assertRefused(admin.call("network_set", Map.of("code", networkCode, "way_out", "app", "gateway_app",
@@ -2437,6 +2453,17 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             HardDeletes.byId(Models.get(InstanceModel.class), id);
         });
         return id;
+    }
+
+    /** Saves the app with these settings and one published port beside them, none for null. */
+    private static void publishes(int instanceId, Map<String, Object> settings, @Nullable String port) {
+        Map<String, Object> changed = new LinkedHashMap<>(settings);
+        if (port != null) {
+            changed.put(PublishedPort.FIELD, Map.of("extra", port));
+        }
+        Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(instanceId));
+        app.set(InstanceModel.SETTINGS, changed);
+        Models.get(InstanceModel.class).save(app);
     }
 
     private static void assertRefused(McpHttpSession.Answer answer, String step, String words) {

@@ -261,23 +261,32 @@ public final class LinkedServerParts {
     static final String REMOVE_PEOPLE = "remove_people";
     static final String CHOSEN = ServerPeopleCard.CHOSEN;
 
-    private static final FormSpec PEOPLE_FORM = withPeople(FormSpec.builder()).build();
+    private static final FormSpec PEOPLE_FORM = withPeople(FormSpec.builder(), false).build();
 
-    private static FormSpec.@NonNull Builder withPeople(FormSpec.@NonNull Builder form) {
-        return form.add(Select.of(StringField.builder(WHO_SEES)
-            .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_who_sees")).build())
+    /** @param told whether each entry says what it takes: the assistant reads that, a person reads it on the card */
+    private static FormSpec.@NonNull Builder withPeople(FormSpec.@NonNull Builder form, boolean told) {
+        StringField.Builder whoSees = StringField.builder(WHO_SEES)
+            .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_who_sees"));
+        if (told) {
+            whoSees.help(HohenheimMicrocopy.HELP.of("linked_people_who_sees"));
+        }
+        return form.add(Select.of(whoSees.build())
             .options(OptionSource.supplied(() -> List.of(
                 FieldOption.of(CHOSEN, HohenheimMicrocopy.LINKED_SERVER.of("linked_server_chosen")),
                 FieldOption.of(EVERYONE, HohenheimMicrocopy.LINKED_SERVER.of("linked_server_everyone")))))
             .presentation(Select.Presentation.ROWS).build())
-        .add(people(ADD_PEOPLE))
-        .add(people(REMOVE_PEOPLE));
+        .add(people(ADD_PEOPLE, told))
+        .add(people(REMOVE_PEOPLE, told));
     }
 
-    private static @NonNull ListField<String> people(@NonNull String name) {
-        return ListField.builder(StringField.builder("person").build()).name(name)
+    private static @NonNull ListField<String> people(@NonNull String name, boolean told) {
+        ListField.Builder<String> people = ListField.builder(StringField.builder("person").build()).name(name)
             .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_" + name))
-            .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(UserModel.MODEL_ID)).build();
+            .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.of(UserModel.MODEL_ID));
+        if (told) {
+            people.help(HohenheimMicrocopy.HELP.of("linked_people_" + name));
+        }
+        return people.build();
     }
 
     /** The input of {@link #PEOPLE}; what is left out stays as it is. */
@@ -306,7 +315,8 @@ public final class LinkedServerParts {
 
     private static final FormSpec NAMED_PEOPLE_FORM = withPeople(FormSpec.builder()
         .add(StringField.builder(SERVER_NAME).required()
-            .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_name")).build())).build();
+            .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_name"))
+            .help(HohenheimMicrocopy.HELP.of("linked_people_name")).build()), true).build();
 
     /** The input of {@link #SET_PEOPLE}: a linked server by its name, and what {@link #PEOPLE} takes. */
     public record NamedPeopleInput(@Nullable String hohenheim, @Nullable String who_sees,
@@ -318,6 +328,7 @@ public final class LinkedServerParts {
             HohenheimIds.id("linked_server_people_set"))
         .happened(HohenheimActivityAction.LINKED_SERVER_PERSON_CHANGED.happened())
         .label(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_people"))
+        .description(HohenheimMicrocopy.HOHENHEIM.of("mcp_tool_linked_server_people_set"))
         .icon(Icon.of("users"))
         .noSubject()
         .gate(HohenheimSources.OPERATOR)

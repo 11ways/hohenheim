@@ -12,7 +12,6 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
-import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.game.GameDomains;
@@ -296,12 +295,11 @@ public final class InstanceMigrations {
     }
 
     /**
-     * @return why an app does not move while a backup of it is being sent to a Borg repository, null when none is: a
-     *         guest's is read from a snapshot of it, which Incus removes with the guest it leaves (design BG8 2d)
+     * @return why an app does not move while a backup of it is being made or sent, null when none is: what that backup
+     *         reads lies on the server it leaves, a guest's in a snapshot Incus removes with it (design BG8 2d)
      */
     private static @Nullable Microcopy sendingRefusal(@NonNull Row app) {
-        return BorgBackups.sending(app.get(InstanceModel.ID)) ? HohenheimMicrocopy.VIOLATIONS.of(
-            "borg_backup_sending_move").withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME))) : null;
+        return InstanceBackups.sendingRefusal(app, "backup_sending_move");
     }
 
     /**

@@ -12,6 +12,8 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.runtime.SpecFeature;
 import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.source.GitRepository;
@@ -103,6 +105,7 @@ public final class InstanceDeclarations {
         collect(refused, () -> requireShmWithinMemory(row, stored));
         collect(refused, () -> requireShmOnDocker(row, stored));
         collect(refused, () -> requirePortsApart(row, stored));
+        collect(refused, () -> requireConnectionToPublishOn(row, stored));
         collect(refused, () -> BackupWhileRunning.requireInstant(row, stored));
         collect(refused, () -> requireConfinement(row.get(InstanceModel.ID),
             RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
@@ -343,6 +346,31 @@ public final class InstanceDeclarations {
             return;
         }
         PublishedPort.requireApart(PublishedPort.of(settings));
+    }
+
+    /**
+     * An app whose connection is a network of one's own has none to publish a port on, so a write that gives it one is
+     * refused here, where OwnNetworks refuses the network to an app that publishes one: its next start would refuse it.
+     * Judged when the write changes what it publishes, so an app stored so before this rule can still be mended.
+     */
+    private static void requireConnectionToPublishOn(@NonNull Row row, @Nullable Row stored) {
+        InstanceKindHandler kind = stored == null ? null : InstanceKinds.handlerOf(stored);
+        if (kind == null || !row.changes(InstanceModel.SETTINGS, stored)) {
+            return;
+        }
+        List<PortPublication> publications = kind.publishedOutsideItsNetwork(
+            RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored)));
+        if (publications.isEmpty()
+                || publications.equals(kind.publishedOutsideItsNetwork(InstanceModel.settingsOf(stored)))) {
+            return;
+        }
+        OwnNetworks.Connection connection = OwnNetworks.connectionOf(stored.get(InstanceModel.ID));
+        if (connection != null) {
+            throw Violations.ofField(InstanceModel.SETTINGS.getName() + "." + PublishedPort.FIELD, null,
+                HohenheimMicrocopy.VIOLATIONS.of("network_connection_publishes")
+                    .withArg("app", InstanceModel.nameOf(stored)).withArg("network", connection.network())
+                    .withArg("ports", OwnNetworks.portsText(publications)).withArg("count", publications.size()));
+        }
     }
 
     /**

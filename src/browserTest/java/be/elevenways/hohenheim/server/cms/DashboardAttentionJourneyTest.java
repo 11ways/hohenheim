@@ -917,9 +917,11 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             }
             String nightly = BackupControlPlane.ID.toString();
 
-            // 1. No destination chosen: the run stores what the scheduler stores of the nightly run's outcome, and
-            //    its item says nothing was backed up because no target is chosen, in en and nl.
+            // 1. No destination chosen: its due times pass without a run, and one a person starts says nothing was
+            //    backed up because no target is chosen, in en and nl.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, "");
+            assertThat(new BackupControlPlane().notSetUp()).as("step 1: THE ASSERTION, its nights pass without a run")
+                .isNotNull().satisfies(missing -> assertThat(missing.key()).isEqualTo("control_plane_backup_not_set_up"));
             Row unset = failedRun(nightly, TaskRunErrors.format(nightlyOutcome()));
             cleanup.add(() -> HardDeletes.row(Models.get(SystemTaskHistoryModel.class), unset));
             AttentionItem notSetUp = runItem(unset);
@@ -943,6 +945,7 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
             // 3. A destination naming no target is a real failure: a sentence naming the target, never the
             //    exception's text, in en and nl.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, PREFIX + "gone");
+            assertThat(new BackupControlPlane().notSetUp()).as("step 3: a target chosen, it runs each night").isNull();
             Row failed = failedRun(nightly, TaskRunErrors.format(nightlyOutcome()));
             cleanup.add(() -> HardDeletes.row(Models.get(SystemTaskHistoryModel.class), failed));
             AttentionItem failure = runItem(failed);

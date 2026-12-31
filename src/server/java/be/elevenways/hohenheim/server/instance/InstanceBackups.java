@@ -97,6 +97,7 @@ import be.elevenways.zenit.common.edit.OptionRefusal;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.peer.HeldRow;
@@ -416,15 +417,32 @@ public final class InstanceBackups {
 
     /**
      * Why an app cannot be carried to another server by its capture, said before the move stops anything: a
-     * release-managed app that never served has no release to carry.
+     * release-managed app that never served has no release to carry, and an app whose backup is being sent cannot be
+     * deleted here once it landed there.
      *
      * @return the refusal, null when its capture can carry it
      */
     public static @Nullable Microcopy moveRefusal(@NonNull Row row) {
-        return InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))
-            && ApplicationReleases.ownedServing(row.get(InstanceModel.ID)) == null
-            ? HohenheimMicrocopy.VIOLATIONS.of("application_never_built")
-                .withArg("name", String.valueOf((Object) row.get(InstanceModel.NAME))) : null;
+        if (InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))
+                && ApplicationReleases.ownedServing(row.get(InstanceModel.ID)) == null) {
+            return HohenheimMicrocopy.VIOLATIONS.of("application_never_built")
+                .withArg("name", String.valueOf((Object) row.get(InstanceModel.NAME)));
+        }
+        return sendingRefusal(row, "backup_sending_move");
+    }
+
+    /**
+     * THE refusal of a change that would take away what a backup still reads: an app, its folders and their copies stay
+     * where they are until its backup was sent and read back, to whichever storage it goes.
+     *
+     * @param words the refusal's key, naming the app as {@code name}
+     * @return the refusal, null while no backup of the app is being made or sent
+     */
+    static @Nullable Microcopy sendingRefusal(@NonNull Row app, @NonNull String words) {
+        int appId = app.get(InstanceModel.ID);
+        return BackupTurn.anyHeld(List.of(appId)) || BorgBackups.sending(appId)
+            ? HohenheimMicrocopy.VIOLATIONS.of(words).withArg("name",
+                String.valueOf((Object) app.get(InstanceModel.NAME))) : null;
     }
 
     /**
@@ -510,7 +528,7 @@ public final class InstanceBackups {
                     } else {
                         boolean[] captured = new boolean[1];
                         boolean idle = claims.runIfIdle(instanceId, () -> {
-                            if (!windDown.lasts()) {
+                            if (!windDown.lasts() && attempt.takesTurn(instanceId)) {
                                 capture(instanceId, owner, repository.storageId(), null, attempt);
                                 captured[0] = true;
                             }
@@ -537,6 +555,7 @@ public final class InstanceBackups {
                 // The app is busy (a deploy, or its former version winding down): waited for with the turn given
                 // back, so other apps' backups go on.
                 claims.exclusive(instanceId, this.contention, () -> { });
+                BackupTurn.await(owner, giveUp.remaining());
             }
         });
     }
@@ -551,6 +570,12 @@ public final class InstanceBackups {
      * and queued for an hour from 2026-12-17 to 2026-12-24, its caller long gone. An application's serving release must
      * moreover be the one a finished converge left.
      *
+     * AIDEV-NOTE: a backup to a file storage holds the app for its capture alone too (2026-12-31: an app of 37 GB
+     * refused every command, change and release for the 29 minutes its archive was sent and read back). What it sends
+     * is read from copies held at that instant and from its work folder, and everything its manifest says of the app
+     * was read under the claim ({@link Sending}). From its capture on it holds the app's backup turn
+     * ({@link BackupTurn}), which keeps a second backup, and every removal of the app, away from it.
+     *
      * @return the backup's row id
      */
     private int captured(int instanceId, @NonNull Row owner, @Nullable Integer targetId,
@@ -558,17 +583,33 @@ public final class InstanceBackups {
         InstanceOperationLock claims = this.instances.operations();
         if (claims.heldHere(instanceId)) {
             // Its caller's own operation holds the app, so a drain waits for that one: the capture refuses it in words.
-            return claims.exclusive(instanceId, this.contention,
-                () -> capture(instanceId, owner, targetId, target, attempt));
+            int made = claims.exclusive(instanceId, this.contention, () -> {
+                if (!attempt.takesTurn(instanceId)) {
+                    throw BackupTurn.busy(owner);
+                }
+                return capture(instanceId, owner, targetId, target, attempt);
+            });
+            return attempt.sending == null ? made : send(attempt.sending, attempt);
         }
         WindDown windDown = new WindDown(instanceId, owner, attempt.run);
+        Now.Deadline giveUp = Now.deadline(Duration.ofSeconds(this.contention.waitSeconds()));
         while (true) {
             windDown.await();
+            // Waited for holding nothing: whoever holds the app meanwhile may take a backup of its own first.
+            BackupTurn.await(owner, giveUp.remaining());
             // A deploy it queued behind leaves a drain of its own: the claim is let go for it, and it is waited for.
-            Integer made = claims.exclusive(instanceId, this.contention,
-                () -> windDown.lasts() ? null : capture(instanceId, owner, targetId, target, attempt));
+            Integer made;
+            try {
+                made = claims.exclusive(instanceId, this.contention, () -> windDown.lasts()
+                    || !attempt.takesTurn(instanceId) ? null : capture(instanceId, owner, targetId, target, attempt));
+            } catch (RuntimeException failed) {
+                // The claim's own end can fail after the capture: nothing reads the held copies any more.
+                abandon(attempt);
+                throw failed;
+            }
             if (made != null) {
-                return made;
+                // The claim is let go: the app is released, stopped, changed and asked while its archive is sent.
+                return attempt.sending == null ? made : send(attempt.sending, attempt);
             }
         }
     }
@@ -668,6 +709,8 @@ public final class InstanceBackups {
                             ConsoleRedaction.secretsOf(instanceId), DeployFailure.UNKNOWN.said(Map.of())))));
             }
             throw failed;
+        } finally {
+            attempt.endTurn();
         }
         History.event(Models.get(InstanceModel.class), instanceId,
             Change.fact(HohenheimActivityAction.BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
@@ -725,9 +768,29 @@ public final class InstanceBackups {
         private @Nullable Integer sent;
         /** Where its steps are reported. */
         private @NonNull BackupRun run = BackupRun.SILENT;
+        /** What a file storage's backup sends once the claim is let go, null for every other lane. */
+        private @Nullable Sending sending;
+        /** The app's backup turn, held from its capture until the backup ended. */
+        private @Nullable Lease turn;
 
         private Attempt(boolean keepsFailed) {
             this.keepsFailed = keepsFailed;
+        }
+
+        /** @return whether this backup has the app's backup turn now; asked while the app's claim is held */
+        private boolean takesTurn(int instanceId) {
+            if (this.turn == null) {
+                this.turn = BackupTurn.take(instanceId);
+            }
+            return this.turn != null;
+        }
+
+        private void endTurn() {
+            Lease held = this.turn;
+            this.turn = null;
+            if (held != null) {
+                held.release();
+            }
         }
     }
 
@@ -1265,10 +1328,18 @@ public final class InstanceBackups {
             failedRow(attempt, instanceId, targetId, started, null, stored(pastRoom(owner, work)));
             throw outgrown;
         }
+        // Everything the manifest says of the app beside its payloads, read while its claim is held.
+        AppFacts facts;
+        try {
+            facts = appFacts(owner, image, payload, applicationEntry);
+        } catch (RuntimeException unread) {
+            release(streamedVolumes);
+            release(heldFolders);
+            throw captureFailed(attempt, instanceId, targetId, started, owner, staging, unread);
+        }
         if (attempt.move != null) {
             try {
-                attempt.move.write(buildManifest(owner, image, payload, captured, disks, hostVolumes,
-                    applicationEntry, folders, Map.of()),
+                attempt.move.write(buildManifest(facts, captured, disks, hostVolumes, folders, Map.of()),
                     payloadFiles(applicationFiles, captured, disks, hostVolumes, folders));
             } catch (IOException error) {
                 throw HohenheimViolations.instanceRefusal("instance_backup_failed", resolved.row(), error);
@@ -1282,7 +1353,7 @@ public final class InstanceBackups {
         List<InstanceVolumes.Held.Stream> folderStreams = heldFolders == null ? List.of()
             : heldFolders.streams(streamCap);
 
-        // -- archive + upload phase (workload already back up) ------------------
+        // -- what the archive and its sending take over (workload already back up) --
         // AIDEV-NOTE: the controller token leads the object key because a backup TARGET is
         // shared infrastructure too: two controllers whose instance #1 backed up in the same
         // second would otherwise write the same object. Existing rows keep their stored key
@@ -1321,7 +1392,77 @@ public final class InstanceBackups {
             FileTrees.deleteQuietly(staging);
             throw unrecorded;
         }
-        StorageAdapter storage = Objects.requireNonNull(target, "a backup's target");
+        attempt.sending = new Sending(instanceId, targetId, Objects.requireNonNull(target, "a backup's target"),
+            resolved.row(), backup, key, staging, inPlace, counted == null ? BackupStorages.UNCOUNTED_LENGTH
+                : counted.total(), payloadFiles(applicationFiles, captured, disks, hostVolumes, List.of()), captured,
+            disks, hostVolumes, streamedVolumes, volumeStreams, heldFolders, folderStreams, facts, taken, room);
+        return backup.get(InstanceBackupModel.ID);
+    }
+
+    /**
+     * What a capture hands to its sending: held copies, the work folder and everything read of the app under its claim.
+     * The sending asks the app itself nothing, which may be changed, stopped or released meanwhile.
+     *
+     * @param runtime        the record whose workload was captured, which a failure names
+     * @param backup         the backup's stored row, sending
+     * @param inPlace        the folder its archive is written in place in, null for a storage that takes it as written
+     * @param expected       how many bytes the storage is told to expect
+     * @param files          the staged payload files by their archive entry
+     * @param heldVolumes    the held kept folders {@code volumeStreams} read, null when none is held
+     * @param heldFolders    the held shared folders {@code folderStreams} read, null when it owns none
+     * @param taken          how the app was held still, null when nothing was
+     * @param room           what the backup needed beside what was free
+     */
+    private record Sending(int instanceId, @Nullable Integer targetId, @NonNull StorageAdapter target,
+                           @NonNull Row runtime, @NonNull Row backup, @NonNull String key, @NonNull Path staging,
+                           @Nullable Path inPlace, long expected, @NonNull Map<String, Path> files,
+                           @NonNull List<VolumeSnapshotSupport.CapturedVolume> captured,
+                           @NonNull List<NativeSnapshotSupport.ExportedDisk> disks,
+                           @NonNull List<InstanceVolumes.Archived> hostVolumes,
+                           InstanceVolumes.@Nullable Held heldVolumes,
+                           @NonNull List<InstanceVolumes.Held.Stream> volumeStreams,
+                           SharedFolders.@Nullable HeldFolders heldFolders,
+                           @NonNull List<InstanceVolumes.Held.Stream> folderStreams, @NonNull AppFacts facts,
+                           SnapshotInstant.@Nullable Taken taken, @NonNull Map<String, Object> room) {
+
+        /** Lets the held copies go, each once. */
+        private void letGo() {
+            release(this.heldVolumes);
+            release(this.heldFolders);
+        }
+    }
+
+    /** Ends a backup whose capture was made and whose sending never began: nothing of it stays but its failed row. */
+    private void abandon(@NonNull Attempt attempt) {
+        Sending unsent = attempt.sending;
+        if (unsent == null) {
+            return;
+        }
+        attempt.sending = null;
+        unsent.letGo();
+        FileTrees.deleteQuietly(unsent.staging());
+        unsent.backup().set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
+        unsent.backup().set(InstanceBackupModel.REMOTE_KEY, null);
+        unsent.backup().set(InstanceBackupModel.ERROR, stored(HohenheimMicrocopy.VIOLATIONS.of(
+            "backup_not_sent")));
+        unsent.backup().set(InstanceBackupModel.FINISHED_AT, Now.instant());
+        publish(unsent.backup());
+    }
+
+    /**
+     * The sending of a file storage's backup: its archive written from the held copies, read back and kept, beside
+     * whatever the app does meanwhile; the caller holds the app's backup turn, and the app's claim only when an
+     * operation of its own does.
+     *
+     * @return the backup's row id
+     */
+    private int send(@NonNull Sending sent, @NonNull Attempt attempt) {
+        int instanceId = sent.instanceId();
+        Integer targetId = sent.targetId();
+        StorageAdapter storage = sent.target();
+        Row backup = sent.backup();
+        String key = sent.key();
+        SnapshotInstant.Taken taken = sent.taken();
         // AIDEV-NOTE: in place the archive is written on the storage under its key's partial name, which no list
         // counts (BackupStorages.list) and every removal of the key removes with it (BackupStorages.delete, so the
         // boot settle of an interrupted row too), and is renamed to its key only once it was read back whole.
@@ -1330,44 +1471,40 @@ public final class InstanceBackups {
         // Whether every byte was handed to the storage and the checksum is on the row: only then may the key name it.
         boolean[] sending = new boolean[1];
         AtomicBoolean stopAsked = new AtomicBoolean();
-        Path archive = inPlace != null ? BackupStorages.partialFile(inPlace, key) : null;
+        Path archive = sent.inPlace() != null ? BackupStorages.partialFile(sent.inPlace(), key) : null;
         try {
-            Map<String, Path> files = payloadFiles(applicationFiles, captured, disks, hostVolumes, List.of());
+            Map<String, Path> files = sent.files();
             List<BackupArchive.Streamed> streamed = new ArrayList<>();
-            volumeStreams.forEach(stream -> streamed.add(new BackupArchive.Streamed(
+            sent.volumeStreams().forEach(stream -> streamed.add(new BackupArchive.Streamed(
                 BackupArchive.HOST_VOLUME_PREFIX + stream.file(), stream.source())));
-            folderStreams.forEach(stream -> streamed.add(new BackupArchive.Streamed(
+            sent.folderStreams().forEach(stream -> streamed.add(new BackupArchive.Streamed(
                 BackupArchive.FOLDER_PREFIX + stream.file(), stream.source())));
-            SharedFolders.HeldFolders folderHolds = heldFolders;
-            BackupManifest.ApplicationEntry carriedApplication = applicationEntry;
             BackupManifest[] made = new BackupManifest[1];
             BackupArchive.ManifestOf manifestOf = written -> {
-                List<InstanceVolumes.Archived> allVolumes = new ArrayList<>(hostVolumes);
-                for (InstanceVolumes.Held.Stream stream : volumeStreams) {
+                List<InstanceVolumes.Archived> allVolumes = new ArrayList<>(sent.hostVolumes());
+                for (InstanceVolumes.Held.Stream stream : sent.volumeStreams()) {
                     allVolumes.add(InstanceVolumes.Archived.of(stream.row(), Path.of(stream.file()), Objects
                         .requireNonNull(written.get(BackupArchive.HOST_VOLUME_PREFIX + stream.file())).size()));
                 }
                 List<SharedFolders.ArchivedFolder> allFolders = new ArrayList<>();
-                for (InstanceVolumes.Held.Stream stream : folderStreams) {
-                    allFolders.add(Objects.requireNonNull(folderHolds).archived(stream.row(),
+                for (InstanceVolumes.Held.Stream stream : sent.folderStreams()) {
+                    allFolders.add(Objects.requireNonNull(sent.heldFolders()).archived(stream.row(),
                         Path.of(stream.file()), Objects.requireNonNull(written.get(BackupArchive.FOLDER_PREFIX
                             + stream.file())).size()));
                 }
-                made[0] = buildManifest(owner, image, payload, captured, disks, allVolumes, carriedApplication,
-                    allFolders, written);
+                made[0] = buildManifest(sent.facts(), sent.captured(), sent.disks(), allVolumes, allFolders, written);
                 return made[0];
             };
-            SnapshotInstant.Taken heldStill = taken;
             LongConsumer summarise = size -> {
                 Map<String, Object> summary = new LinkedHashMap<>(made[0].toSummary());
-                if (heldStill != null) {
-                    heldStill.into(summary);
+                if (taken != null) {
+                    taken.into(summary);
                 }
-                // The databases it uses now, by the facts that name them: what an app restored from it waits for, also
-                // once the app and its databases are gone (RestoreWaits).
-                summary.put(InstanceBackupModel.SUMMARY_DATABASES, RestoreWaits.summaryOf(instanceId));
-                if (!room.isEmpty()) {
-                    summary.put(InstanceBackupModel.SUMMARY_ROOM, room);
+                // The databases it used at the capture, by the facts that name them: what an app restored from it
+                // waits for, also once the app and its databases are gone (RestoreWaits).
+                summary.put(InstanceBackupModel.SUMMARY_DATABASES, sent.facts().databases());
+                if (!sent.room().isEmpty()) {
+                    summary.put(InstanceBackupModel.SUMMARY_ROOM, sent.room());
                 }
                 backup.set(InstanceBackupModel.SUMMARY, summary);
                 backup.set(InstanceBackupModel.SIZE_BYTES, size);
@@ -1382,8 +1519,7 @@ public final class InstanceBackups {
                     size = BackupArchive.create(files, streamed, manifestOf, archive, BackupKeys.of(keyring()),
                         stopAsked::get);
                 } else {
-                    BackupStorages.Sent sent = BackupStorages.storeWriting(storage, key, counted == null
-                            ? BackupStorages.UNCOUNTED_LENGTH : counted.total(),
+                    BackupStorages.Sent stored = BackupStorages.storeWriting(storage, key, sent.expected(),
                         out -> BackupArchive.write(files, streamed, manifestOf, out, BackupKeys.of(keyring()),
                             stopAsked::get),
                         whole -> {
@@ -1397,8 +1533,8 @@ public final class InstanceBackups {
                             Models.get(InstanceBackupModel.class).saveWritten(backup);
                             sending[0] = true;
                         });
-                    size = sent.size();
-                    localSha = sent.sha256();
+                    size = stored.size();
+                    localSha = stored.sha256();
                 }
             }
             if (stopAsked.get()) {
@@ -1406,8 +1542,7 @@ public final class InstanceBackups {
                 throw new BackupArchive.Stopped();
             }
             // Read whole: the snapshots are let go before the archive is read back.
-            release(streamedVolumes);
-            release(heldFolders);
+            sent.letGo();
             String storedSha;
             if (archive != null) {
                 summarise.accept(size);
@@ -1429,8 +1564,8 @@ public final class InstanceBackups {
             // was created before the archive/encrypt/upload/verify phase, which is a
             // network transfer measured in minutes; a whole-row save rewrites every
             // column back to its creation-time value and reports the backup complete.
-            // Written once the instance's claim is let go: a client restoring the backup it saw complete is never
-            // refused by this capture.
+            // Written once the instance's claim is let go, by an operation of the caller's own that holds it too: a
+            // client restoring the backup it saw complete is never refused by it.
             backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
             backup.set(InstanceBackupModel.SHA256, storedSha);
             if (taken != null) {
@@ -1440,7 +1575,7 @@ public final class InstanceBackups {
             backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
             this.instances.operations().afterRelease(instanceId, () -> {
                 publish(backup);
-                pruneForRetention(instanceId, targetId, target);
+                pruneForRetention(instanceId, targetId, storage);
             });
         } catch (IOException | RuntimeException error) {
             if (sending[0] && !stopAsked.get() && BackupStorages.Failure.unanswered(error)) {
@@ -1499,13 +1634,12 @@ public final class InstanceBackups {
             if (error instanceof Violations refused) {
                 throw refused;
             }
-            throw HohenheimViolations.instanceRefusal("instance_backup_failed", resolved.row(), error);
+            throw HohenheimViolations.instanceRefusal("instance_backup_failed", sent.runtime(), error);
         } finally {
-            release(streamedVolumes);
-            release(heldFolders);
-            FileTrees.deleteQuietly(staging);
+            sent.letGo();
+            FileTrees.deleteQuietly(sent.staging());
         }
-        // The retention sweep follows the completed row above, once the claim is let go.
+        // The retention sweep follows the completed row above.
         Blast.log("BACKUP: instance", instanceId, "exported to", key);
         return backup.get(InstanceBackupModel.ID);
     }
@@ -4723,17 +4857,40 @@ public final class InstanceBackups {
     }
 
     /**
+     * What a backup's manifest and summary say of the app beside its payloads, as the app stood at its capture.
+     *
+     * @param manifest  the manifest without any payload
+     * @param areas     the carried area of each kept folder by the folder's name; one on no named area is absent
+     * @param databases the databases the app used, as a backup's summary keeps them
+     */
+    private record AppFacts(@NonNull BackupManifest manifest, @NonNull Map<String, String> areas,
+                            @NonNull List<Map<String, Object>> databases) {
+    }
+
+    /** Reads an app's facts for its backup; the caller holds the app's claim. */
+    private static @NonNull AppFacts appFacts(@NonNull Row owner, @NonNull ImageIdentity image, @NonNull String payload,
+                                              BackupManifest.@Nullable ApplicationEntry application) {
+        int instanceId = owner.get(InstanceModel.ID);
+        Map<String, String> areas = new HashMap<>();
+        for (Row volume : InstanceVolumes.keptFor(instanceId)) {
+            String area = volume.get(InstanceVolumeModel.NAME) == null ? null : InstanceVolumes.carriedAreaOf(volume);
+            if (area != null) {
+                areas.put(volume.get(InstanceVolumeModel.NAME), area);
+            }
+        }
+        return new AppFacts(manifestOf(owner, image, payload, List.of(), List.of(), List.of(), application, List.of()),
+            areas, RestoreWaits.summaryOf(instanceId));
+    }
+
+    /**
      * @param streamed what each payload read straight into the archive was, by its entry; every other payload is
      *                 checksummed from its staged file
      */
-    private @NonNull BackupManifest buildManifest(
-            @NonNull Row owner,
-            @NonNull ImageIdentity image,
-            @NonNull String payload,
+    private static @NonNull BackupManifest buildManifest(
+            @NonNull AppFacts facts,
             @NonNull List<VolumeSnapshotSupport.CapturedVolume> captured,
             @NonNull List<NativeSnapshotSupport.ExportedDisk> exportedDisks,
             @NonNull List<InstanceVolumes.Archived> archivedHostVolumes,
-            BackupManifest.@Nullable ApplicationEntry application,
             @NonNull List<SharedFolders.ArchivedFolder> archivedFolders,
             @NonNull Map<String, BackupArchive.Written> streamed) throws IOException {
         List<BackupManifest.VolumeEntry> volumes = new ArrayList<>();
@@ -4752,7 +4909,7 @@ public final class InstanceBackups {
             hostVolumes.add(new BackupManifest.HostVolumeEntry(
                 new BackupManifest.VolumeDeclaration(volume.name(), volume.containerPath(), volume.quotaBytes(),
                     volume.exclusive(), volume.inPlace(), volume.managed(),
-                    InstanceVolumes.carriedAreaOf(owner.get(InstanceModel.ID), volume.name())),
+                    facts.areas().get(volume.name())),
                 payloadEntry(BackupArchive.HOST_VOLUME_PREFIX, volume.file(), volume.size(), streamed)));
         }
         List<BackupManifest.FolderEntry> folders = new ArrayList<>();
@@ -4761,7 +4918,7 @@ public final class InstanceBackups {
                 folder.uses(), payloadEntry(BackupArchive.FOLDER_PREFIX, folder.file(), folder.size(), streamed),
                 folder.usedBytes()));
         }
-        return manifestOf(owner, image, payload, volumes, disks, hostVolumes, application, folders);
+        return facts.manifest().withPayloads(volumes, disks, hostVolumes).withFolders(folders);
     }
 
     /** @return a payload's manifest entry: as it was streamed under {@code prefix} and its name, else its file's */

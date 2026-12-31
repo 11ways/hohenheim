@@ -1347,7 +1347,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             // 3a. While that row sends, the guest does not move to another server, in words, nor is any server
             //     offered for it (BG8 2d: Incus removes a guest's snapshots with it).
             Throwable moved = catchThrowable(() -> new InstanceMigrations().migrateTo(guest, HostModel.localHostId()));
-            String notMoved = "A backup of " + guestName + " is being sent to a Borg repository. Move it once that"
+            String notMoved = "A backup of " + guestName + " is still being made or sent. Move it once that"
                 + " backup has ended.";
             assertThat(operator.text(HohenheimViolations.wordsOf(moved))).as("step 3a: THE ASSERTION, not moved")
                 .isEqualTo(notMoved);
@@ -1357,7 +1357,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(new InstanceService().resolve(guest).serverId()).as("step 3a: where it was").isEqualTo(
                 resolved.serverId());
             // 3b. Nor is it deleted, with or without its data, in the purge's words: it stays live, its holds kept.
-            String notDeleted = "A backup of " + guestName + " is being sent to a Borg repository. Delete it once"
+            String notDeleted = "A backup of " + guestName + " is still being made or sent. Delete it once"
                 + " that backup has ended.";
             assertThat(operator.text(HohenheimViolations.wordsOf(catchThrowable(() -> new InstanceService().destroy(
                 guest))))).as("step 3b: THE ASSERTION, not deleted").isEqualTo(notDeleted);
@@ -1799,6 +1799,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(attached.error()).as("setup: attached, " + attached.text()).isFalse();
             int storageId = Objects.requireNonNull(named(name)).get(BackupTargetModel.ID);
             HostFixtures.setVolumeRootKind(HostModel.localHostId(), HostFixtures.btrfs());
+            // Its folders are made on this root from here on, whatever the area was known by for the world before.
+            HostFixtures.newStorage(HostModel.localHostId());
             // A restore as a new app places it: the local server measured, as a live one is, with room for the app, a
             // database and a restored copy of each.
             HostFixtures.makeLocalPlaceable(4096);
@@ -1863,6 +1865,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             }
         }
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedRoot);
+        HostFixtures.newStorage(HostModel.localHostId());
         FakeHostVolumes.uninstall();
         FakeHostVolumes.realPaths = false;
         try {

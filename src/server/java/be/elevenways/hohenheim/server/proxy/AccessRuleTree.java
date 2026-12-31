@@ -8,17 +8,15 @@ import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.server.auth.BasicCredentials;
 import be.elevenways.hohenheim.server.auth.SiteAuthGate;
 import be.elevenways.hohenheim.server.proxy.auth.CredentialOwner;
-import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
 import be.elevenways.hohenheim.server.proxy.auth.ProxySessionSupport;
 import be.elevenways.hohenheim.server.proxy.auth.SessionAuthority;
+import be.elevenways.hohenheim.server.proxy.auth.VerifiedCredentials;
 import be.elevenways.protoblast.common.Blast;
-import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.session.SessionStore;
 import be.elevenways.zenit.server.http.TrustedProxies;
-import be.elevenways.zenit.server.security.SecureTokens;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.AttachmentKey;
 import io.undertow.util.Headers;
@@ -524,26 +522,16 @@ public final class AccessRuleTree {
      * A basic-auth leaf. It holds no session (Basic re-sends the header on every request), so
      * without help every request carrying the header would pay one argon2 verification.
      *
-     * AIDEV-NOTE: two bounds keep that from being an amplifier. A credential that VERIFIED is
-     * remembered for {@link #VERIFIED_TTL_MILLIS} under a digest of the leaf's binding (site,
-     * username, stored hash; ProxySessionSupport.binding, the digest the provider gates bind
-     * their sessions to) plus the presented pair, so a changed password or username can never
-     * hit an old entry, and a recompile at route reload drops the whole cache with the node.
-     * Every verification that does run first spends a ProxyAuthThrottle token, exactly like the
-     * provider gates, so failures are bounded per client and site and a spent budget answers
-     * 429 instead of 401. A request that re-evaluates the tree (AccessListGate's pass loop)
-     * never verifies the same refused pair twice.
+     * AIDEV-NOTE: {@link VerifiedCredentials} bounds that: a right pair is remembered for a minute, one that is being
+     * verified is waited for, and every verification that does run spends a ProxyAuthThrottle token first, so failures
+     * are bounded per client and site and a spent budget answers 429 instead of 401. It lives with the leaf, so a
+     * changed password or username, which recompiles the tree, can never hit an old entry. A request that re-evaluates
+     * the tree (AccessListGate's pass loop) never verifies the same refused pair twice.
      */
     private static final class BasicAuthNode implements Node, CredentialNode {
-
-        /** How long one verified credential skips argon2. */
-        private static final long VERIFIED_TTL_MILLIS = 60_000;
-
-        /** Bound on remembered credentials per leaf; LRU past it. */
-        private static final int VERIFIED_MAX = 256;
-
-        /** The throttle's retry-after for this exchange, set when a leaf's verification was refused. */
-        private static final AttachmentKey<Long> THROTTLED = AttachmentKey.create(Long.class);
+        /** Why this exchange's pair was not verified, set when a leaf's verification did not run. */
+        private static final AttachmentKey<VerifiedCredentials.Answer> UNDECIDED =
+            AttachmentKey.create(VerifiedCredentials.Answer.class);
 
         /** The credential digests this exchange already failed to verify, across re-evaluations. */
         private static final AttachmentKey<Set<String>> REFUSED = AttachmentKey.create(Set.class);
@@ -552,8 +540,7 @@ public final class AccessRuleTree {
         private final @Nullable String passwordHash;
         private final @NonNull String realm;
         private final int siteId;
-        private final @NonNull String binding;
-        private final Cache<String, Boolean> verified = new Cache<>(VERIFIED_MAX, VERIFIED_TTL_MILLIS);
+        private final VerifiedCredentials credentials = new VerifiedCredentials();
 
         private BasicAuthNode(@Nullable String username, @Nullable String passwordHash,
                               @NonNull String realm, int siteId) {
@@ -561,8 +548,6 @@ public final class AccessRuleTree {
             this.passwordHash = passwordHash;
             this.realm = realm;
             this.siteId = siteId;
-            this.binding = ProxySessionSupport.binding("access_rule:basic_auth", String.valueOf(siteId),
-                username, passwordHash, SecureTokens.randomToken(16));
         }
 
         @Override
@@ -581,36 +566,34 @@ public final class AccessRuleTree {
                 // Nothing presented costs nothing: no argon2, no budget.
                 return new Result(Verdict.PENDING, this);
             }
-            String key = ProxySessionSupport.binding(this.binding, presented.username(), presented.password());
-            if (this.verified.get(key) != null) {
-                return new Result(Verdict.PASS, null);
-            }
+            String key = this.credentials.keyOf(presented.username(), presented.password());
             Set<String> refused = exchange.getAttachment(REFUSED);
             if (refused != null && refused.contains(key)) {
                 return new Result(Verdict.PENDING, this);
             }
-            Long retryAfter = ProxyAuthThrottle.spendFor(exchange, this.siteId);
-            if (retryAfter != null) {
-                exchange.putAttachment(THROTTLED, retryAfter);
-                return new Result(Verdict.PENDING, this);
+            VerifiedCredentials.Answer answer = this.credentials.judge(exchange, this.siteId, key, () ->
+                BasicCredentials.matchesHeader(header, this.username, this.passwordHash, this.realm));
+            switch (answer.verdict()) {
+                case RIGHT -> {
+                    return new Result(Verdict.PASS, null);
+                }
+                case THROTTLED, BUSY -> exchange.putAttachment(UNDECIDED, answer);
+                case WRONG -> {
+                    if (refused == null) {
+                        refused = new HashSet<>();
+                        exchange.putAttachment(REFUSED, refused);
+                    }
+                    refused.add(key);
+                }
             }
-            if (BasicCredentials.matchesHeader(header, this.username, this.passwordHash, this.realm)) {
-                this.verified.set(key, Boolean.TRUE);
-                return new Result(Verdict.PASS, null);
-            }
-            if (refused == null) {
-                refused = new HashSet<>();
-                exchange.putAttachment(REFUSED, refused);
-            }
-            refused.add(key);
             return new Result(Verdict.PENDING, this);
         }
 
         @Override
         public @Nullable SiteAuthDecision challenge(@NonNull HttpServerExchange exchange) {
-            Long retryAfter = exchange.getAttachment(THROTTLED);
-            if (retryAfter != null) {
-                return ProxyAuthThrottle.refusal(exchange, retryAfter);
+            VerifiedCredentials.Answer undecided = exchange.getAttachment(UNDECIDED);
+            if (undecided != null) {
+                return undecided.undecided(exchange);
             }
             exchange.getResponseHeaders().put(new HttpString("WWW-Authenticate"),
                 "Basic realm=\"" + this.realm.replace("\"", "") + "\"");

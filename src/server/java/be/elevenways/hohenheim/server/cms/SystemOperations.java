@@ -207,6 +207,7 @@ public final class SystemOperations {
         .result(Microcopy.class)
         .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
         .command(CmsCommands.EXTERNAL)
+        .notForAssistants("server_set writes memory_guard, with the server's other settings")
         .register();
 
     /** Switches whether a server's sshd refuses every password it asks for, told to the machine in the call. */
@@ -218,6 +219,7 @@ public final class SystemOperations {
         .result(Microcopy.class)
         .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
         .command(CmsCommands.EXTERNAL)
+        .notForAssistants("server_set writes ssh_passwords, with the server's other settings")
         .register();
 
     /** Says one part of the updates of a server this Hohenheim keeps in lines, for the assistant. */
@@ -297,7 +299,7 @@ public final class SystemOperations {
                 List<String> people = SshPasswords.people(guardedThrough(server));
                 Microcopy does = HohenheimMicrocopy.SERVER_OVERVIEW.of("ssh_passwords_does");
                 return people.isEmpty() ? does : Microcopy.sentences(List.of(HohenheimMicrocopy.SERVER_OVERVIEW
-                    .of("ssh_passwords_locks_out").withArg("names", String.join(", ", people)), does));
+                    .of("ssh_passwords_locks_out").withArg("names", SshPasswords.namesOf(people)), does));
             });
     }
 
