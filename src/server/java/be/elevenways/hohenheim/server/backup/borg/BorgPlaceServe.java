@@ -13,6 +13,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -25,6 +26,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -69,6 +71,9 @@ public final class BorgPlaceServe implements SshProgram {
     private static final long END_WAIT_MS = 60_000;
 
     private static final int BUFFER = 64 * 1024;
+
+    /** How long a refused connection stays open after its words, so the client reads them. */
+    private static final Duration HEARD = Duration.ofSeconds(1);
 
     /** The places served by this process now. */
     private static final Set<Integer> OPEN = ConcurrentHashMap.newKeySet();
@@ -265,10 +270,20 @@ public final class BorgPlaceServe implements SshProgram {
         return channel -> later(channel, words);
     }
 
-    /** Refuses in words the client's terminal shows. */
+    /**
+     * Refuses in words the client's terminal shows.
+     *
+     * AIDEV-NOTE: the connection stays a moment after them: Borg stops at the end of its input before it reads what
+     * stands on the error stream, and told only "Connection closed by remote host" (seen 2026-12-31).
+     */
     private static int later(@NonNull SshChannel channel, @NonNull String words) throws IOException {
         channel.err().write((words + "\n").getBytes(StandardCharsets.UTF_8));
         channel.err().flush();
+        try {
+            Pace.sleep(HEARD);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        }
         return LATER;
     }
 }

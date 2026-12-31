@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -103,7 +104,7 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
             OwnerLabels.of(InstanceModel.MODEL_ID, instanceId)).build();
     }
 
-    /** Refuses a server nobody switched on for this. */
+    /** Refuses a server nobody switched on for this, and one whose storage keeps no folders of its apps. */
     @Override
     public void requirePlaceableOn(@NonNull String serverName, @NonNull Map<String, Object> settings,
                                    boolean declaresVolumes) {
@@ -112,6 +113,7 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computer_backups_server_off")
                 .withArg("server", server == null ? serverName : HostModel.labelOf(server.get(HostModel.ID))));
         }
+        VolumeBackends.requireQuotaCapableHost(serverName, this.getLabel());
     }
 
     /**

@@ -14,6 +14,8 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -80,6 +82,8 @@ class ComputerBackupsLiveTest {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, places.toString());
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, port);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, "127.0.0.1");
+        HostFixtures.admitLocal();
+        FakeHostVolumes.install();
         Row server = HohenheimSftp.localServer();
         try {
             // 1. A server takes no backups until somebody switches it on; that alone opens the port, and no files.
@@ -98,6 +102,9 @@ class ComputerBackupsLiveTest {
             this.place = app.get(InstanceModel.ID);
             new InstanceService().deploy(this.place);
             assertThat(InstanceVolumes.declaredFor(this.place)).as("step 1: its one folder").hasSize(1);
+            // The stand-in for the server's storage keeps folders elsewhere; Docker binds the real path.
+            Path folder = Files.createDirectories(Path.of(InstanceVolumes.hostPathOf(
+                InstanceVolumes.declaredFor(this.place).getFirst(), HostModel.LOCAL_HOST_NAME)));
 
             this.computer(image, port);
             UUID owner = ApiSupport.user("computer-" + COMPUTER + "@hohenheim.local", "Jelle");
@@ -121,8 +128,13 @@ class ComputerBackupsLiveTest {
 
             // 4. A computer that vanishes in its backup leaves no lock: the next one goes through.
             this.on("head -c 60000000 /dev/urandom > ~/files/video", 0);
-            this.on("(borg create $R::video ~/files & sleep 1; pkill -9 ssh; pkill -9 borg; wait) 2>/dev/null; true");
+            this.on("setsid borg create --upload-ratelimit 10000 $R::video ~/files >/dev/null 2>&1 & sleep 2;"
+                + " kill -9 -$!", 0);
             this.settled(6);
+            // Recorded before its helper is gone: until then the place is still busy with the dead computer.
+            Poll.until("its helper is gone", Duration.ofSeconds(30), () -> this.helpers().isBlank());
+            // The killed Borg's OWN lock on its cache, which is the computer's to clear, never Hohenheim's.
+            this.on("rm -rf ~/.cache/borg/*/lock.*", 0);
             this.on("borg create --lock-wait 5 $R::video ~/files", 0);
             this.settled(7);
 
@@ -138,8 +150,6 @@ class ComputerBackupsLiveTest {
             new InstanceService().deploy(this.place);
 
             // 7. An emptied place is refused, for a new beginning too, and stays as it is.
-            Path folder = Path.of(InstanceVolumes.hostPathOf(InstanceVolumes.declaredFor(this.place).getFirst(),
-                HostModel.LOCAL_HOST_NAME));
             run(List.of("docker", "run", "--rm", "--network", "none", "-v", folder + ":/place", "--entrypoint", "mv",
                 image, "/place/backups", "/place/away"));
             assertThat(this.on("borg init -e repokey $R").code()).as("step 7: not begun again").isNotZero();
@@ -150,10 +160,10 @@ class ComputerBackupsLiveTest {
             assertThat(this.on("borg list $R").said()).as("step 8: why").contains("key was ended in Hohenheim");
             assertThat(ComputerBackups.view(app).arrived().getFirst().served()).as("step 8: seen").isFalse();
             assertThat(ComputerBackups.view(app).key()).as("step 8: no key opens it").isNull();
-            assertThat(run(List.of("docker", "ps", "-aq", "--filter", "label=hohenheim.borg-place=" + this.place))
-                .said()).as("no helper is left").isBlank();
+            assertThat(this.helpers()).as("no helper is left").isBlank();
         } finally {
             run(List.of("docker", "rm", "-f", COMPUTER));
+            FakeHostVolumes.uninstall();
             server.set(HostModel.TAKES_BACKUPS, false);
             Models.get(HostModel.class).save(server);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, root);
@@ -173,6 +183,15 @@ class ComputerBackupsLiveTest {
     private long held() {
         return Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(this.place)).first()
             .get(BackupPlaceModel.HELD_BYTES);
+    }
+
+    /** @return the helper containers that serve the place now */
+    private @NonNull String helpers() {
+        try {
+            return run(List.of("docker", "ps", "-aq", "--filter", "label=hohenheim.borg-place=" + this.place)).said();
+        } catch (IOException | InterruptedException failed) {
+            throw new IllegalStateException(failed);
+        }
     }
 
     /** Waits until Hohenheim recorded this many connections: it does so a moment after the client's end. */
