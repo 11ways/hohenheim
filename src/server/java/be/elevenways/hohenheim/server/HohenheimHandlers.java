@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server;
 
+import be.elevenways.hohenheim.server.cms.ComputerConnectPart;
+import be.elevenways.hohenheim.server.backup.computers.ComputerConnectLinks;
 import be.elevenways.hohenheim.server.host.system.SystemHeld;
 import be.elevenways.hohenheim.server.instance.AppLinkOperationHandlers;
 import be.elevenways.hohenheim.server.instance.AppReach;
@@ -89,6 +91,8 @@ public final class HohenheimHandlers {
         DatabasePower.init();
         HostMediaHandlers.init();
         InstanceDeploymentsPage.registerPart();
+        ComputerConnectPart.registerPart();
+        ComputerConnectLinks.init();
         HostMediaTab.registerPart();
         SpeedTab.registerPart();
         SystemTab.registerParts();

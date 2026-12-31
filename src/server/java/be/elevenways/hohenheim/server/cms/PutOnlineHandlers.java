@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
+import java.util.UUID;
+import be.elevenways.hohenheim.server.backup.computers.ComputerConnectLinks;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
@@ -719,12 +721,19 @@ final class PutOnlineHandlers {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put(ComputerBackupsKind.SIZE_LIMIT_GB.getName(), input.size_limit_gb());
         settings.put(ComputerBackupsKind.PRESENCE.getName(), input.presence());
+        settings.put(ComputerBackupsKind.SCOPE.getName(), input.scope());
+        settings.put(ComputerBackupsKind.FOLDERS.getName(), input.folders());
+        ComputerBackupsKind.requireFolders(settings);
         ComputerBackups.requireRoom(input.hostId(), settings);
         Row place = Projects.createInto(input.projectId(), null, call.access(), null,
             InstanceTemplateOperations.PROJECT_ID.getName(), InstanceTemplateOperations.ENVIRONMENT_ID.getName(),
             () -> placedOfKind(call, input.name(), input.hostId(), ComputerBackupsKind.ID.toString(), settings, null));
         int instanceId = place.get(InstanceModel.ID);
         openPlace(instanceId, InstanceOperationHandlers.triggerOf(call.surface()));
+        UUID account = call.access() == null ? null : call.access().accountId();
+        if (account != null && ComputerConnectLinks.isPossible()) {
+            ComputerConnectLinks.make(place, account);
+        }
         return instanceId;
     }
 

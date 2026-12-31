@@ -5,6 +5,8 @@ import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.util.BlastCollection;
+import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -14,7 +16,9 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Schema;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -65,6 +69,34 @@ public class BackupConnectionModel extends Model {
     public static final LongField ADDED_BYTES = SCHEMA.addField(
         LongField.builder().name("added_bytes").nullable(true).build());
 
+    /** What the computer said became of the backup ({@link Told}); null while it said nothing. */
+    public static final StringField TOLD = SCHEMA.addField(
+        StringField.builder().name("told").nullable(true).build());
+
+    /** How many files it said the backup holds; null when it did not say. */
+    public static final LongField TOLD_FILES = SCHEMA.addField(
+        LongField.builder().name("told_files").nullable(true).build());
+
+    /** What a computer says became of its backup. */
+    public enum Told {
+
+        FINISHED,
+
+        /** Made, but some of the files could not be read. */
+        UNREAD,
+
+        FAILED;
+
+        public @NonNull String token() {
+            return BlastString.lower(this.name());
+        }
+
+        /** @return the one with this token, null for none */
+        public static @Nullable Told ofToken(@Nullable String token) {
+            return BlastCollection.first(values(), each -> each.token().equals(token));
+        }
+    }
+
     /** What came of a connection. */
     public enum Outcome {
 
@@ -81,7 +113,10 @@ public class BackupConnectionModel extends Model {
         REFUSED("refused"),
 
         /** Its key was ended, or the account the key belongs to is closed. */
-        KEY_ENDED("key_ended");
+        KEY_ENDED("key_ended"),
+
+        /** Nothing arrived: the computer alone told of a backup, one that failed before it came here or never did. */
+        UNSEEN("unseen");
 
         private final String token;
 
@@ -106,5 +141,6 @@ public class BackupConnectionModel extends Model {
     @Override public String getModelName() { return "BackupConnection"; }
     @Override public String getTableName() { return "backup_connections"; }
     @Override public Schema getSchema() { return SCHEMA; }
+    @Override public @NonNull List<Field<?, ?>> getChangeKeyFields() { return List.of(INSTANCE_ID); }
     @Override public Long getQueryCacheDuration() { return 0L; }
 }

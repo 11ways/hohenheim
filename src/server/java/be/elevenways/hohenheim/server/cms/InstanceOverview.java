@@ -248,7 +248,8 @@ public final class InstanceOverview {
         RouteTarget page = CmsRoutes.subpage(panelSlug, HohenheimSlugs.INSTANCES, instanceId, RecordOverview.SLUG);
         Function<Identifier, @Nullable InvokeActionState> offered = action -> CmsSupport.rowOffers(request,
             HohenheimSlugs.INSTANCES, List.of(place), page.toUrl(), action).apply(place);
-        return ComputerBackups.view(place, offered.apply(InstanceOperations.CONNECT_COMPUTER.id()),
+        return ComputerBackups.view(place, offered.apply(InstanceOperations.MAKE_COMPUTER_LINE.id()),
+            () -> ComputerConnectPart.at(access, panelSlug, place), offered.apply(InstanceOperations.CONNECT_COMPUTER.id()),
             page.with(HohenheimParams.CONNECT, "1").toUrl(),
             offered.apply(InstanceOperations.DISCONNECT_COMPUTER.id()),
             access.conduit().getParameter(HohenheimParams.CONNECT) != null,

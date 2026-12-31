@@ -218,7 +218,7 @@ class BackupPlaceOnDriveJourneyTest {
     }
 
     private @NonNull ComputerBackupsView page(int place) {
-        return ComputerBackups.view(Models.get(InstanceModel.class).findById(place), null, "", null, false,
+        return ComputerBackups.view(Models.get(InstanceModel.class).findById(place), null, () -> null, null, "", null, false,
             BackupPlaceOnDriveJourneyTest::said);
     }
 

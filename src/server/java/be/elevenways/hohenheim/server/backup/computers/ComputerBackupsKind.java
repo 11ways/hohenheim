@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.backup.computers;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.hohenheim.instance.ComputerPresence;
+import be.elevenways.hohenheim.instance.ComputerScope;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
@@ -28,6 +29,7 @@ import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -79,6 +81,23 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("presence"))
             .build());
 
+    /** What of the computer is backed up ({@link ComputerScope}); its program is told when it is connected. */
+    public static final EnumField SCOPE = SETTINGS_SCHEMA.addField(
+        EnumField.builder("scope")
+            .value(ComputerScope.HOME.token(), "The home folder", ComputerScope.HOME.label())
+            .value(ComputerScope.WHOLE.token(), "The whole computer", ComputerScope.WHOLE.label())
+            .value(ComputerScope.FOLDERS.token(), "These folders", ComputerScope.FOLDERS.label())
+            .defaultValue(ComputerScope.HOME.token())
+            .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("scope"))
+            .help(HohenheimMicrocopy.COMPUTER_BACKUPS.of("scope_help"))
+            .build());
+
+    /** The folders of {@link ComputerScope#FOLDERS}, a line each. */
+    public static final TextField FOLDERS = SETTINGS_SCHEMA.addField(TextField.builder().name("folders")
+        .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("folders"))
+        .help(HohenheimMicrocopy.COMPUTER_BACKUPS.of("folders_help"))
+        .build());
+
     /** What the list of computers shows of each beside what every app has (board FO304). */
     static final KindListFact LAST_BACKUP = KindListFact.of(DateTimeField.builder().name("last_backup")
         .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("last_backup")).build());
@@ -88,6 +107,30 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
     static @NonNull ComputerPresence presence(@NonNull Map<String, Object> settings) {
         ComputerPresence given = ComputerPresence.ofToken(RawValues.trimmed(settings.get(PRESENCE.getName())));
         return given == null ? ComputerPresence.OFTEN_OFF : given;
+    }
+
+    /** @return what of the computer is backed up; the home folder where nobody said */
+    static @NonNull ComputerScope scope(@NonNull Map<String, Object> settings) {
+        ComputerScope given = ComputerScope.ofToken(RawValues.trimmed(settings.get(SCOPE.getName())));
+        return given == null ? ComputerScope.HOME : given;
+    }
+
+    /** @return the folders somebody typed, none of them blank */
+    static @NonNull List<String> folders(@NonNull Map<String, Object> settings) {
+        String typed = RawValues.trimmed(settings.get(FOLDERS.getName()));
+        return typed == null ? List.of() : typed.lines().map(String::strip).filter(line -> !line.isEmpty()).toList();
+    }
+
+    /** Refuses folders a computer could not find: each stands whole, from its root or from the home folder. */
+    public static void requireFolders(@NonNull Map<String, Object> settings) {
+        if (scope(settings) != ComputerScope.FOLDERS) {
+            return;
+        }
+        List<String> folders = folders(settings);
+        if (folders.isEmpty() || !folders.stream().allMatch(folder -> folder.startsWith("/") || folder.startsWith("~/"))) {
+            throw Violations.ofField(FOLDERS.getName(), settings.get(FOLDERS.getName()),
+                HohenheimMicrocopy.VIOLATIONS.of("computer_folders"));
+        }
     }
 
     /** @return the limit these settings give a place, in MB */

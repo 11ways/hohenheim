@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.instance;
 import be.elevenways.hohenheim.host.SystemCard;
 import be.elevenways.zenit.widget.common.data.WidgetFact;
 import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
+import be.elevenways.zenit.common.live.Live;
 import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -17,6 +18,9 @@ import java.util.List;
  * @param silent      that no backup arrived for too long, null while that is not so
  * @param silentSince when the last one arrived, beside {@code silent}
  * @param connect     the press that gives the place a computer's key, null while it has one or the reader may not
+ * @param line        makes the line that connects a computer, null for a reader who may not
+ * @param connecting  how far the computer is that is being connected, null while none is
+ * @param reachable   whether this Hohenheim has an address a line can name
  * @param proof       what the form carries for the dialog it stands in for: the card says what a dialog would
  * @param fresh       whether no computer was ever connected and this reader may connect one: the page is that alone
  * @param replace     where a page with that press is for a place that has a key, null for a reader who may not
@@ -38,6 +42,8 @@ import java.util.List;
 @HawkeyeClass
 public record ComputerBackupsView(@NonNull List<WidgetFact> facts, @Nullable Microcopy silent,
                                   @Nullable Microcopy silentSince, @Nullable InvokeActionState connect,
+                                  @Nullable InvokeActionState line, @Nullable Live<ComputerConnecting> connecting,
+                                  boolean reachable,
                                   SystemCard.@NonNull Proof proof, boolean fresh,
                                   @Nullable String replace, @Nullable InvokeActionState lost, @NonNull String name,
                                   @Nullable Integer usedPercent, @NonNull Microcopy used,

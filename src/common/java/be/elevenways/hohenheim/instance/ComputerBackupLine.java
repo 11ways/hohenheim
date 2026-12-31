@@ -11,6 +11,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * @param when    when it began
  * @param arrived what came of it: how much arrived and from where, or why it was turned away
  * @param took    how long it took, null for one that was turned away
+ * @param said    what the computer told of it, null while it told nothing
  * @param served  whether it was answered
  *
  * @author Jelle De Loecker
@@ -18,5 +19,5 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  */
 @HawkeyeClass
 public record ComputerBackupLine(@NonNull Microcopy when, @NonNull Microcopy arrived, @Nullable Microcopy took,
-                                 boolean served) {
+                                 @Nullable Microcopy said, boolean served) {
 }

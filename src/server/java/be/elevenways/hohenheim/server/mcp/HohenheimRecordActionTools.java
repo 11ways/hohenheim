@@ -103,7 +103,12 @@ final class HohenheimRecordActionTools {
             .route(InstanceOperations.CONNECT_COMPUTER, null, REMOVE, "false")
             .route(InstanceOperations.DISCONNECT_COMPUTER, null, REMOVE, "true")
             .build();
-        return List.of(pause, media, webhook, link, deploys, certificate, kerberos, computerKey);
+        McpHostTool computerLine = McpCodeTool.builder("app_computer_line_make",
+                HohenheimTools.words("mcp_tool_app_computer_line_make"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_app_computer_key_set"))
+            .route(InstanceOperations.MAKE_COMPUTER_LINE, (context, line) -> McpResponse.create().line(line))
+            .build();
+        return List.of(pause, media, webhook, link, deploys, certificate, kerberos, computerKey, computerLine);
     }
 
     /** @return the principals the loaded database holds, and whether the app took the dumped KDC's master key */

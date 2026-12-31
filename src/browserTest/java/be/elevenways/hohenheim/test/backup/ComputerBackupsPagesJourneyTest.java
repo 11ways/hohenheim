@@ -35,6 +35,13 @@ import com.microsoft.playwright.options.AriaRole;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
 
+import be.elevenways.zenit.server.setting.ServerSettings;
+import java.util.regex.Matcher;
+import java.nio.charset.StandardCharsets;
+import java.net.http.HttpResponse;
+import java.net.http.HttpRequest;
+import java.net.http.HttpClient;
+import java.net.URLEncoder;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
@@ -57,6 +64,9 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
     private static final Path SHOTS = Path.of("build", "computer-backups-screenshots");
     private static final String KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 
+    /** The key the computer that got the line makes itself. */
+    private static final String COMPUTERS_KEY =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID0ptQplJiY/Yl91KFMKxVFT078/niMzkJBoGwz9Nty7 pasted";
     private static final String OTHER_KEY =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHzlvi/wnoGhAUqCXAVwaPqIQR7bpDx1Dapg1AFCStsE replacement";
 
@@ -68,6 +78,8 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, probe.getLocalPort());
         }
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, "127.0.0.1");
+        String urlBefore = ServerSettings.VALUES.getValue(ServerSettings.Network.MAIN_URL);
+        ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, APP.baseUrl());
         HostFixtures.admitLocal();
         FakeHostVolumes.install();
         // An image of this process alone that no server has, so the switch has something to prepare.
@@ -100,7 +112,8 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
                 + "?workload=" + ComputerBackupsKind.ID);
             assertThat(page.locator("[data-hh-put-online]").textContent()).as("step 2: what the form asks and says")
                 .contains("Often off, like a laptop", "Usually on, like a server", "Kept on", "free.", "Seen by",
-                    "never a file", "with a passphrase", "Connect the computer");
+                    "never a file", "with a passphrase", "Connect the computer", "The home folder of whoever runs the line",
+                    "The whole computer", "These folders");
             this.shoot("form", null);
             page.getByLabel(Pattern.compile("^Name of the computer")).fill("Jelle's ThinkPad");
             page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Continue")).click();
@@ -122,7 +135,36 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
                 assertThat(page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName(verb).setExact(true))
                     .count()).as("step 3: no %s", verb).isZero();
             }
+
+            // 3b. The line stands there at once; what happens on the computer is told as it happens, nobody touching
+            //     the page.
+            String line = page.locator("[data-computer-line]").textContent();
+            assertThat(line).as("step 3b: what to paste").contains("curl -fsS " + APP.baseUrl() + "/connect/", "| sh");
+            assertThat(page.locator("[data-computer-steps]").textContent()).as("step 3b")
+                .contains("Line made", "Waiting for the computer").doesNotContain("opened");
             this.shoot("connect", null);
+            HttpClient http = HttpClient.newHttpClient();
+            Matcher address = Pattern.compile("(https?://\\S+/connect)/(\\S+) ").matcher(line);
+            assertThat(address.find()).as("step 3b: " + line).isTrue();
+            String script = http.send(HttpRequest.newBuilder(URI.create(address.group(1) + "/" + address.group(2))).build(),
+                HttpResponse.BodyHandlers.ofString()).body();
+            page.locator("[data-computer-steps]").getByText("Line opened on the computer").waitFor();
+            assertThat(page.locator("[data-computer-line]").count()).as("step 3b: used, so gone").isZero();
+            Matcher claim = Pattern.compile("(?m)^CLAIM='([^']+)'$").matcher(script);
+            assertThat(claim.find()).as("step 3b: the script holds a claim").isTrue();
+            assertThat(script).as("step 3b: a value ends no quotes").contains("NAME='Jelle'\\''s ThinkPad'");
+            assertThat(http.send(HttpRequest.newBuilder(URI.create(address.group(1)))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("claim=" + claim.group(1) + "&public_key="
+                    + URLEncoder.encode(COMPUTERS_KEY, StandardCharsets.UTF_8))).build(), HttpResponse.BodyHandlers.ofString())
+                .statusCode()).as("step 3b: the key is taken").isEqualTo(200);
+            page.locator("[data-computer-steps]").getByText("Key received").waitFor();
+            this.shoot("connect-steps", null);
+
+            // 3c. Somebody who runs Borg himself pastes the key instead.
+            this.open(page.url().replaceAll("[?#].*", "") + "?connect=1");
+            page.getByRole(AriaRole.TAB, new Page.GetByRoleOptions().setName("I already use Borg")).click();
+            this.shoot("connect-own", null);
             page.locator("[data-computer-connect] textarea").fill(KEY + " jelle@thinkpad");
             page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Add the key")).click();
             page.locator("[data-computer-key]").waitFor();
@@ -211,6 +253,9 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             assertThat(ended.error()).as("step 6: " + ended.text()).isFalse();
             assertThat(ComputerBackups.keyOf(placeId)).as("step 6: ended").isNull();
 
+            McpHttpSession.Answer pasted = admin.call("app_computer_line_make", Map.of("code", code));
+            assertThat(pasted.text()).as("step 6: a line to paste").contains("curl -fsS " + APP.baseUrl() + "/connect/");
+
             // 7. The same tools make a place, open, and read it as its page shows it: nothing of an app with a workload.
             // Its pages looked at the real machine meanwhile, which neither measures memory nor has such storage here.
             HostFixtures.makeLocalPlaceable(4096);
@@ -228,6 +273,7 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
                 "computer key: No key opens this place yet", "address for borg: ssh://backup@", "in GB): 40",
                 "presence (This computer is): usually_on").doesNotContain("variables:", "files:", "stops by:", "backups due:");
         } finally {
+            ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, urlBefore);
             FakeHostVolumes.uninstall();
             Row server = HohenheimSftp.localServer();
             server.set(HostModel.TAKES_BACKUPS, false);

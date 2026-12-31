@@ -39,6 +39,7 @@ public final class M035_BackupPlaces extends HohenheimMigration {
             table.addColumn("repository_id", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
             table.addColumn("held_bytes", ColumnType.LONG, column -> column.nullable(true));
             table.addColumn("last_backup_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("tells", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
             table.unique("backup_places_instance_unique", List.of("instance_id"));
         });
         builder.createTable("backup_place_keys", table -> {
@@ -58,13 +59,32 @@ public final class M035_BackupPlaces extends HohenheimMigration {
             table.addColumn("exit_code", ColumnType.INTEGER, column -> column.nullable(true));
             table.addColumn("held_bytes", ColumnType.LONG, column -> column.nullable(true));
             table.addColumn("added_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("told", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
+            table.addColumn("told_files", ColumnType.LONG, column -> column.nullable(true));
             table.addIndex("backup_connections_instance_index", List.of("instance_id", "began_at"));
+        });
+        builder.createTable("backup_connect_links", table -> {
+            table.id();
+            table.addColumn("instance_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("code", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("code_hash", ColumnType.STRING, column -> column.nullable(false).maxLength(64));
+            table.addColumn("claim_hash", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("made_by", ColumnType.UUID, column -> column.nullable(false));
+            table.addColumn("made_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("expires_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("opened_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("opened_from", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("key_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("saved_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addIndex("backup_connect_links_instance_index", List.of("instance_id"));
+            table.unique("backup_connect_links_code_unique", List.of("code_hash"));
         });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
         // Backups of other computers (lane hh-backup, 2026-12-31).
+        builder.dropTable("backup_connect_links");
         builder.dropTable("backup_connections");
         builder.dropTable("backup_place_keys");
         builder.dropTable("backup_places");

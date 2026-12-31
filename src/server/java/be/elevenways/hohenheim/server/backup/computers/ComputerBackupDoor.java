@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * The door a computer that backs up here comes in by: one login name on Hohenheim's SSH port, the key says which
@@ -163,14 +164,15 @@ public final class ComputerBackupDoor implements SshService {
     }
 
     /**
-     * Serves the place whatever the command says: {@link BorgPlaceServe} never reads it. A shell or a subsystem is
-     * none of this door's.
+     * Hears what our own program tells ({@link ComputerReports}), and serves the place whatever any other command says:
+     * {@link BorgPlaceServe} never reads it. A shell or a subsystem is none of this door's.
      */
     @Override
     public @Nullable SshProgram open(@NonNull SshPeer peer, @NonNull SshRequest request) {
-        if (!(request instanceof SshRequest.Command)) {
+        if (!(request instanceof SshRequest.Command command)) {
             return null;
         }
+        boolean report = ComputerReports.isReport(command.line());
         String address = peer.address();
         Offered offered = peer.attached(Offered.class);
         if (offered instanceof Offered.Closed closed) {
@@ -180,20 +182,25 @@ public final class ComputerBackupDoor implements SshService {
                 return null;
             }
             asSystem(() -> ComputerBackups.turnedAway(closed.instanceId(), Outcome.KEY_ENDED, address));
-            return BorgPlaceServe.refusing(say(closed.why(), LocaleChain.empty()));
+            String why = say(closed.why(), LocaleChain.empty());
+            return report ? ComputerReports.ended(why) : BorgPlaceServe.refusing(why);
         }
         if (!(offered instanceof Offered.Opens opens)) {
             return null;
         }
         LocaleChain locales = localesOf(opens.login());
-        return new BorgPlaceServe(opens.instanceId(), () -> {
+        Supplier<BorgPlaceServe.Admission> admit = () -> {
             // Asked now, not at the sign-in: the connection may have stood open since, its key ended meanwhile.
             AtomicReference<BorgPlaceServe.Admission> admission = new AtomicReference<>();
             asSystem(() -> admission.set(ComputerBackups.keyStillOpens(opens.instanceId(), opens.login())
                 ? ComputerBackups.admit(opens.instanceId())
                 : new BorgPlaceServe.Admission.Refused(ComputerBackups.words("refused_key_ended"))));
             return admission.get();
-        }, words -> say(words, locales), received -> asSystem(() -> ComputerBackups.received(received, address)),
+        };
+        if (report) {
+            return new ComputerReports(opens.instanceId(), command.line(), admit, words -> say(words, locales), address);
+        }
+        return new BorgPlaceServe(opens.instanceId(), admit, words -> say(words, locales), received -> asSystem(() -> ComputerBackups.received(received, address)),
             () -> asSystem(() -> ComputerBackups.turnedAway(opens.instanceId(), Outcome.REFUSED, address)));
     }
 

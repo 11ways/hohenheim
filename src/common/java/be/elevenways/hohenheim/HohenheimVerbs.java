@@ -169,6 +169,10 @@ public final class HohenheimVerbs {
     public static final OperationVerb CONNECT_COMPUTER = OperationVerb.declare(HohenheimVerbs.class,
         "connect_computer", Effect.WRITES);
 
+    /** Makes the line that connects a computer to the subject, a place for backups. */
+    public static final OperationVerb MAKE_COMPUTER_LINE = OperationVerb.declare(HohenheimVerbs.class,
+        "make_computer_line", Effect.WRITES);
+
     /** Ends the key of the computer that backs up into the subject; its backups stay. */
     public static final OperationVerb DISCONNECT_COMPUTER = OperationVerb.declare(HohenheimVerbs.class,
         "disconnect_computer", Effect.WRITES);

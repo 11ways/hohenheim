@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.hohenheim.server.backup.computers.ComputerConnectLinks;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -326,6 +327,15 @@ public final class InstanceOperationHandlers {
                 }
                 ComputerBackups.connect(call.subject(), account, call.input().public_key());
                 return null;
+            });
+        OperationHandlers.attach(InstanceOperations.MAKE_COMPUTER_LINE).source(SUBJECTS)
+            .applies(ComputerBackupsKind::isPlace)
+            .handle(call -> {
+                UUID account = call.access() == null ? null : call.access().accountId();
+                if (account == null) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computer_key_needs_account"));
+                }
+                return ComputerConnectLinks.make(call.subject(), account);
             });
         OperationHandlers.attach(InstanceOperations.DISCONNECT_COMPUTER).source(SUBJECTS)
             .applies(place -> ComputerBackupsKind.isPlace(place)

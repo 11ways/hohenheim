@@ -1,0 +1,45 @@
+{% default t(scope: "computer_backups") %}
+{% tag HhComputerSteps {
+    /* What happened so far on the computer that is being connected, and what is waited for (board FO304): each step as
+       it happens, with nobody touching the page (ComputerConnectPart.PART). */
+    public required part: Live<ComputerConnecting>
+    private computed state: ComputerConnecting = part{:}.value
+
+    style {
+        display: contents;
+    }
+
+    @mount
+    function follow() {
+        Live.follow(this, &part)
+    }
+
+    template {
+        {% let shown = state{:} %}
+        <pl-card data-computer-steps={% shown.finished ? "finished" : "waits" %}>
+            <pl-card-header><pl-card-title>{{ t("what_happened") }}</pl-card-title></pl-card-header>
+            <pl-card-content>
+                <pl-timeline variant="log" aria-live="polite">
+                    {% each shown.steps as step %}
+                    <pl-timeline-item variant="success">
+                        <pl-timeline-title>{{ step.title }}</pl-timeline-title>
+                        <pl-timeline-description>{{ step.detail }}</pl-timeline-description>
+                    </pl-timeline-item>
+                    {% /each %}
+                    {% if shown.waits != null %}
+                    <pl-timeline-item>
+                        <pl-timeline-title>{{ shown.waits }}</pl-timeline-title>
+                        <pl-timeline-description>{{ shown.waitsFor }}</pl-timeline-description>
+                    </pl-timeline-item>
+                    {% /if %}
+                </pl-timeline>
+            </pl-card-content>
+            {% if shown.finished %}
+            <pl-card-footer>
+                <pl-button variant="primary" href="?" data-computer-open>{{ t("open_its_page") }}</pl-button>
+                <span class="text-muted">{{ shown.next }}</span>
+            </pl-card-footer>
+            {% /if %}
+        </pl-card>
+    }
+} %}

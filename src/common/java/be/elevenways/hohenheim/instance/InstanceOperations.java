@@ -916,6 +916,21 @@ public final class InstanceOperations {
     public record ComputerKeyInput(@Nullable String public_key) {
     }
 
+    /** Makes the one line somebody pastes on a computer to connect it: once, within the hour. */
+    public static final Operation<Row, Void, String> MAKE_COMPUTER_LINE =
+        Operation.declare(HohenheimIds.id("make_computer_line"))
+            .happened(OperationSentences.of("make_computer_line"))
+            .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("make_line"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("make_computer_line_description"))
+            .icon(Icon.of("terminal"))
+            .one(INSTANCE)
+            .verb(HohenheimVerbs.MAKE_COMPUTER_LINE)
+            .gate(gate(HohenheimCapabilities.BACKUPS))
+            .result(String.class)
+            .command(COMMAND_FACET)
+            .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
+
     /** Ends a computer's key at once, for one that is lost or stolen; every backup it made stays. */
     public static final Operation<Row, Void, Void> DISCONNECT_COMPUTER =
         Operation.declare(HohenheimIds.id("disconnect_computer"))

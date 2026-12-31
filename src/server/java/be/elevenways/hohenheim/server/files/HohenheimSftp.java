@@ -272,6 +272,11 @@ public final class HohenheimSftp {
         return server == null ? null : server.carry(client, ComputerBackupDoor.OVER_HTTPS, ended);
     }
 
+    /** @return where computers that back up here reach that port, null where nobody said by what name */
+    public static synchronized @Nullable String computersReach() {
+        return hostShown() == null ? null : doorAddress();
+    }
+
     /** @return the host and port computers that back up here are given, as this Hohenheim is known */
     public static synchronized @NonNull String doorAddress() {
         String host = hostShown();

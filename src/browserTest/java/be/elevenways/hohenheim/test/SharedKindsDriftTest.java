@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.ProjectInvitationModel;
 import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
 import be.elevenways.hohenheim.model.BackupConnectionModel;
+import be.elevenways.hohenheim.model.BackupConnectLinkModel;
 import be.elevenways.hohenheim.model.BackupPlaceKeyModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
 import be.elevenways.hohenheim.model.KeptServerNameModel;
@@ -115,6 +116,7 @@ class SharedKindsDriftTest {
         entry(ArtifactSourceModel.class, "produced: where a build's artifact came from"),
         entry(BackupConnectionModel.class, "produced: each connection of a computer that backs up here, as this server saw"
             + " it"),
+        entry(BackupConnectLinkModel.class, "produced: the lines made to connect a computer to a place here, each good for an hour"),
         entry(BackupPlaceKeyModel.class, "produced: the keys the places for backups here ever had, by their fingerprint"),
         entry(BackupPlaceModel.class, "produced: what this server measured of the place a computer backs up into"),
         entry(KeptServerNameModel.class, "the install itself: names of removed servers it withholds, which crossing to"

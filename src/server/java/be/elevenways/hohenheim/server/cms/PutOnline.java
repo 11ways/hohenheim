@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.instance.ComputerScope;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
@@ -467,6 +468,9 @@ public final class PutOnline {
         .builder(ComputerBackupsKind.PRESENCE.getName()).label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("presence"))
         .defaultValue(ComputerPresence.OFTEN_OFF.token()).build();
 
+    private static final StringField COMPUTER_SCOPE = StringField.builder(ComputerBackupsKind.SCOPE.getName())
+        .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("scope")).defaultValue(ComputerScope.HOME.token()).build();
+
     private static final IntegerField COMPUTER_KEPT = IntegerField.builder()
         .name(InstanceTemplateOperations.HOST_ID.getName()).label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("kept_on"))
         .required().build();
@@ -482,12 +486,18 @@ public final class PutOnline {
         .add(Select.of(COMPUTER_PRESENCE).options(OptionSource.of(FieldOption.eachOf(
             List.of(ComputerPresence.values()), ComputerPresence::token, ComputerPresence::label,
             ComputerPresence::help))).presentation(Select.Presentation.CARDS).clearable(false).build())
+        .add(Select.of(COMPUTER_SCOPE).options(OptionSource.of(FieldOption.eachOf(List.of(ComputerScope.values()),
+            ComputerScope::token, ComputerScope::label, ComputerScope::help)))
+            .presentation(Select.Presentation.CARDS).clearable(false).build())
+        .add(ComputerBackupsKind.FOLDERS)
+        .showWhen(ComputerBackupsKind.FOLDERS.getName(), COMPUTER_SCOPE.getName(), ComputerScope.FOLDERS.token())
         .add(ComputerBackupsKind.SIZE_LIMIT_GB)
         .add(Select.of(COMPUTER_KEPT).options(OptionSource.dynamic(context -> ComputerBackups.servers()))
             .presentation(Select.Presentation.CARDS).clearable(false)
             .emptyReason(context -> HohenheimMicrocopy.COMPUTER_BACKUPS.of("no_server")).build())
         .add(RelationPick.of(COMPUTER_PROJECT, ProjectModel.MODEL_ID).creatable(false).clearable(true).build())
         .step(FormStep.of(WHERE, STEP_WHERE, COMPUTER_NAME.getName(), COMPUTER_PRESENCE.getName(),
+            COMPUTER_SCOPE.getName(), ComputerBackupsKind.FOLDERS.getName(),
             ComputerBackupsKind.SIZE_LIMIT_GB.getName(), COMPUTER_KEPT.getName(), COMPUTER_PROJECT.getName()))
         .build();
 
@@ -651,7 +661,8 @@ public final class PutOnline {
      *
      * @param size_limit_gb spelled as its form field, which the boot check holds every record component to
      */
-    public record Computer(@Nullable String name, @Nullable String presence, @Nullable Integer size_limit_gb,
+    public record Computer(@Nullable String name, @Nullable String presence, @Nullable String scope,
+                           @Nullable String folders, @Nullable Integer size_limit_gb,
                            @Nullable Integer hostId, @Nullable Integer projectId) {
     }
 
@@ -830,7 +841,8 @@ public final class PutOnline {
             .notForAssistants(KIND_SETTINGS)
             .gate(OPERATOR)
             .input(OperationInput.of(COMPUTER_INPUT, Computer.class, values -> new Computer(
-                values.get(COMPUTER_NAME), values.get(COMPUTER_PRESENCE), values.get(ComputerBackupsKind.SIZE_LIMIT_GB),
+                values.get(COMPUTER_NAME), values.get(COMPUTER_PRESENCE), values.get(COMPUTER_SCOPE),
+                values.get(ComputerBackupsKind.FOLDERS), values.get(ComputerBackupsKind.SIZE_LIMIT_GB),
                 values.get(COMPUTER_KEPT), values.get(COMPUTER_PROJECT))))
             .result(Integer.class)
             .rateLimit(HohenheimEndpoints.INSTANCE_CREATE_LIMIT)

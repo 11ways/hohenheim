@@ -6,6 +6,7 @@ import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
@@ -47,9 +48,16 @@ public class BackupPlaceModel extends Model {
     public static final LongField HELD_BYTES = SCHEMA.addField(
         LongField.builder().name("held_bytes").nullable(true).build());
 
-    /** When the last connection ended whose writing Borg closed; null while there was none. */
+    /**
+     * When the last backup arrived; null while none did. Of a computer that tells what became of each ({@link #TELLS})
+     * only one both sides call finished, of any other what Borg closed.
+     */
     public static final DateTimeField LAST_BACKUP_AT = SCHEMA.addField(
         DateTimeField.builder().name("last_backup_at").nullable(true).build());
+
+    /** Whether its computer was connected by the line of its page, so it tells what became of each backup. */
+    public static final BooleanField TELLS = SCHEMA.addField(
+        BooleanField.builder().name("tells").defaultValue(false).build());
 
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());
 

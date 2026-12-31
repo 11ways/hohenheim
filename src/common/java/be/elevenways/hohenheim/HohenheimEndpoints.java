@@ -151,6 +151,12 @@ public class HohenheimEndpoints {
             .named("hh_dyndns");
 
     // A job reports in a few times an hour at most; keyed per IP so nobody grinds tokens.
+    /** The two requests of a line that connects a computer: a code of an hour is not found at this rate. */
+    private static final RateLimitPolicy CONNECT_LIMIT =
+        RateLimitPolicy.of(20, Duration.ofMinutes(1))
+            .keyBy(RateLimitPolicy.KeyBy.IP)
+            .named("hh_connect");
+
     private static final RateLimitPolicy REPORT_IN_LIMIT =
         RateLimitPolicy.of(30, Duration.ofMinutes(1))
             .keyBy(RateLimitPolicy.KeyBy.IP)
@@ -1621,6 +1627,29 @@ public class HohenheimEndpoints {
             .addStatic("api").addDelimiter().addStatic("report-in").build())
         .authenticatesItself()
         .rateLimit(REPORT_IN_LIMIT)
+        .build();
+
+    /** The code of the line that connects a computer to its place for backups. */
+    public static final ParameterDefinition<String> CONNECT_CODE = ParameterDefinition.builder(String.class)
+        .name("code").identifier(HohenheimIds.id("connect_code")).stringResolver(value -> value).build();
+
+    /**
+     * What the line of a place for backups fetches: a script, once. The code IS the credential, judged and spent by its
+     * handler (ComputerConnectLinks), which answers a wrong one with a script that says so.
+     */
+    public static final Endpoint<Object> CONNECT_SCRIPT = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("connect_script"))
+        .addRoute(EndpointRoute.statics(HttpMethod.GET, "connect").addDelimiter().addParameter(CONNECT_CODE).build())
+        .authenticatesItself()
+        .rateLimit(CONNECT_LIMIT)
+        .build();
+
+    /** That script hands the computer's public key over, with the claim it was given. */
+    public static final Endpoint<Object> CONNECT_KEY = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("connect_key"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST).addStatic("connect").build())
+        .authenticatesItself()
+        .rateLimit(CONNECT_LIMIT)
         .build();
 
     // --- Health check ---

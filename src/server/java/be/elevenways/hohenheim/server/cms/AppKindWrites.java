@@ -257,7 +257,10 @@ public final class AppKindWrites {
         Map<String, Object> settings = RawValues.map(raw.get(InstanceModel.SETTINGS.getName()));
         raw.put(InstanceModel.SETTINGS.getName(), KindSettingsWrites.posted(kind.schema().getFields().values(),
             settings));
-        if (COMPUTER_BACKUPS == kind) ComputerBackups.requireRoom(RawValues.positiveInt(input.get(HOST)), settings);
+        if (COMPUTER_BACKUPS == kind) {
+            ComputerBackupsKind.requireFolders(settings);
+            ComputerBackups.requireRoom(RawValues.positiveInt(input.get(HOST)), settings);
+        }
         Panel panel = ApiConduits.adminPanel();
         Object key = KindSettingsWrites.speaking(LINKS.columns(),
             () -> ResourceWrites.create(panel, instances(panel), raw, caller));

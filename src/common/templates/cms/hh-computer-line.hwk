@@ -1,0 +1,26 @@
+{% default t(scope: "computer_backups") %}
+{% tag HhComputerLine {
+    /* The line that connects a computer to its place for backups, for as long as it works (ComputerConnectPart.PART):
+       opened on the computer or past its hour, the card says so instead. */
+    public required part: Live<ComputerConnecting>
+    private computed state: ComputerConnecting = part{:}.value
+
+    style {
+        display: contents;
+    }
+
+    @mount
+    function follow() {
+        Live.follow(this, &part)
+    }
+
+    template {
+        {% let shown = state{:} %}
+        <div class="hh-computer-lines">
+            {% if shown.line != null %}
+            <pl-code value={% shown.line %} copy={% true %} wrap="wrap" label={% t("copy_line") %} data-computer-line></pl-code>
+            {% /if %}
+            <p class="text-muted" data-computer-line-note>{{ shown.lineNote }}</p>
+        </div>
+    }
+} %}

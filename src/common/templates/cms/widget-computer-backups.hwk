@@ -16,6 +16,33 @@
 <pl-card data-computer-connect>
     <pl-card-header><pl-card-title>{{ t("connect_named", name: data.name) }}</pl-card-title></pl-card-header>
     <pl-card-content>
+        <pl-tabs defaultValue={% data.reachable ? "line" : "own" %}>
+            <pl-tabs-list variant="line">
+                <pl-tabs-trigger value="line">{{ t("tab_line") }}</pl-tabs-trigger>
+                <pl-tabs-trigger value="windows">Windows</pl-tabs-trigger>
+                <pl-tabs-trigger value="own">{{ t("tab_own") }}</pl-tabs-trigger>
+            </pl-tabs-list>
+            <pl-tabs-content value="line">
+                <div class="hh-computer-connect">
+                    {% if !data.reachable %}
+                    <p>{{ t("line_no_address") }}</p>
+                    {% else %}
+                    <p>{{ t("line_lead", name: data.name) }}</p>
+                    {% if data.connecting != null %}<hh-computer-line part={% data.connecting %}></hh-computer-line>{% /if %}
+                    <div class="hh-computer-lines">
+                        <p><strong>{{ t("line_does") }}</strong></p>
+                        <p>{{ t("line_does_install") }}</p>
+                        <p>{{ t("line_does_key") }}</p>
+                        <p>{{ t("line_does_passphrase") }}</p>
+                        <p>{{ t("line_does_daily") }}</p>
+                        <p>{{ t("line_does_first") }}</p>
+                    </div>
+                    {% if data.line != null %}<div data-computer-line-make>{% render "zenitcms:action/invoke" var:action=data.line %}</div>{% /if %}
+                    {% /if %}
+                </div>
+            </pl-tabs-content>
+            <pl-tabs-content value="windows"><p>{{ t("windows_not") }}</p></pl-tabs-content>
+            <pl-tabs-content value="own">
         <form method="post" action={% data.connect.target %} class="hh-computer-connect" data-hwk-retry-field={% Cms.invocationField() %}>
             {% csrf() %}
             <input type="hidden" name={% data.proof.field %} value={% data.proof.value %}>
@@ -43,9 +70,12 @@
             <p class="text-muted">{{ t("own_borg") }}</p>
             <div><pl-button type="submit" variant="primary">{{ t("connect_confirm") }}</pl-button></div>
         </form>
+            </pl-tabs-content>
+        </pl-tabs>
     </pl-card-content>
 </pl-card>
 {% /if %}
+{% if data.connecting != null %}<hh-computer-steps part={% data.connecting %}></hh-computer-steps>{% /if %}
 {% if !data.fresh %}
 <pl-property-list variant="strip" data-computer-facts>
     {% each data.facts as fact %}<pl-property label={% fact.label %}>{{ fact.value }}</pl-property>{% /each %}
@@ -75,6 +105,7 @@
                 <pl-table-header><pl-table-row>
                     <pl-table-head>{{ t("head_when") }}</pl-table-head>
                     <pl-table-head>{{ t("head_arrived") }}</pl-table-head>
+                    <pl-table-head>{{ t("head_said") }}</pl-table-head>
                     <pl-table-head>{{ t("head_took") }}</pl-table-head>
                 </pl-table-row></pl-table-header>
                 <pl-table-body>
@@ -82,6 +113,11 @@
                     <pl-table-row data-computer-backup={% line.served ? "served" : "refused" %}>
                         <pl-table-cell stackAs="aside">{{ line.when }}</pl-table-cell>
                         <pl-table-cell wide={% true %}>{{ line.arrived }}</pl-table-cell>
+                        {% if line.said != null %}
+                        <pl-table-cell label={% t("head_said") %}>{{ line.said }}</pl-table-cell>
+                        {% else %}
+                        <pl-table-cell></pl-table-cell>
+                        {% /if %}
                         {% if line.took != null %}
                         <pl-table-cell label={% t("head_took") %}>{{ line.took }}</pl-table-cell>
                         {% else %}

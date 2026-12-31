@@ -85,6 +85,7 @@ final class InstanceActions {
             exposeAction(),
             rollbackAction(),
             dropKeptReleaseAction(), installAction(), reinstallAction(), captureTemplateAction(), connectComputerAction(),
+            makeComputerLineAction(),
             disconnectComputerAction(), moveVolumesAction(),
             migrateAction(), heldMigrateAction(), destroyWithDataAction(), checkHostAction(), dropOldVolumesAction());
     }
@@ -412,6 +413,18 @@ final class InstanceActions {
             .confirmation(ConfirmationSpec.of(HohenheimMicrocopy.COMPUTER_BACKUPS.of("connect"),
                 HohenheimMicrocopy.COMPUTER_BACKUPS.of("connect_confirm"),
                 HohenheimMicrocopy.COMPUTER_BACKUPS.of("connect_lead"), ActionStyle.DEFAULT))
+            .build();
+    }
+
+    /** Make the line that connects a computer; the place's page shows it. */
+    private static @NonNull PanelAction<Row> makeComputerLineAction() {
+        return PanelAction.<Row, String>places(InstanceOperations.MAKE_COMPUTER_LINE, ActionPlacement.ROW,
+                (request, line) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.COMPUTER_BACKUPS.of("line_made_toast")))
+            // On its page the place's own card holds it (board FO304).
+            .style(ActionStyle.OUTLINE)
+            .inlineOnRecord(false)
+            .inlineInRow(false)
             .build();
     }
 
