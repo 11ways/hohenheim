@@ -43,6 +43,8 @@ public final class SshRecording {
         AGAIN(true),
         /** The kernel dropped records, or a file went before it was read. */
         LOST(true),
+        /** It runs, yet said nothing of somebody whom sshd's own log says signed in. */
+        BLIND(true),
         /** No SSH server here. */
         NONE(false),
         /** The machine is a container, whose programs only its host's kernel tells. */

@@ -57,6 +57,7 @@
   "stands_stopped": {"text": "The recorder does not run. What is started now is not known.", "scope": "ssh_sign_in"},
   "stands_again": {"text": "The recorder was found stopped or without its rules and runs again. What was started meanwhile is not known.", "scope": "ssh_sign_in"},
   "stands_lost": {"text": "More was started than could be recorded. A part of it is not known.", "scope": "ssh_sign_in"},
+  "stands_blind": {"text": "Somebody signed in and the recorder said nothing of it. What was started is not known.", "scope": "ssh_sign_in"},
   "stands_none": {"text": "This server has no SSH.", "scope": "ssh_sign_in"},
   "stands_contained": {"text": "This server is a container, and only the server it runs on could record it.", "scope": "ssh_sign_in"},
   "stands_missing": {"text": "auditd is not installed here and could not be. The recorder needs it.", "scope": "ssh_sign_in"},

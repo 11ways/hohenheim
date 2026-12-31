@@ -111,6 +111,23 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
                 SshRecords.INSTANCE.dropped(6, true), SshRecords.INSTANCE.dropped(0, true)))
                 .as("step 5b: the kernel's own count, which starts anew with the machine").containsExactly(false, false, true, false);
 
+            // 5c. It runs and says nothing of somebody who signed in, by sshd's own log: told, until it sees one again.
+            SshRecords.INSTANCE.stands(Standing.ON);
+            SshRecords.INSTANCE.signedIn(new SshAuthLine.SignIn(new SshAuthLine.Connection("185.220.101.48", "4000"), "root",
+                KEY, 555), Now.instant().plusSeconds(1), "", null);
+            SshRecords.INSTANCE.stands(Standing.ON);
+            assertThat(SshRecords.INSTANCE.standing()).as("step 5c: it may still come").isEqualTo(Standing.ON);
+            Now.setOffset(Duration.ofMinutes(1));
+            SshRecords.INSTANCE.stands(Standing.ON);
+            assertThat(SshRecords.INSTANCE.standing()).as("step 5c: missed").isEqualTo(Standing.BLIND);
+            Files.writeString(folder.resolve("000000001000-000001"), kernel.login(60, 556) + kernel.sshd("USER_START", 60, 556,
+                "root", "185.220.101.49"), StandardOpenOption.APPEND);
+            kernel.follow();
+            SshRecords.INSTANCE.stands(Standing.ON);
+            Now.setOffset(Duration.ZERO);
+            assertThat(SshRecords.INSTANCE.standing()).as("step 5c: seen").isEqualTo(Standing.ON);
+            Models.get(SshSignInModel.class).find().where(SshSignInModel.PROCESS.in(List.of(555L, 556L))).delete();
+
             // 6. A copy: its text and first moment stay, its counts only rise, and another server's row is not its to change.
             Row link = link("Feeny");
             Row copied = copyOf(signIn);
@@ -150,6 +167,7 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             assertThat(page.navigate(baseUrl() + CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SSH_SIGN_INS, there, HohenheimSlugs.SSH_PROGRAMS).toUrl())
                 .status()).as("step 8").isEqualTo(404);
         } finally {
+            Now.setOffset(Duration.ZERO);
             Models.get(SshProgramModel.class).find().delete();
             Models.get(SshSignInModel.class).find().delete();
             Models.get(SshRecorderModel.class).find().delete();

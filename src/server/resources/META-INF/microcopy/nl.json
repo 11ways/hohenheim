@@ -57,6 +57,7 @@
   "stands_stopped": {"text": "De opname draait niet. Wat nu gestart wordt, is niet bekend.", "scope": "ssh_sign_in"},
   "stands_again": {"text": "De opname stond stil of had haar regels niet meer, en draait weer. Wat intussen gestart werd, is niet bekend.", "scope": "ssh_sign_in"},
   "stands_lost": {"text": "Er werd meer gestart dan opgenomen kon worden. Een deel ervan is niet bekend.", "scope": "ssh_sign_in"},
+  "stands_blind": {"text": "Iemand meldde zich aan en de opname zei er niets van. Wat gestart werd, is niet bekend.", "scope": "ssh_sign_in"},
   "stands_none": {"text": "Deze server heeft geen SSH.", "scope": "ssh_sign_in"},
   "stands_contained": {"text": "Deze server is een container, en alleen de server waarop hij draait, kan dat opnemen.", "scope": "ssh_sign_in"},
   "stands_missing": {"text": "auditd staat hier niet en kon niet geïnstalleerd worden. De opname heeft het nodig.", "scope": "ssh_sign_in"},

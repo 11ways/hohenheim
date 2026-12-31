@@ -88,6 +88,9 @@ public final class SshRecords {
     private static final int MOST_LOGGED = 1_000;
     private static final Duration SECRETS_KEPT = Duration.ofMinutes(5);
     private static final Duration SAME = Duration.ofSeconds(10);
+
+    /** How long after sshd's log the recorder may speak of a sign-in before it is said to miss it. */
+    private static final Duration SEEN_WITHIN = Duration.ofSeconds(30);
     private static final Pattern PLAIN = Pattern.compile("[\\w@%+=:,./\u2039\u203a\u2026-]+");
 
     private long seq = -1;
@@ -97,6 +100,9 @@ public final class SshRecords {
     private final Map<Long, UUID> open = new HashMap<>();
     /** The row of each sign-in the log said and the recorder did not yet, by sshd's process. */
     private final Cache<Long, UUID> logged = new Cache<>(MOST_LOGGED, Duration.ofMinutes(10).toMillis());
+    /** When somebody signed in, by the log, of whom the recorder said nothing yet though it runs; by sshd's process. */
+    private final Map<Long, Instant> unseen = new HashMap<>();
+    private @Nullable Instant onSince;
     private Map<Long, String> accounts = Map.of();
     private Instant accountsAt = Instant.EPOCH;
 
@@ -111,6 +117,9 @@ public final class SshRecords {
         SshSignInModel model = Models.get(SshSignInModel.class);
         model.getResolvedDatasource().inTransaction(() -> {
             Row row = this.saidBefore(signIn, at);
+            if (this.onSince != null && at.isAfter(this.onSince) && (row == null || !row.get(SshSignInModel.RECORDED))) {
+                this.unseen.putIfAbsent(signIn.process(), at);
+            }
             Row ofDay = row == null && SshSignIns.limited(signIn) ? this.ofToday(signIn, at) : null;
             if (ofDay != null) {
                 ofDay.set(SshSignInModel.TIMES, ofDay.get(SshSignInModel.TIMES) + 1);
@@ -258,6 +267,7 @@ public final class SshRecords {
         String session = sessionKey(opened.session());
         // The row of the day of a key of one command holds the process of its last sign-in alone.
         UUID said = this.logged.remove(opened.process());
+        this.unseen.clear();   // it sees again, whoever it missed before
         Row row = said != null ? model.find().where(SshSignInModel.ID.eq(said)).first()
             : opened.process() == 0 ? null : model.find().where(SshSignInModel.SERVER_ID.isNull())
             .and(SshSignInModel.PROCESS.eq(opened.process())).and(SshSignInModel.LAST_AT.gte(opened.at().minus(SAME)))
@@ -464,9 +474,18 @@ public final class SshRecords {
     }
 
     /** Keeps how this server's own recording stands, and tells people once where it stopped saying all. */
-    public synchronized void stands(@NonNull Standing now) {
+    public synchronized void stands(@NonNull Standing said) {
         Row own = recorder(null);
-        own.set(SshRecorderModel.HEARD_AT, Now.instant());
+        Instant at = Now.instant();
+        own.set(SshRecorderModel.HEARD_AT, at);
+        if (said != Standing.ON) {
+            this.onSince = null;
+            this.unseen.clear();
+        } else if (this.onSince == null) {
+            this.onSince = at;
+        }
+        Standing now = this.unseen.values().stream().anyMatch(each -> each.isBefore(at.minus(SEEN_WITHIN)))
+            ? Standing.BLIND : said;
         if (now == Standing.OFF) {
             own.set(SshRecorderModel.READ_TO, null);   // its files go with it
         }
@@ -603,6 +622,8 @@ public final class SshRecords {
     synchronized void forgetThisRun() {
         this.open.clear();
         this.logged.clear();
+        this.unseen.clear();
+        this.onSince = null;
         this.seq = -1;
         this.secretsAt = Instant.EPOCH;
         this.sweptAt = Instant.EPOCH;
