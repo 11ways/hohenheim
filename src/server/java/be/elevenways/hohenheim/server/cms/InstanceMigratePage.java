@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -196,7 +197,7 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
         // An address that cannot move (one serving an app, a folder of the host) is offered it all the same, as an app
         // that cannot is: its move refuses in words naming what to do.
         return HohenheimAccess.isAdmin(accessContext) && switch (this.placement) {
-            case APP -> !InstanceModel.SOFT_DELETE.isTrashed(record);
+            case APP -> !InstanceModel.SOFT_DELETE.isTrashed(record) && !InstanceKinds.runsNothing(record);
             case SITE -> true;
         };
     }

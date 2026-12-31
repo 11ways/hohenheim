@@ -168,10 +168,9 @@ public final class InstanceOverview {
         }
 
         if (ComputerBackupsKind.isPlace(instance)) {
-            List<WidgetInstance> place = List.of(new WidgetInstance(HohenheimWidgets.COMPUTER_BACKUPS.id(), Map.of())
-                .withData(placeView(instance, instanceId, panelSlug, accessContext)));
-            return AppOverview.compose(top, place, List.of(AppOverview.details(
-                facts(instance, instance, serverId, panelSlug, delegated, accessContext))));
+            // Its kind and server stand in the heading, and it runs nothing a Details card would tell of (board FO304).
+            return AppOverview.compose(top, List.of(new WidgetInstance(HohenheimWidgets.COMPUTER_BACKUPS.id(), Map.of())
+                .withData(placeView(instance, instanceId, panelSlug, accessContext))), List.of());
         }
 
         // A kind a site can serve answers on the names of the sites that serve it (the sites.instance_id reverse lookup

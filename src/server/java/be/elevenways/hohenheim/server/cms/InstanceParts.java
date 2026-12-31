@@ -341,6 +341,8 @@ public final class InstanceParts {
             .landingTab(HohenheimSlugs.Tab.PLAY, RecordOverview.SLUG)
             // The form tab's label says what the app is set to, beside what it is doing (the overview).
             .tabLabel(HohenheimMicrocopy.APP_OVERVIEW.of("configuration"))
+            // An app that runs nothing is its page: its settings are one button in its heading, not a tab beside it.
+            .editInHeading(InstanceKinds::runsNothing)
             .lead((instance, access) -> instance.get(InstanceModel.ID) == null ? null
                 : new RecordLead(AppOverview.instanceLead(instance, access.conduit()), null))
             .inlineEditable(InstanceModel.NAME, InstanceModel.DESCRIPTION, InstanceModel.CRASH_POLICY);

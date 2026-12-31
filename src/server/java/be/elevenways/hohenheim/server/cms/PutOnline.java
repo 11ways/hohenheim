@@ -238,13 +238,6 @@ public final class PutOnline {
         .inJourneyAfterItsForm(BEFORE_FORM, STEP_LIVE)
         .titled(titleFrom(InstanceTemplateOperations.NAME.getName()));
 
-    /** The run's steps for a place one computer backs up into: the place, then its folder and its key's turn. */
-    private static final OperationSteps COMPUTER_STEPS = OperationSteps.of(
-        OperationSteps.step("app", HohenheimMicrocopy.PUT_ONLINE.of("run_place")),
-        OperationSteps.step("live", HohenheimMicrocopy.PUT_ONLINE.of("run_place_open")))
-        .inJourneyAfterItsForm(BEFORE_FORM, STEP_CONNECT)
-        .titled(titleFrom(InstanceTemplateOperations.NAME.getName()));
-
     /** The run's steps for a service of one kind: the app, its ports, its game address, then live. */
     private static final OperationSteps WORKLOAD_SERVICE_STEPS = OperationSteps.of(
         OperationSteps.step("app", HohenheimMicrocopy.PUT_ONLINE.of("run_app")),
@@ -843,7 +836,7 @@ public final class PutOnline {
             .rateLimit(HohenheimEndpoints.INSTANCE_CREATE_LIMIT)
             .facts(OperationFact.REACHES_OUTSIDE)
             .command(CmsCommands.EXTERNAL)
-            .background(COMPUTER_STEPS)
+            .createdRecord(InstanceModel.MODEL_ID, key -> key)
             .register();
 
     /**

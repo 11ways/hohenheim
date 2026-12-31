@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -134,6 +135,12 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
     @Override public @NonNull Microcopy label() { return HohenheimMicrocopy.INSTANCE.of("backups"); }
     @Override public @NonNull String slug() { return HohenheimSlugs.Tab.BACKUPS; }
     @Override public @NonNull Icon icon() { return Icon.of("box-archive"); }
+
+    /** An app that runs nothing is no workload these backups copy: what it holds is said on its own page. */
+    @Override
+    public boolean visibleFor(@NonNull Row app, @NonNull AccessContext access) {
+        return !InstanceKinds.runsNothing(app);
+    }
 
     /** A linked server's workload opens it too: the backups that server keeps of it ({@link ChildList#servingHeld}). */
     @Override

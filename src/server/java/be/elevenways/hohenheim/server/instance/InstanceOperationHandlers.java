@@ -172,7 +172,7 @@ public final class InstanceOperationHandlers {
     static {
         OperationHandlers.attach(InstanceOperations.START).source(SUBJECTS).applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::start);
-        OperationHandlers.attach(InstanceOperations.STOP).source(SUBJECTS).applies(InstanceOperationHandlers::authored)
+        OperationHandlers.attach(InstanceOperations.STOP).source(SUBJECTS).applies(InstanceOperationHandlers::runs)
             .handle(InstanceOperationHandlers::stop);
         OperationHandlers.attach(InstanceOperations.RESTART).source(SUBJECTS)
                 .applies(InstanceOperationHandlers::runs)
@@ -192,7 +192,7 @@ public final class InstanceOperationHandlers {
             });
         // The panel's stop, a background run as its restart is.
         OperationHandlers.attach(InstanceOperations.STOP_NOW).source(SUBJECTS)
-            .applies(InstanceOperationHandlers::authored)
+            .applies(InstanceOperationHandlers::runs)
             .availability(MoveWork.NOT_MOVING)
             .handle(call -> {
                 powerInRun(call, HohenheimMicrocopy.INSTANCE.of("stopped_toast")
@@ -252,11 +252,11 @@ public final class InstanceOperationHandlers {
             .handle(InstanceOperationHandlers::snapshot);
         // A generated instance's console is its product's (GameDomains sends through InstanceConsoles directly).
         OperationHandlers.attach(InstanceOperations.CONSOLE_COMMAND).source(SUBJECTS)
-            .applies(InstanceOperationHandlers::authored)
+            .applies(InstanceOperationHandlers::runs)
             .handle(InstanceOperationHandlers::consoleCommand);
         // A game action is a console line its app's package declares; the line goes through the console's writer.
         OperationHandlers.attach(InstanceOperations.GAME_ACTION).source(SUBJECTS)
-            .applies(InstanceOperationHandlers::authored)
+            .applies(InstanceOperationHandlers::runs)
             .handle(call -> {
                 InstanceOperations.GameActionInput input = call.input();
                 return sendConsoleLine(call.subject(), GameActions.line(call.subject(), input == null
@@ -264,7 +264,7 @@ public final class InstanceOperationHandlers {
             });
         // The Play tab's cards as a manager arranged them, read against the cards the package declares now.
         OperationHandlers.attach(InstanceOperations.ARRANGE_CARDS).source(SUBJECTS)
-            .applies(InstanceOperationHandlers::authored)
+            .applies(InstanceOperationHandlers::runs)
             .handle(call -> {
                 arrangeCards(call.subject(), call.input());
                 return null;
@@ -433,11 +433,11 @@ public final class InstanceOperationHandlers {
             .applies(app -> !InstanceKinds.runsNothing(app))
             .handle(AppMoves::move);
         OperationHandlers.attach(InstanceOperations.EXEC).source(SUBJECTS)
-            .applies(InstanceOperationHandlers::authored)
+            .applies(InstanceOperationHandlers::runs)
             .handle(InstanceOperationHandlers::exec);
         // A restart of Hohenheim during a command of hours follows it again from what its run kept.
         OperationHandlers.attach(InstanceOperations.EXEC_IN_BACKGROUND).source(SUBJECTS)
-            .applies(InstanceOperationHandlers::authored)
+            .applies(InstanceOperationHandlers::runs)
             .resumes(InstanceOperationHandlers::execFollowedAgain)
             .handle(InstanceOperationHandlers::execInBackground);
         // Only an app whose template declares an update script is offered it: a fact of the operation, so a master
@@ -450,7 +450,7 @@ public final class InstanceOperationHandlers {
         // The app's own reads and writes, each through the service the API route reaches, which asks its capability
         // again (console for the log, config for a variable write).
         OperationHandlers.attach(InstanceLogOperations.READ_LOG).source(SUBJECTS)
-            .applies(InstanceOperationHandlers::authored)
+            .applies(InstanceOperationHandlers::runs)
             .handle(call -> InstanceConsoles.tail(instanceId(call), InstanceConsoles.tailLines(
                 call.input() == null ? null : call.input().lines()), call.subjectAccess()));
         OperationHandlers.attach(InstanceVariableOperations.LIST_VARIABLES).source(SUBJECTS)
@@ -589,7 +589,7 @@ public final class InstanceOperationHandlers {
             .inputScope(InstanceStartup::inputScope)
             .handle(InstanceStartup::save);
         // Sessions, offered and never invoked: their sockets ask offered() (see InstanceOperations.OPEN_SHELL).
-        OperationHandlers.attach(InstanceOperations.OPEN_SHELL).applies(InstanceOperationHandlers::authored)
+        OperationHandlers.attach(InstanceOperations.OPEN_SHELL).applies(InstanceOperationHandlers::runs)
             .handle(InstanceOperationHandlers::session);
         OperationHandlers.attach(InstanceOperations.OPEN_FRAMEBUFFER)
             .applies(instance -> authored(instance)
@@ -882,8 +882,8 @@ public final class InstanceOperationHandlers {
     }
 
     /**
-     * An authored app with a workload: a place for backups has nothing to restart, and is neither copied nor moved by
-     * the lanes that stop a workload for it.
+     * An authored app with a workload: a place for backups has nothing to stop, restart, log or command, and is
+     * neither copied nor moved by the lanes that stop a workload for it.
      */
     private static boolean runs(@NonNull Row instance) {
         return authored(instance) && !InstanceKinds.runsNothing(instance);

@@ -120,7 +120,9 @@ final class InstanceActions {
             .startedRunOpens(Row.class, InstanceDeploymentsPage::tabOf)
             .dynamicLabel(InstanceActions::startWords)
             .hiddenWhen(row -> !InstanceKinds.isUserDeployable(row.get(InstanceModel.KIND))
-                || InstanceModel.isTerminating(row))
+                || InstanceModel.isTerminating(row)
+                // What runs nothing is only ever opened, once: open, there is nothing to say "it is running" of.
+                || InstanceKinds.runsNothing(row) && !InstanceKinds.offersStart(row))
             .disabledWhen((row, access) -> firstOf(busy(row), InstanceKinds.offersStart(row) ? null
                 : HohenheimMicrocopy.INSTANCE.of("start_running"), OwnedInstances.placementReasonOf(row, delegated,
                 access)))
@@ -133,6 +135,7 @@ final class InstanceActions {
      */
     private static @NonNull Microcopy startWords(@NonNull Row row) {
         return InstanceKinds.deploysCode(row) ? HohenheimMicrocopy.INSTANCE.of("deploy")
+            : InstanceKinds.runsNothing(row) ? HohenheimMicrocopy.INSTANCE.of("open_nothing_runs")
             : InstanceOperations.START.label();
     }
 
@@ -187,9 +190,10 @@ final class InstanceActions {
             .build();
     }
 
-    /** @return whether no person powers this record: a kind only machinery makes, or one being destroyed */
+    /** @return whether no person powers this record: a kind only machinery makes, one that runs nothing, or one being destroyed */
     private static boolean powerless(@NonNull Row row) {
-        return !InstanceKinds.isUserDeployable(row.get(InstanceModel.KIND)) || InstanceModel.isTerminating(row);
+        return !InstanceKinds.isUserDeployable(row.get(InstanceModel.KIND)) || InstanceKinds.runsNothing(row)
+            || InstanceModel.isTerminating(row);
     }
 
     /**

@@ -126,6 +126,16 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     }
 
     /**
+     * What the page of an app says of it after its kind and its server, where that is more than its state ("Not
+     * connected yet"); asked for one app's own page, never for a list.
+     *
+     * @return null for nothing
+     */
+    default @Nullable Microcopy leadNote(@NonNull Row instance) {
+        return null;
+    }
+
+    /**
      * How a record of this kind deploys the git source its settings carry; a release-managed kind builds a release,
      * any other carries none unless it says so.
      */

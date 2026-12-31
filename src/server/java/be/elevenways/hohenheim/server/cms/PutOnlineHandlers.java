@@ -706,7 +706,9 @@ final class PutOnlineHandlers {
     }
 
     /**
-     * The place, in the chosen project, then its folder: from then on it waits for its computer's key.
+     * The place, in the chosen project, then its folder: from then on it waits for its computer's key. Nothing here
+     * takes long, so it answers in the call and its page follows at once. A place whose folder could not be made
+     * stands closed, which its page says with why and what opens it.
      *
      * @return the new instance's id
      */
@@ -715,26 +717,15 @@ final class PutOnlineHandlers {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put(ComputerBackupsKind.SIZE_LIMIT_GB.getName(), input.size_limit_gb());
         settings.put(ComputerBackupsKind.PRESENCE.getName(), input.presence());
-        Row place;
-        try {
-            place = Projects.createInto(input.projectId(), null, call.access(), null,
-                InstanceTemplateOperations.PROJECT_ID.getName(), InstanceTemplateOperations.ENVIRONMENT_ID.getName(),
-                () -> createOfKind(call, input.name(), input.hostId(), ComputerBackupsKind.ID.toString(), settings,
-                    null));
-        } catch (Violations refused) {
-            throw HohenheimViolations.runRefusal("app", refused);
-        }
+        Row place = Projects.createInto(input.projectId(), null, call.access(), null,
+            InstanceTemplateOperations.PROJECT_ID.getName(), InstanceTemplateOperations.ENVIRONMENT_ID.getName(),
+            () -> placedOfKind(call, input.name(), input.hostId(), ComputerBackupsKind.ID.toString(), settings, null));
         int instanceId = place.get(InstanceModel.ID);
         try {
             new InstanceService().deploy(instanceId, InstanceOperationHandlers.triggerOf(call.surface()));
-        } catch (Violations | DomainRefusal notStarted) {
-            Blast.log("PUT_ONLINE: the place", instanceId, "was not opened:", notStarted.getMessage());
-            call.reportOutcome(message("not_started"));
-            call.reportStepUndone(done("live_waiting"));
-            return instanceId;
+        } catch (Violations | DomainRefusal notOpened) {
+            Blast.log("PUT_ONLINE: the place", instanceId, "was not opened:", notOpened.getMessage());
         }
-        call.reportOutcome(message("place_open"));
-        call.reportStepDone(done("place_open"));
         return instanceId;
     }
 

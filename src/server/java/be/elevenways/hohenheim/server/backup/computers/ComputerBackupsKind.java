@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NothingRuntime;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.zenit.common.ui.BadgeColor;
@@ -101,6 +102,10 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
     @Override public Schema getSchema() { return SETTINGS_SCHEMA; }
 
     @Override public boolean runsNothing() { return true; }
+
+    @Override public @Nullable Microcopy leadNote(@NonNull Row place) {
+        return ComputerBackups.notConnected(place.get(InstanceModel.ID));
+    }
 
     @Override public int defaultFootprintMb(@NonNull Map<String, Object> settings) { return 0; }
 

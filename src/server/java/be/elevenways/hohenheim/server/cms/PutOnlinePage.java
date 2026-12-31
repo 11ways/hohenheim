@@ -26,16 +26,19 @@ import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.upstream.UpstreamKindInfo;
 import be.elevenways.hohenheim.upstream.UpstreamKinds;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.protoblast.common.http.Uri;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.auth.server.GroupDoors;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.CmsActionResult;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.PanelPage;
 import be.elevenways.zenit.cms.common.resource.PlacedCreates;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.server.page.PageActions;
 import be.elevenways.zenit.cms.server.panel.PlacedCreateWrites;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -152,13 +155,13 @@ public final class PutOnlinePage extends PanelPage {
         .offersAnotherRun(PUT_SOMETHING_ELSE, PutOnlinePage::chooser)
         .build();
 
-    /** A place one computer backs up into; once it is there, its own page connects the computer. */
-    public static final PanelAction<Object> COMPUTER = PanelAction.<Object, Integer>placesRun(
-            PutOnline.PUT_COMPUTER_ONLINE, ActionPlacement.PAGE)
-        .finishedRunOpens(Row.class, place -> null)
+    /** A place one computer backs up into: made in the call, so its own page, which connects the computer, follows. */
+    public static final PanelAction<Object> COMPUTER = PanelAction.<Object, Integer>places(
+            PutOnline.PUT_COMPUTER_ONLINE, ActionPlacement.PAGE,
+            (request, placeId) -> CmsActionResult.redirect(new Uri(CmsRoutes.subpage(request.request().panelSlug(),
+                HohenheimSlugs.INSTANCES, placeId, RecordOverview.SLUG).toUrl())))
         .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.PUT_ONLINE.of("continue"))
             .confirmLabel(HohenheimMicrocopy.PUT_ONLINE.of("continue")).build())
-        .offersAnotherRun(PUT_SOMETHING_ELSE, PutOnlinePage::chooser)
         .build();
 
     /** The journey's steps on other pages: the chooser before the wizard, the run page after it. */

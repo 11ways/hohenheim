@@ -566,6 +566,11 @@
         @media (max-width: 60rem) {
             grid-template-columns: minmax(0, 1fr);
         }
+
+        // Nothing for the narrow column (a place for backups): the cards take the page's width.
+        &:not(:has(> .hh-app-side)) {
+            grid-template-columns: minmax(0, 1fr);
+        }
     }
 
     // An overview drawn beside its list (ResourceList.previewBeside) is a third of the page: its columns stack.
@@ -610,11 +615,25 @@
     // The cards of a place one computer backs up into: size and safety side by side where there is room.
     .hh-computer-backups {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: var(--pl-space-md);
 
         > pl-card:nth-child(n + 3) {
             grid-column: 1 / -1;
+        }
+
+        @media (max-width: 60rem) {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    // The sentences and controls of one of those cards, a small step apart.
+    .hh-computer-lines {
+        display: grid;
+        gap: var(--pl-space-sm);
+
+        > p {
+            margin: 0;
         }
     }
 

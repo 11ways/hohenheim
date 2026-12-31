@@ -486,7 +486,7 @@ public final class InstanceAttachmentParts {
     /** @return whether the instance runs on a Docker daemon, the one runtime a database is injected into */
     static boolean injectsDatabases(@NonNull Row instance) {
         InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
-        return handler != null && handler.supportedRuntimes().contains(HostModel.RUNTIME_DOCKER);
+        return handler != null && !handler.runsNothing() && handler.supportedRuntimes().contains(HostModel.RUNTIME_DOCKER);
     }
 
     /**

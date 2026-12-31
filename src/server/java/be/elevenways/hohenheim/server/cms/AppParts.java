@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.LiveFigureState;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.render.CmsTemplateIds;
@@ -12,6 +14,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.model.*;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.AppDirectory.App;
@@ -53,6 +56,7 @@ import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.live.LiveFeed;
 import be.elevenways.zenit.common.routing.Door;
+import be.elevenways.zenit.common.routing.ParameterDefinition;
 import be.elevenways.zenit.auth.server.GroupDoors;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -67,6 +71,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Predicate;
 
 /**
@@ -320,6 +325,23 @@ public final class AppParts {
      *         server's key and its own (a website's or a stack's, told by a server of an older build, on the Sites or
      *         Stacks page); one this build cannot read opens nothing
      */
+    /**
+     * @return the Apps list narrowed to what one kind made on one server, by the list's own two filters: what an app
+     *         is made from reads in the reader's language there, so it is asked for in it
+     */
+    static @NonNull RouteTarget madeFromOn(@NonNull String panelSlug, @NonNull Identifier kind, int serverId,
+                                           @NonNull AccessContext access) {
+        InstanceKindHandler handler = Objects.requireNonNull(InstanceKinds.getHandler(kind.toString()), "a known kind");
+        return CmsRoutes.list(panelSlug, HohenheimSlugs.APPS)
+            .with(filterText(MADE_FROM), access.text(handler.madeFrom(Map.of())))
+            .with(filterText(HOST), HostModel.canonicalNameOf(serverId));
+    }
+
+    private static @NonNull ParameterDefinition<String> filterText(@NonNull StringField field) {
+        return ParameterDefinition.builder(String.class).name(FilterSpec.paramName(field.getName()))
+            .stringResolver(value -> value).build();
+    }
+
     private static @Nullable RouteTarget heldTarget(@NonNull HeldApp app, @NonNull String panelSlug) {
         Source source = app.cells().source();
         String key = app.held().key() + "-" + app.cells().id();

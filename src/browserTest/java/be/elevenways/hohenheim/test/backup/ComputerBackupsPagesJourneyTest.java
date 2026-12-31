@@ -27,6 +27,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -77,12 +78,23 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             page.getByLabel(Pattern.compile("^Name of the computer")).fill("Jelle's ThinkPad");
             page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Continue")).click();
 
-            // 3. Its own page, with the card that connects it and no dialog.
-            page.getByText("Open Jelle's ThinkPad").click(new Locator.ClickOptions().setTimeout(20_000));
-            page.locator("[data-computer-connect]").waitFor();
+            // 3. Its own page at once, no run between: the card that connects it, and nothing else yet. What runs nothing
+            //    has no console, backups of its own, move, start or stop; its settings are one button in its heading.
+            page.locator("[data-computer-connect]").waitFor(new Locator.WaitForOptions().setTimeout(20_000));
             Row place = Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq("Jelle's ThinkPad")).first();
             assertThat(InstanceModel.settingsOf(place)).as("step 3: a laptop, 250 GB")
                 .containsEntry("presence", "often_off").containsEntry("size_limit_gb", 250);
+            assertThat(page.locator("[data-computer-backups]").count()).as("step 3: nothing arrived to tell of").isZero();
+            assertThat(page.locator("[data-cms-record-tabs]").first().textContent()).as("step 3: its tabs")
+                .contains("Overview", "History", "Access")
+                .doesNotContain("Console", "Backups", "Migrate", "Configuration", "Volumes", "Stats", "databases");
+            String heading = page.locator("main").textContent();
+            assertThat(heading).as("step 3: what its heading says").contains("not connected yet")
+                .doesNotContain("Running");
+            for (String verb : new String[] {"Start", "Stop", "Restart", "Open it"}) {
+                assertThat(page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName(verb).setExact(true))
+                    .count()).as("step 3: no %s", verb).isZero();
+            }
             this.shoot("connect", null);
             page.locator("[data-computer-connect] textarea").fill(KEY + " jelle@thinkpad");
             page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Add the key")).click();
@@ -106,7 +118,36 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             this.open(placePage);
             assertThat(page.locator("[data-computer-backups-silent]").textContent()).as("step 4: silent for too long")
                 .contains("No backup for 9 days");
+            assertThat(page.locator("main").textContent()).as("step 4: connected").doesNotContain("not connected yet");
             this.shoot("page", null);
+
+            // 4b. The server's card counts it, and "Show them" opens the computers of this server alone.
+            this.open(serverPage);
+            assertThat(page.locator("[data-server-backups]").textContent()).as("step 4b").contains("1 computer,");
+            this.shoot("server-holds", page.locator("[data-server-backups]"));
+            page.locator("[data-server-backups-list]").click();
+            page.waitForURL(url -> url.contains("/apps?"));
+            page.locator("main").getByText("Backups of a computer").last().waitFor();
+            assertThat(page.locator("main a[href*='/admin/instances/']").allTextContents())
+                .as("step 4b: the computers, no other app").isNotEmpty()
+                .allSatisfy(name -> assertThat(name).contains("Jelle's ThinkPad"));
+            this.shoot("list", null);
+
+            // 4c. The same pages for a Dutch reader.
+            page.setExtraHTTPHeaders(Map.of("Accept-Language", "nl"));
+            this.open(placePage);
+            assertThat(page.locator("main").textContent()).as("step 4c").contains("Laatste back-up",
+                "Verloren of gestolen");
+            this.shoot("page-nl", null);
+            this.open(placePage + "?connect=1");
+            this.shoot("connect-nl", null);
+            this.open(serverPage);
+            this.shoot("server-nl", page.locator("[data-server-backups]"));
+            this.open(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.PUT_ONLINE).toUrl()
+                + "?workload=" + ComputerBackupsKind.ID);
+            this.shoot("form-nl", null);
+            page.setExtraHTTPHeaders(Map.of());
+            this.open(placePage);
 
             // 5. Lost or stolen, from the card of its key: asked once, then a computer can be connected again.
             page.locator("[data-computer-backups] pl-card-footer").getByRole(AriaRole.BUTTON,

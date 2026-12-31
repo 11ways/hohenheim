@@ -12,6 +12,8 @@ import be.elevenways.hohenheim.server.cms.AppDirectory.Source;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Wording;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Cells;
 import be.elevenways.hohenheim.server.cms.AppDirectory.HeldApp;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.server.peer.KeptRow;
@@ -62,6 +64,8 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.ports.StreamPort;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static be.elevenways.hohenheim.server.cms.CmsSupport.opens;
 
@@ -161,7 +165,10 @@ final class AppOverview {
 
     // -- composition ------------------------------------------------------------------
 
-    /** The overview's grid: an optional full-width row on top, a wide column and a narrow one below it. */
+    /**
+     * The overview's grid: an optional full-width row on top, a wide column and a narrow one below it; the wide one
+     * alone, at the page's width, where there is nothing for the narrow one.
+     */
     static @NonNull WidgetTree compose(@NonNull List<WidgetInstance> top, @NonNull List<WidgetInstance> main,
                                        @NonNull List<WidgetInstance> side) {
         List<WidgetInstance> regions = new ArrayList<>();
@@ -169,7 +176,9 @@ final class AppOverview {
             regions.add(section("hh-app-top", top));
         }
         regions.add(section("hh-app-main", main));
-        regions.add(section("hh-app-side", side));
+        if (!side.isEmpty()) {
+            regions.add(section("hh-app-side", side));
+        }
         return new WidgetTree(List.of(section("hh-app-overview", regions)));
     }
 
@@ -524,13 +533,20 @@ final class AppOverview {
         Object kind = instance.get(InstanceModel.KIND);
         String what = kind == null ? ""
             : WidgetBadge.of(InstanceModel.KIND, kind, conduit.getLocales(), conduit.getMessageResolver()).label();
+        InstanceKindHandler handler = InstanceKinds.handlerOf(instance);
+        Microcopy note = handler == null ? null : handler.leadNote(instance);
+        String said = note == null ? "" : note.asString(conduit);
         if (CmsSupport.isDelegatedPanel(conduit)) {
-            return what;
+            return joined(what, said);
         }
         String where = HohenheimMicrocopy.APP_OVERVIEW.of("on_host").withArg("host",
                 HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID)))
             .asString(conduit);
-        return what.isEmpty() ? where : what + " · " + where;
+        return joined(what, where, said);
+    }
+
+    private static @NonNull String joined(@NonNull String... parts) {
+        return Stream.of(parts).filter(part -> !part.isEmpty()).collect(Collectors.joining(" · "));
     }
 
     // -- site facts -------------------------------------------------------------------

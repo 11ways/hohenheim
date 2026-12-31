@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.instance.ServerBackupsView;
 import be.elevenways.protoblast.common.i18n.wording.ByteShare;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
@@ -120,7 +121,8 @@ public final class HostOverviewState {
 
     private HostOverviewState() {}
 
-    private static @NonNull ServerBackupsView backupsView(@NonNull Row server, @NonNull String panelSlug) {
+    private static @NonNull ServerBackupsView backupsView(@NonNull Row server, @NonNull String panelSlug,
+                                                          @NonNull AccessContext access) {
         int serverId = server.get(HostModel.ID);
         boolean on = ComputerBackups.taken(server);
         Microcopy where = null;
@@ -136,7 +138,8 @@ public final class HostOverviewState {
             CmsRoutes.detail(panelSlug, HohenheimSlugs.HOSTS, serverId).toUrl(),
             on ? HohenheimMicrocopy.COMPUTER_BACKUPS.of("server_reach").withArg("address",
                 HohenheimSftp.doorAddress()) : null,
-            on ? ComputerBackups.heldOn(server) : null, CmsRoutes.list(panelSlug, HohenheimSlugs.APPS).toUrl());
+            on ? ComputerBackups.heldOn(server) : null,
+            AppParts.madeFromOn(panelSlug, ComputerBackupsKind.ID, serverId, access).toUrl());
     }
 
     public static @NonNull WidgetTree widgets(@NonNull Row server, @NonNull AccessContext accessContext) {
@@ -366,7 +369,7 @@ public final class HostOverviewState {
         if (HohenheimAccess.isAdmin(accessContext)
                 && HostModel.RUNTIME_DOCKER.equals(server.get(HostModel.RUNTIME))) {
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.SERVER_BACKUPS.id(), Map.of())
-                .withData(backupsView(server, panelSlug))))));
+                .withData(backupsView(server, panelSlug, accessContext))))));
         }
         // Its networks of its own under its devices (board FO154 screen 1): only a server that can hold one lists them.
         ServerNetworksView networks = NetworkParts.serverView(server, panelSlug, accessContext);

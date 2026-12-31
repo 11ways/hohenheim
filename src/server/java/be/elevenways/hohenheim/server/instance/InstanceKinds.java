@@ -69,7 +69,11 @@ public final class InstanceKinds {
         return handlerFor(id);
     }
 
-    /** @return whether an app of this kind runs nothing at all ({@link InstanceKindHandler#runsNothing}) */
+    /**
+     * @return whether an app of this kind runs nothing at all ({@link InstanceKindHandler#runsNothing}): THE question
+     *         of every surface about a workload that has no driver lane of its own ({@code WorkloadLane}), its power,
+     *         console, backups and moves
+     */
     public static boolean runsNothing(@NonNull Row instance) {
         InstanceKindHandler kind = handlerOf(instance);
         return kind != null && kind.runsNothing();

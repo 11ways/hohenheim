@@ -284,8 +284,8 @@ public final class ComputerBackups {
             ? StorageAreas.place(server, StorageNeed.SNAPSHOTS, List.of()).area() : StorageAreas.named(server, named);
     }
 
-    /** @return how many computers have a place on the server, and what those hold together */
-    public static @NonNull Microcopy heldOn(@NonNull Row server) {
+    /** @return how many computers have a place on the server and what those hold together, null while none has */
+    public static @Nullable Microcopy heldOn(@NonNull Row server) {
         long bytes = 0;
         int places = 0;
         for (Row app : Models.get(InstanceModel.class).find()
@@ -296,7 +296,13 @@ public final class ComputerBackups {
             Long held = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
             bytes += held == null ? 0 : held;
         }
-        return words("server_holds").withArg("count", places).withArg("bytes", bytes);
+        return places == 0 ? null : words("server_holds").withArg("count", places).withArg("bytes", bytes);
+    }
+
+    /** @return that no computer was ever connected to the place, null once one was */
+    static @Nullable Microcopy notConnected(int instanceId) {
+        return Models.get(BackupPlaceKeyModel.class).find().where(BackupPlaceKeyModel.INSTANCE_ID.eq(instanceId))
+            .count() > 0 ? null : words("not_connected");
     }
 
     /**
@@ -355,8 +361,9 @@ public final class ComputerBackups {
         boolean silent = days >= presence.silentDays();
         return new ComputerBackupsView(facts, silent ? words("silent_for").withArg("days", days) : null,
             silent ? words("silent_since").withArg("at", lastAt) : null, key == null || asks ? connect : null,
-            SystemCard.Proof.PLAIN,
-            key == null || asks || connect == null ? null : replace, key == null ? null : lost,
+            SystemCard.Proof.PLAIN, connect != null && notConnected(instanceId) != null,
+            key == null || asks || connect == null ? null : replace,
+            key == null || lost == null ? null : lost.inHeading(),
             InstanceModel.nameOf(app), held == null ? null : (int) Math.min(100, held * 100 / limit), used, safe,
             arrived, addressOf(), SftpHostKeys.fingerprint(), key == null ? null : key.get(SshKeyModel.FINGERPRINT),
             words(key == null ? "key_none" : "key_opens"));

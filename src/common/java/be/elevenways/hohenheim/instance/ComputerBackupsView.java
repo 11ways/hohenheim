@@ -18,6 +18,7 @@ import java.util.List;
  * @param silentSince when the last one arrived, beside {@code silent}
  * @param connect     the press that gives the place a computer's key, null while it has one or the reader may not
  * @param proof       what the form carries for the dialog it stands in for: the card says what a dialog would
+ * @param fresh       whether no computer was ever connected and this reader may connect one: the page is that alone
  * @param replace     where a page with that press is for a place that has a key, null for a reader who may not
  * @param lost        ends its key, null while it has none or the reader may not
  * @param name        the computer's
@@ -36,7 +37,7 @@ import java.util.List;
 @HawkeyeClass
 public record ComputerBackupsView(@NonNull List<WidgetFact> facts, @Nullable Microcopy silent,
                                   @Nullable Microcopy silentSince, @Nullable InvokeActionState connect,
-                                  SystemCard.@NonNull Proof proof,
+                                  SystemCard.@NonNull Proof proof, boolean fresh,
                                   @Nullable String replace, @Nullable InvokeActionState lost, @NonNull String name,
                                   @Nullable Integer usedPercent, @NonNull Microcopy used,
                                   @NonNull List<Microcopy> safe, @NonNull List<ComputerBackupLine> arrived,

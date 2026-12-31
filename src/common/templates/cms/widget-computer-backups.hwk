@@ -19,12 +19,12 @@
         <form method="post" action={% data.connect.target %} class="hh-computer-connect" data-hwk-retry-field={% Cms.invocationField() %}>
             {% csrf() %}
             <input type="hidden" name={% data.proof.field %} value={% data.proof.value %}>
-            <div>
+            <div class="hh-computer-lines">
                 <p>{{ t("address_lead") }}</p>
                 <pl-code value={% data.address %} copy={% true %} wrap="wrap" label={% t("copy_address") %}></pl-code>
             </div>
             {% if data.hostKey != null %}
-            <div>
+            <div class="hh-computer-lines">
                 <p><strong>{{ t("host_key_lead") }}</strong></p>
                 <p><code>{{ data.hostKey }}</code></p>
             </div>
@@ -40,7 +40,8 @@
     </pl-card-content>
 </pl-card>
 {% /if %}
-<pl-property-list data-computer-facts>
+{% if !data.fresh %}
+<pl-property-list variant="strip" data-computer-facts>
     {% each data.facts as fact %}<pl-property label={% fact.label %}>{{ fact.value }}</pl-property>{% /each %}
 </pl-property-list>
 <div class="hh-computer-backups" data-computer-backups>
@@ -56,14 +57,15 @@
     <pl-card>
         <pl-card-header><pl-card-title>{{ t("safe") }}</pl-card-title></pl-card-header>
         <pl-card-content>
-            {% each data.safe as sentence %}<p>{{ sentence }}</p>{% /each %}
+            <div class="hh-computer-lines">{% each data.safe as sentence %}<p>{{ sentence }}</p>{% /each %}</div>
         </pl-card-content>
     </pl-card>
     <pl-card>
         <pl-card-header><pl-card-title>{{ t("backups") }}</pl-card-title></pl-card-header>
         <pl-card-content>
+            <div class="hh-computer-lines">
             {% if data.arrived %}
-            <pl-table>
+            <pl-table variant="card" stack="md" stack-shape="line">
                 <pl-table-header><pl-table-row>
                     <pl-table-head>{{ t("head_when") }}</pl-table-head>
                     <pl-table-head>{{ t("head_arrived") }}</pl-table-head>
@@ -72,9 +74,9 @@
                 <pl-table-body>
                     {% each data.arrived as line %}
                     <pl-table-row data-computer-backup={% line.served ? "served" : "refused" %}>
-                        <pl-table-cell>{{ line.when }}</pl-table-cell>
-                        <pl-table-cell>{{ line.arrived }}</pl-table-cell>
-                        <pl-table-cell>{{ line.took }}</pl-table-cell>
+                        <pl-table-cell stackAs="aside">{{ line.when }}</pl-table-cell>
+                        <pl-table-cell wide={% true %}>{{ line.arrived }}</pl-table-cell>
+                        <pl-table-cell label={% t("head_took") %}>{{ line.took }}</pl-table-cell>
                     </pl-table-row>
                     {% /each %}
                 </pl-table-body>
@@ -82,14 +84,17 @@
             {% else %}
             <p>{{ t("nothing_yet") }}</p>
             {% /if %}
-            <p>{{ t("cannot_open") }}</p>
+            <p class="text-muted">{{ t("cannot_open") }}</p>
+            </div>
         </pl-card-content>
     </pl-card>
     <pl-card>
         <pl-card-header><pl-card-title>{{ t("computer_key") }}</pl-card-title></pl-card-header>
         <pl-card-content>
-            {% if data.key != null %}<p><code data-computer-key>{{ data.key }}</code></p>{% /if %}
-            <p>{{ data.keyNote }}</p>
+            <div class="hh-computer-lines">
+                {% if data.key != null %}<p><code data-computer-key>{{ data.key }}</code></p>{% /if %}
+                <p class="text-muted">{{ data.keyNote }}</p>
+            </div>
         </pl-card-content>
         {% if data.lost != null || data.replace != null %}
         <pl-card-footer>
@@ -99,4 +104,5 @@
         {% /if %}
     </pl-card>
 </div>
+{% /if %}
 {% /if %}

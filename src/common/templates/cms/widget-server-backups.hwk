@@ -11,18 +11,20 @@
         <form id="hh-server-backups-form" method="post" action={% data.press %} hidden>
             {% csrf() %}
         </form>
+        <div class="hh-computer-lines">
         <pl-radio-group aria-label={% t("server_card") %} value={% data.on ? "on" : "off" %}
                         event:change={% Browser.submitForm("hh-server-backups-form") %}>
             <pl-radio-group-item itemValue="on" label={% data.yes %}></pl-radio-group-item>
             <pl-radio-group-item itemValue="off" label={% t("server_no") %}></pl-radio-group-item>
         </pl-radio-group>
         {% if data.on %}
-        <p>{{ data.area }} <a href={% data.change %}>{{ t("change") }}</a></p>
-        <p>{{ data.reach }}</p>
-        <p>{{ data.holds }} <a href={% data.list %}>{{ t("show_them") }}</a></p>
+            <p>{{ data.area }} <a href={% data.change %}>{{ t("change") }}</a></p>
+            <p>{{ data.reach }}</p>
+            {% if data.holds != null %}<p>{{ data.holds }} <a href={% data.list %} data-server-backups-list>{{ t("show_them") }}</a></p>{% /if %}
         {% else %}
         <p class="text-muted">{{ t("server_off_note") }}</p>
         {% /if %}
+        </div>
     </pl-card-content>
 </pl-card>
 {% /if %}

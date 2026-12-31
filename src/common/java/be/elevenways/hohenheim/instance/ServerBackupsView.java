@@ -14,7 +14,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * @param area   where new places go and its room, null while it takes none
  * @param change where that is changed
  * @param reach  where a computer reaches it, null while it takes none
- * @param holds  how many computers it holds and how much, null while it takes none
+ * @param holds  how many computers it holds and how much, null while it holds none
  * @param list   those computers
  *
  * @author Jelle De Loecker

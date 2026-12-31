@@ -127,7 +127,9 @@ final class AppHealth {
             InstanceFacts facts = InstanceFacts.of(instances, access);
             return spokenTo(instances, instance -> instanceVerdict(instance, facts, delegated, access).health(),
                 delegated, HohenheimSlugs.INSTANCES, access);
-        }).besideTitle(AppHealth::titleWords);
+        }).besideTitle(AppHealth::titleWords)
+            // An app that runs nothing has no state to state while it is open: it says something once it is not.
+            .quietWhenFine(InstanceKinds::runsNothing);
     }
 
     /**
@@ -572,6 +574,18 @@ final class AppHealth {
         // An errored workload's own root (the host that refused its start, the database whose old engine it is) is the
         // cause its dashboard item folds under. An application's is its serving release's (ApplicationReleases).
         AttentionSubject root = status == InstanceStatus.ERROR ? WorkloadErrors.rootOf(runtime) : null;
+        if (InstanceKinds.runsNothing(instance)) {
+            RecordHealth still = switch (status) {
+                case RUNNING -> RecordHealth.ok(HohenheimMicrocopy.APP_HEALTH.of("nothing_runs_ready"));
+                case STOPPED, CREATED -> RecordHealth.unknown(HohenheimMicrocopy.APP_HEALTH.of("closed"))
+                    .detail(HohenheimMicrocopy.APP_HEALTH.of("closed_detail"))
+                    .fixedBy(InstanceOperations.DEPLOY.id());
+                default -> null;
+            };
+            if (still != null) {
+                return new Verdict(still, workloadServes(status), null);
+            }
+        }
         RecordHealth health = switch (status) {
             case RUNNING -> nextStartRefused(savedChangeWaitsOr(instance, runtime, delegated, changesNotLiveOr(instance,
                 facts, runningVerdict(facts.sitesByInstance.get(instance.get(InstanceModel.ID)), facts.sites,
@@ -584,7 +598,9 @@ final class AppHealth {
                 // Restart is its fix, unless its root is another record's (the host that refuses its start, the
                 // database whose old engine it is): a restart would be refused or bring back what should go. On
                 // /manage it is offered to a holder of power; everyone else reads who can (spokenTo).
-                yield root != null ? stopped : stopped.fixedBy(InstanceOperations.RESTART_NOW.id());
+                // What runs nothing has nothing to restart: opening it again makes its folder.
+                yield root != null ? stopped : stopped.fixedBy(InstanceKinds.runsNothing(instance)
+                    ? InstanceOperations.DEPLOY.id() : InstanceOperations.RESTART_NOW.id());
             }
             // A stored STOPPED is always a settled stop someone asked for (Stop, a typed stop command, a backup's or a
             // move's cold stop): an unobserved death settles to ERROR or a restart (InstanceStatusReconciler). So it
