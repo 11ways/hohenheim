@@ -73,6 +73,10 @@ public final class ControlPlaneBackups {
     /** Key prefix of control-plane archives on the target; also the retention scope. */
     public static final String KEY_PREFIX = "control-plane/";
 
+    /** How an archive's file is called: this, when it was made, and {@link #ARCHIVE_ENDING}. */
+    private static final String ARCHIVE_NAME = "control-plane-";
+    private static final String ARCHIVE_ENDING = ".zrec";
+
     /** Subdirectory of the backup path archives are BUILT in before upload, never kept. */
     public static final String STAGING_SUBDIRECTORY = "control-plane-staging";
 
@@ -126,7 +130,7 @@ public final class ControlPlaneBackups {
             throw Violations.ofForm(refused);
         }
         Files.createDirectories(stagingDirectory);
-        String fileName = "control-plane-" + UtcStamp.now() + ".zrec";
+        String fileName = ARCHIVE_NAME + UtcStamp.now() + ARCHIVE_ENDING;
         Path staged = stagingDirectory.resolve(fileName);
         Path sealed = stagingDirectory.resolve(fileName + ".sealed");
         try {
@@ -207,7 +211,7 @@ public final class ControlPlaneBackups {
         BackupStorages.requireUsable(target);
 
         Files.createDirectories(stagingDirectory);
-        String fileName = "control-plane-" + UtcStamp.now() + ".zrec";
+        String fileName = ARCHIVE_NAME + UtcStamp.now() + ARCHIVE_ENDING;
         Path staged = stagingDirectory.resolve(fileName);
         String key = KEY_PREFIX + fileName;
 
@@ -346,6 +350,12 @@ public final class ControlPlaneBackups {
             names.add(String.valueOf((Object) row.get(BackupTargetModel.NAME)));
         }
         return names.isEmpty() ? "(none configured)" : String.join(", ", names);
+    }
+
+    /** @return whether a file is a recovery archive, by the name every one is given */
+    public static boolean isArchive(@NonNull Path file) {
+        String name = String.valueOf(file.getFileName());
+        return name.startsWith(ARCHIVE_NAME) && name.contains(ARCHIVE_ENDING);
     }
 
     /** Where archives are built before upload; never a resting place. */

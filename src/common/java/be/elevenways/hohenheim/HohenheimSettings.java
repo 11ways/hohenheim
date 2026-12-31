@@ -1440,6 +1440,16 @@ public class HohenheimSettings {
                 + "such as Robbedoes. Empty, it is named after its machine's host name")
             .build();
 
+        /** What this server's master may do here (MasterReach): off, everything; on, see and change nothing. */
+        public static final SettingDefinition<Boolean> MASTER_ONLY_LOOKS = GROUP.buildSetting("master_only_looks",
+                Boolean.class)
+            .defaultValue(false)
+            .description("Let the server this one is managed from only look: it still shows what this server has and "
+                + "how it is doing, and every start, change, console, log, file, sign-in over SFTP and move asked from "
+                + "there is refused here, whoever asks. Do those on this server's own pages. Switch it on when no app is "
+                + "moving to or from this server")
+            .build();
+
         /** Explicit operator opt-in for linked servers whose address is on a private network. */
         public static final Consumer ALLOW_PRIVATE_NETWORKS = PrivateNetworkOptIn.consumer(
             HohenheimIds.id("cluster_private_networks"), "hohenheim.cluster.allow_private_networks");

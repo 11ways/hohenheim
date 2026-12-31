@@ -208,6 +208,22 @@ public final class ServerSight {
         return shown(reader).stream().anyMatch(ServerSight::kept);
     }
 
+    /**
+     * THE condition of what opens Hohenheim's own keys, and with them every linked server: asked by the recovery
+     * archive's sealing and by a system container whose root is the machine's.
+     *
+     * @return whether a server is kept from whom the current work is done for, as from anybody who is no administrator
+     *         and from work that says of nobody whose it is; false for the system's own work and where nothing is kept
+     */
+    public static boolean keptFromActor() {
+        AccessContext actor = viewer();
+        if (actor == null && ExecutionIdentity.isSystem()) {
+            return false;
+        }
+        boolean admin = actor != null && HohenheimAccess.isAdmin(actor);
+        return LinkedServers.all().stream().anyMatch(server -> kept(server) && !(admin && opens(server, actor)));
+    }
+
     /** @return the servers of {@link #shown(AccessContext)} this one manages */
     static @NonNull List<Row> managed(@Nullable AccessContext reader) {
         return shown(reader).stream().filter(server -> LinkedServers.roleOf(server) == LinkRole.MANAGES).toList();

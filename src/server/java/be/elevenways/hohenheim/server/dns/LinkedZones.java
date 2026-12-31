@@ -21,6 +21,9 @@ public interface LinkedZones {
     /** A linked server refused the asking server: it does not know this server's link (any more). */
     String REFUSAL_REFUSED = "zone_linked_refused";
 
+    /** A linked server lets this one only look, so it takes no challenge record and does not say what it holds. */
+    String REFUSAL_ONLY_LOOKS = "zone_linked_only_looks";
+
     /** A linked server could not be asked or gave no answer, so whether its zones hold the name is unknown. */
     String REFUSAL_SILENT = "zone_linked_silent";
 

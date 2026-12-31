@@ -47,6 +47,7 @@ import be.elevenways.hohenheim.server.instance.InstanceDeclarations;
 import be.elevenways.hohenheim.server.instance.InstanceImagePin;
 import be.elevenways.hohenheim.server.instance.InstanceImagePolicy;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
+import be.elevenways.hohenheim.server.instance.PrivilegedContainers;
 import be.elevenways.hohenheim.server.instance.RootDiskChanges;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
@@ -198,6 +199,8 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // quota hook fires (beforeValidate vs beforeWrite), so a refused image never
         // spends a reservation.
         InstanceImagePolicy.install();
+        // A system container whose root is the machine's is made only by who may see every linked server.
+        PrivilegedContainers.install();
         // A workload that runs INSIDE a runtime image must name one, and a raw repository
         // URL may not carry a credential -- both refused on the form the operator typed
         // them on rather than on a deploy hours later.

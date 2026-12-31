@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.files.HostPlaces;
@@ -152,6 +153,11 @@ class StaticSiteTypeTest {
             assertThat(rawRequest(httpPort(proxy), "app.test", "/local.dry")).as("step 1: a folder of the area")
                 .contains("a file of the app");
 
+            // A recovery archive holds the keyring too, wherever a storage left it.
+            Files.writeString(app.resolve("control-plane-20261231-020000.zrec"), "the-master-keys");
+            assertThat(rawRequest(httpPort(proxy), "app.test", "/control-plane-20261231-020000.zrec"))
+                .as("step 1: an archive").contains("403").doesNotContain("the-master-keys");
+
             // 2. The served folder is swapped for a link into Hohenheim's: nothing is served through it.
             Files.move(app, area.resolve("app/before"));
             Files.createSymbolicLink(app, own);
@@ -187,6 +193,9 @@ class StaticSiteTypeTest {
                 assertThat(HostPlaces.folderRefusal(closed.toString())).as("step 5: %s", closed).isNotNull();
             }
             assertThat(HostPlaces.folderRefusal("public/earl")).as("step 5: the web folder").isNull();
+
+            assertThat(HostPlaces.MACHINE.require().own()).as("step 5: where a recovery archive is built")
+                .contains(ControlPlaneBackups.stagingDirectory().toAbsolutePath().normalize());
         } finally {
             HostPlaces.MACHINE.install(scratch);
         }

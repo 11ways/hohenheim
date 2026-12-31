@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.cluster.RememberedNames;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.MasterReach;
 import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -164,6 +165,12 @@ final class LinkedServerPage {
             facts.add(WidgetFact.of(text(HohenheimMicrocopy.LINKED_SERVER.of(sinceKey), locales, resolver),
                 text(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_since_date").withArg("since", since), locales,
                     resolver)));
+        }
+        if (manages ? MasterReach.onlyLooksAt(linked) : MasterReach.onlyLooks()) {
+            facts.add(WidgetFact.of(text(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_reach").withArg("name",
+                manages ? LinkedServers.ownName() : server.name()), locales, resolver),
+                text(HohenheimMicrocopy.LINKED_SERVER.of(manages ? "linked_server_reach_there"
+                    : "linked_server_reach_here").withArg("name", server.name()), locales, resolver)));
         }
         List<WidgetInstance> bands = new ArrayList<>();
         bands.add(AdminDashboard.section(factsCard(facts)));

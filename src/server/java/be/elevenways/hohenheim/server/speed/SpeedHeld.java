@@ -170,7 +170,7 @@ public final class SpeedHeld {
         return switch (carrier) {
             case NOT_KNOWN -> SpeedKnown.NOT_KNOWN_ON_BUILD;
             case NOT_ANSWERING, READ_NOT_ANSWERING, MAY_HAVE_ARRIVED -> SpeedKnown.DID_NOT_ANSWER;
-            case REFUSED, OLDER_PROTOCOL, NEWER_PROTOCOL, GONE, NOT_ADMINISTRATOR -> null;
+            case REFUSED, OLDER_PROTOCOL, NEWER_PROTOCOL, GONE, NOT_ADMINISTRATOR, ONLY_LOOK -> null;
         };
     }
 

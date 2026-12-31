@@ -90,7 +90,8 @@ from the master. Wrong codes from one address spend a failure budget of five tri
 is spent, no code is looked at. An unknown key answers 401 and names nothing.
 
 The status answer also carries `apps` and `sites`: the server's own counts, as its dashboard (Apps) and its Sites
-list count them for an administrator. A rows body carries `model`, `after` (the previous page's `next`, or null) and
+list count them for an administrator, and `only_look`: whether its master may only look there (see "What a master may
+do on a server it manages"). A rows body carries `model`, `after` (the previous page's `next`, or null) and
 `limit` (the master asks 200 rows a page; a page answer is read up to 32 MiB). Generations and rows answer only this
 server's master: a request with no key, with an API key or any other bearer that is no link key, or with a wrong key
 answers 401; a server this one manages, presenting its own valid key, answers 403. Changed and codes answer only a
@@ -705,8 +706,11 @@ The master's own work (checks, syncs, the proxy) goes on as for any server.
 The recovery archive holds the database and the keyring, so in the clear it holds every link key. While a server is
 kept, no archive is made without a passphrase (`KeptArchive`; the dashboard says so without a word of what is kept),
 and the passphrase, its switch and the archive's storage are changed only by an administrator who is shown every linked
-server. No address serves a folder or forwards to a socket that Hohenheim's own rights open (`HostPlaces`), and no app is
-given a drive or the memory as a device file.
+server. No address serves a folder or forwards to a socket that Hohenheim's own rights open (`HostPlaces`), nor a
+recovery archive, wherever a storage of this machine keeps it, and no app is given a drive or the memory as a device
+file. Root in a privileged system container is close to root on the machine, so while a server is kept, only an
+administrator who is shown every linked server makes one, or makes an existing container one (`PrivilegedContainers`,
+judged on the write: page, tool, template and restore alike). One that is privileged already can still be changed.
 
 What it does not hide:
 
@@ -723,6 +727,28 @@ What it does not hide:
 - what a server itself reports to a spam service it shares with others: it stands there under its own name, for whoever
   may open that spam service, until `security.reports_name_this_server` is off on that server. Keeping it changes no
   setting of it.
+
+## What a master may do on a server it manages
+
+Everything, by default. On the managed server the setting `hohenheim.cluster.master_only_looks` (Settings, Linked
+servers) lets its master only look. It exists for a server whose people do not all trust whoever runs the master's
+machine: that person can take the key the master presents and say to be anybody, so only the managed server can refuse
+him (`MasterReach`). While it is on, the managed server:
+
+- answers its master's join, status and leave, generations and rows (what it has and how it does, never a secret),
+  traffic, codes granted, and how a move under way ended (landing, abort);
+- refuses every other call before reading it, 422 `only_look`, whoever asks: every start, change, console, log, file
+  and read carried in a call, moves to and from it, Git connections handed over, DNS challenges, checks from outside,
+  and SSH recordings handed to it for keeping. A call added later is refused until `MasterReach.LOOKS` names it;
+- lets nobody in over SFTP on its master's word, and ends the sessions that came in so at their next asking (ten
+  minutes at most). A live view opened earlier ends with its next frame.
+
+The status answer says so (`only_look`), and the master then offers nothing there: its pages show what it remembers
+and say to work on that server's own pages. The setting is changed on that server alone; its master cannot switch it off.
+Switch it on when no app is moving to or from that server: a move that waits for its other side then stays waiting.
+
+It does not cover an account of the managed server that signs in through a sign-in server running on the master: its
+administrators need an account of its own there. Its master still tells it which addresses never to ban.
 
 ## Removing
 

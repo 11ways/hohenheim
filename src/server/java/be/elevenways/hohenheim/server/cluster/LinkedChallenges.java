@@ -85,6 +85,7 @@ public final class LinkedChallenges implements LinkedZones {
         }
         List<String> silent = new ArrayList<>();
         List<String> refused = new ArrayList<>();
+        List<String> looked = new ArrayList<>();
         List<String> without = new ArrayList<>();
         for (Row server : servers) {
             String name = nameOf(server);
@@ -94,6 +95,8 @@ public final class LinkedChallenges implements LinkedZones {
                     return new Held(String.valueOf((Object) server.get(LinkedServerModel.ID)), name);
                 }
                 without.add(name);
+            } else if (MasterReach.refusedBy(server, answer)) {
+                looked.add(name);
             } else if (answer instanceof LinkCalls.Answered answered
                     && (answered.status() == 401 || answered.status() == 403)) {
                 refused.add(name);
@@ -107,6 +110,10 @@ public final class LinkedChallenges implements LinkedZones {
         }
         if (!refused.isEmpty()) {
             return new Missed(REFUSAL_REFUSED, String.join(", ", refused));
+        }
+        // Whether one that lets this server only look holds the zone is not known: it writes no challenge for it.
+        if (!looked.isEmpty()) {
+            return new Missed(REFUSAL_ONLY_LOOKS, String.join(", ", looked));
         }
         return new Missed(REFUSAL_NOT_HOSTED, String.join(", ", without));
     }

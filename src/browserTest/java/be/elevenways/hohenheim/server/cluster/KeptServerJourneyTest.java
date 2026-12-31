@@ -1,5 +1,12 @@
 package be.elevenways.hohenheim.server.cluster;
 
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.zenit.server.security.SecureTokens;
+import be.elevenways.zenit.common.routing.Endpoint;
+import be.elevenways.hohenheim.cluster.ClusterEndpoints;
+import be.elevenways.hohenheim.cluster.LinkProtocol;
+import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -116,6 +123,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.lang.reflect.Field;
+import java.util.TreeSet;
+import java.util.Set;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -964,5 +974,127 @@ class KeptServerJourneyTest {
         as(this.second, () -> assertThatThrownBy(() -> Zenit.SETTINGS_VALUES.setValue(on, false))
             .as("step 4: the switch").isInstanceOf(RuntimeException.class));
         assertThat(Zenit.SETTINGS_VALUES.getValue(on)).as("step 4: as it was").isTrue();
+    }
+
+    /** Root in a privileged system container is close to root on the machine, which holds a kept server's key. */
+    @Test
+    void aPrivilegedContainerIsMadeByWhoSeesEveryLinkedServer() throws Exception {
+        int host = HostFixtures.admittedIncusHost("kept-incus");
+        String code = RecordCodes.codeUnjudged(HostModel.MODEL_ID, String.valueOf(host));
+        InstanceModel apps = Models.get(InstanceModel.class);
+        this.cleanUp.push(() -> HardDeletes.where(apps, InstanceModel.HOST_ID.eq(host)));
+        McpHttpSession mine = assistant(this.keeper);
+        McpHttpSession theirs = assistant(this.otherId);
+        Map<String, Object> asked = Map.of("host", code, "image", "images:debian/12", "privileged", true);
+
+        // 1. While a linked server is open to every administrator, each of them makes one.
+        UUID id = plant(NAME, "https://seven.cluster.test");
+        assertThat(theirs.call("app_system_container_set", named(asked, "kept-before")).error())
+            .as("step 1: nothing is kept").isFalse();
+
+        // 2. Kept to the first, the second makes none, and the refusal says why without a name.
+        Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(id))
+            .assign(LinkedServerModel.KEPT_SINCE, Now.instant()).updateAll();
+        ServerSight.keepNew(id, this.first);
+        McpHttpSession.Answer refused = theirs.call("app_system_container_set", named(asked, "kept-refused"));
+        assertThat(refused.error()).as("step 2: refused").isTrue();
+        assertThat(refused.text()).as("step 2: in words, on the setting").contains("privileged")
+            .contains("made by an administrator who sees all of it").doesNotContain(NAME);
+        assertThat(apps.find().where(InstanceModel.NAME.eq("kept-refused")).count()).as("step 2: none is made")
+            .isZero();
+
+        // 3. An ordinary one is his to make, and stays ordinary; the one made before can still be changed.
+        assertThat(theirs.call("app_system_container_set", Map.of("name", "kept-plain", "host", code, "image",
+            "images:debian/12")).error()).as("step 3: an ordinary one").isFalse();
+        Row plain = apps.find().where(InstanceModel.NAME.eq("kept-plain")).first();
+        String plainCode = codeOf(plain);
+        assertThat(theirs.call("app_system_container_set", Map.of("code", plainCode, "privileged", true)).text())
+            .as("step 3: not made privileged").contains("made by an administrator who sees all of it");
+        Row before = apps.find().where(InstanceModel.NAME.eq("kept-before")).first();
+        assertThat(theirs.call("app_system_container_set", Map.of("code", codeOf(before), "memory_limit_mb",
+            1024)).error()).as("step 3: changed").isFalse();
+
+        // 4. Whoever sees every linked server makes it privileged.
+        assertThat(mine.call("app_system_container_set", Map.of("code", plainCode, "privileged", true)).error())
+            .as("step 4: by its person").isFalse();
+    }
+
+    private static String codeOf(Row app) {
+        return RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf((Object) app.get(InstanceModel.ID)));
+    }
+
+    private static Map<String, Object> named(Map<String, Object> asked, String name) {
+        Map<String, Object> named = new HashMap<>(asked);
+        named.put("name", name);
+        return named;
+    }
+
+    /** A managed server that lets its master only look: what it answers, and what its master then offers. */
+    @Test
+    void aManagedServerLetsItsMasterOnlyLook() throws Exception {
+        SettingDefinition<Boolean> onlyLooks = HohenheimSettings.Cluster.MASTER_ONLY_LOOKS;
+        this.cleanUp.push(() -> Zenit.SETTINGS_VALUES.setValue(onlyLooks, false));
+
+        // 1. This server under a master: off, no call is refused for it.
+        String key = SecureTokens.randomToken(32);
+        UUID master = plant("Master", "https://master.cluster.test");
+        Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(master))
+            .assign(LinkedServerModel.ROLE, LinkRole.MANAGED_BY.token())
+            .assign(LinkedServerModel.LINK_KEY_DIGEST, LinkedServers.digestOf(key)).updateAll();
+        assertThat(asked(ClusterEndpoints.CALL, key).statusCode()).as("step 1: a call is read").isEqualTo(400);
+        assertThat(asked(ClusterEndpoints.STATUS, key).body()).as("step 1: said").contains("\"only_look\":false");
+
+        // 2. On, every call but the ones that show is refused before it is read, whatever it is; one added later too,
+        //    until it is named here and in MasterReach. A stranger's key hears nothing of it.
+        Zenit.SETTINGS_VALUES.setValue(onlyLooks, true);
+        Set<String> answered = new TreeSet<>();
+        for (Field field : ClusterEndpoints.class.getFields()) {
+            if (!(field.get(null) instanceof Endpoint<?> endpoint) || endpoint == ClusterEndpoints.JOIN
+                    || endpoint == ClusterEndpoints.LEAVE) {
+                continue;
+            }
+            HttpResponse<String> answer = asked(endpoint, key);
+            if (answer.statusCode() != 422) {
+                answered.add(endpoint.toUrl());
+                continue;
+            }
+            assertThat(answer.body()).as("step 2: %s", endpoint.toUrl()).contains("only_look");
+            assertThat(asked(endpoint, "a-strangers-key").statusCode()).as("step 2: a stranger at %s", endpoint.toUrl())
+                .isEqualTo(401);
+        }
+        assertThat(answered).as("step 2: what a master that may only look is answered").containsExactly(
+            "/api/cluster/codes/granted", "/api/cluster/generations", "/api/cluster/move/abort",
+            "/api/cluster/move/landing", "/api/cluster/rows", "/api/cluster/status", "/api/cluster/traffic");
+        assertThat(asked(ClusterEndpoints.STATUS, key).body()).as("step 2: said").contains("\"only_look\":true");
+        assertThat(asked(ClusterEndpoints.GENERATIONS, key).statusCode()).as("step 2: it still sees").isEqualTo(200);
+
+        // 3. Nor does the master let anybody in over SFTP, and the page of the master says what it may do.
+        assertThat(ClusterSftp.VOUCHER.asks()).as("step 3: nobody is asked for").isFalse();
+        assertThat(tab(this.keeper, HohenheimSlugs.SERVERS, master, RecordOverview.SLUG).body())
+            .as("step 3: the page here").contains("Only look; everything it asks beyond that is refused here");
+        Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(master)).delete();
+
+        // 4. The master's side: once told, nothing is sent or offered there, in words, until it is told otherwise.
+        UUID id = plant(NAME, "https://seven.cluster.test");
+        Row server = Objects.requireNonNull(LinkedServers.byId(id));
+        assertThat(ClusterCalls.refusal(server, this.first)).as("step 4: before").isNull();
+        MasterReach.heard(server, Map.of(MasterReach.KEY, true));
+        assertThat(ClusterCalls.refusal(server, this.first)).as("step 4: told").isEqualTo(CarriedCallRefusal.ONLY_LOOK);
+        assertThat(PeerCalls.carries(id.toString(), this.first)).as("step 4: nothing is offered").isFalse();
+        assertThat(tab(this.keeper, HohenheimSlugs.SERVERS, id, RecordOverview.SLUG).body())
+            .as("step 4: the page there").contains("Only look; changes are made on");
+        MasterReach.heard(server, Map.of());
+        assertThat(ClusterCalls.refusal(server, this.first)).as("step 4: told otherwise").isNull();
+    }
+
+    /** @return the answer to an empty call of the link under a key */
+    private static HttpResponse<String> asked(Endpoint<?> call, String key) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + APP.port() + call.toUrl()))
+            .header("Content-Type", "application/json").header("Authorization", "Bearer " + key)
+            .header(LinkProtocol.HEADER, String.valueOf(LinkProtocol.VERSION))
+            .POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(request, HttpResponse.BodyHandlers.ofString());
+        }
     }
 }

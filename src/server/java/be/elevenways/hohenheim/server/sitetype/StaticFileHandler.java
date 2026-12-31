@@ -350,7 +350,7 @@ public class StaticFileHandler implements SiteRequestHandler {
         public boolean contained(@NonNull String path) {
             try {
                 Path top = this.root.toRealPath();
-                return this.fence.admits(top) && this.resolve(path).toRealPath().startsWith(top);
+                return this.fence.serves(top, this.resolve(path).toRealPath());
             } catch (IOException e) {
                 return false;
             }

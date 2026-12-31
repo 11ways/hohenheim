@@ -8,6 +8,8 @@ import be.elevenways.hohenheim.app.AppAddress;
 import be.elevenways.hohenheim.app.AppProtection;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.MasterReach;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Source;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Wording;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Cells;
@@ -46,6 +48,7 @@ import be.elevenways.zenit.widget.common.builtin.AlertWidget;
 import be.elevenways.zenit.widget.common.builtin.CardWidget;
 import be.elevenways.zenit.widget.common.builtin.ItemListWidget;
 import be.elevenways.zenit.widget.common.builtin.SectionWidget;
+import be.elevenways.zenit.widget.common.builtin.TextBlockWidget;
 import be.elevenways.zenit.widget.common.builtin.UsageBarWidget;
 import be.elevenways.zenit.widget.common.data.NoticeData;
 import be.elevenways.zenit.widget.common.data.UsageData;
@@ -64,6 +67,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.ports.StreamPort;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -631,15 +635,26 @@ final class AppOverview {
         LocaleChain locales = access.conduit().getLocales();
         MessageResolver resolver = access.conduit().getMessageResolver();
         boolean workload = source == Source.WORKLOAD;
-        List<WidgetInstance> resources = workload ? List.of(resources(InstanceOverview.heldResourceGauges(row,
+        Row link = ServerSight.byId(UUID.fromString(server.key()), access);
+        boolean onlyLooks = link != null && MasterReach.onlyLooksAt(link);
+        // Its gauges ask that server for a live view, which it refuses a server that may only look.
+        List<WidgetInstance> resources = workload && !onlyLooks
+            ? List.of(resources(InstanceOverview.heldResourceGauges(row,
             ClusterLists.grouped(Models.get(InstanceVolumeModel.class), InstanceVolumeModel.MODEL_ID,
                 InstanceVolumeModel.INSTANCE_ID.getName()).getOrDefault(ClusterLists.sibling(row, row.key()),
                 List.of()), locales, resolver))) : List.of();
-        return heldWidgets(app, RecordTab.withheldTabs(access.conduit()), domains,
+        WidgetTree page = heldWidgets(app, RecordTab.withheldTabs(access.conduit()), domains,
             heldProtection(row.peer(), keptSites(row, source), access),
             workload ? InstanceOverview.heldDetailFacts(row, locales, resolver) : List.of(),
             facts == null ? null : facts.open(),
             facts == null || facts.address() == null ? null : facts.address().primary(), resources, access);
+        if (!onlyLooks) {
+            return page;
+        }
+        List<WidgetInstance> told = new ArrayList<>(page.widgets());
+        told.add(AdminDashboard.section(TextBlockWidget.of(HohenheimMicrocopy.LINKED_SERVER
+            .of("linked_server_only_looked").withArg("name", server.name()))));
+        return new WidgetTree(told);
     }
 
     /** @return the sites a linked server keeps of its app: a website itself, every site serving a workload, none */

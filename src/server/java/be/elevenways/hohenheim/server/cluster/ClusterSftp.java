@@ -80,7 +80,7 @@ public final class ClusterSftp implements SftpVoucher {
 
     @Override
     public boolean asks() {
-        return LinkedServers.hasMaster();
+        return LinkedServers.hasMaster() && !MasterReach.onlyLooks();
     }
 
     @Override
@@ -103,7 +103,8 @@ public final class ClusterSftp implements SftpVoucher {
 
     private static @NonNull Vouch ask(@NonNull String address, @NonNull Map<String, Object> credential) {
         Row master = LinkedServers.master();
-        if (master == null || LinkedServers.stopsSending(master)) {
+        // A master that may only look lets nobody in, and who came in on its word earlier is out at the next asking.
+        if (master == null || LinkedServers.stopsSending(master) || MasterReach.onlyLooks()) {
             return new No();
         }
         ASKED.incrementAndGet();

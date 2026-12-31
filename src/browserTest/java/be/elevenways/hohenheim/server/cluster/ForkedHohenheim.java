@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.cluster;
 
+import be.elevenways.hohenheim.server.files.HostPlaces;
+import be.elevenways.hohenheim.test.ScratchPlaces;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.security.KernelRecords;
 import be.elevenways.zenit.traffic.common.HitFacts;
@@ -452,6 +454,8 @@ public final class ForkedHohenheim implements AutoCloseable {
             boolean masterSilent = args.length > 5 && Boolean.parseBoolean(args[5]);
 
             HohenheimSettingsBoot.forceDefinitions();
+            // No JUnit extension reaches this process: its addresses serve scratch folders as the tests' own do.
+            HostPlaces.MACHINE.install(new ScratchPlaces());
             // Every role off but the databases and those the start names: the journey makes databases on this server
             // from its master, and a server serves the Databases list only with that role.
             List<String> roles = args.length > 6 && !args[6].isBlank() ? List.of(args[6].split(",")) : List.of();

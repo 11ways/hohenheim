@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.incus.IncusEndpoint;
@@ -29,9 +30,10 @@ import java.util.List;
  * AIDEV-NOTE: Hohenheim's own user reads its settings, its keyring, its database and every app's files, and its groups
  * open the container engines, so a path a person types lends that person Hohenheim's own rights. A folder is therefore
  * admitted by where it is: under a storage area or the volume root, or in the web folder everybody is served anyway;
- * never one that is, holds or lies in a place of Hohenheim itself, whatever area it is on. A socket is admitted where a
- * folder is, or when everybody on the machine may open it, so Hohenheim lends nothing; an engine's never. Links are
- * followed before anything is judged, and what is served judges again ({@link Fence}), because a link can change later.
+ * never one that is, holds or lies in a place of Hohenheim itself ({@link #ownPlaces}), whatever area it is on. A
+ * socket is admitted where a folder is, or when everybody on the machine may open it, so Hohenheim lends nothing; an
+ * engine's never. Links are followed before anything is judged, and what is served judges again ({@link Fence}),
+ * because a link can change later.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -73,6 +75,14 @@ public final class HostPlaces {
         public boolean admits(@NonNull Path real) {
             return real.startsWith(this.root) && !real.equals(this.root)
                 && this.closed.stream().noneMatch(place -> real.startsWith(place) || place.startsWith(real));
+        }
+
+        /**
+         * @return whether a real file may be served from the real folder {@code top}: it lies in it, and is no recovery
+         *         archive, which holds the database and the keyring wherever a storage, deleted since or not, left it
+         */
+        public boolean serves(@NonNull Path top, @NonNull Path file) {
+            return this.admits(top) && file.startsWith(top) && !ControlPlaneBackups.isArchive(file);
         }
     }
 
@@ -141,15 +151,24 @@ public final class HostPlaces {
         }
     }
 
-    /** The places of Hohenheim itself: what it runs from, its settings, keyring, database and data. */
+    /**
+     * The places of Hohenheim itself: what it runs from, its settings, keyring, database and data, and where it builds
+     * its recovery archives and keeps backups on a storage area. An archive kept anywhere else is known by its name
+     * ({@link Fence#serves}).
+     */
     private static @NonNull List<Path> ownPlaces() {
         List<Path> places = new ArrayList<>();
         places.add(resolved(Path.of("")));
         places.add(resolved(ServerZenitRuntime.SETTINGS_ROOT));
         places.add(resolved(ControlPlaneBackups.keyringFile()));
         places.add(resolved(DataDirectory.path()));
+        places.add(resolved(ControlPlaneBackups.stagingDirectory()));
         if (DatabaseEngine.forUrl(HohenheimDatabase.resolution().url()) == DatabaseEngine.SQLITE) {
             places.add(resolved(ControlPlaneBackups.databaseFile()));
+        }
+        for (String area : StorageAreas.allRoots()) {
+            places.add(resolved(Path.of(area, PrivilegedHelper.BACKUPS_FOLDER)));
+            places.add(resolved(Path.of(area, PrivilegedHelper.STAGING_FOLDER)));
         }
         return places;
     }

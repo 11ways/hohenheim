@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cluster;
 
+import be.elevenways.hohenheim.cluster.CarriedCallRefusal;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
 import be.elevenways.hohenheim.cluster.LinkCallError;
@@ -298,13 +299,21 @@ public final class ClusterHandlers {
 
     /**
      * Serves a call answered only in this build's link protocol: another one is refused with 409 and this build's
-     * number before anything of the call is read, an unreadable one with 400.
+     * number before anything of the call is read, an unreadable one with 400. While this server lets its master only
+     * look, a call that does more is refused as unread (MasterReach), 422, or 401 for a key that is no linked server's.
      */
     private static void serve(@NonNull Endpoint<Object> endpoint, Endpoint.@NonNull Handler<Object> handler) {
         endpoint.setHandler(conduit -> {
             LinkFailure theirs = LinkProtocol.compared(conduit.getRequestHeader(LinkProtocol.HEADER));
             if (theirs == null) {
-                return handler.handle(conduit);
+                if (!MasterReach.refuses(endpoint)) {
+                    return handler.handle(conduit);
+                }
+                if (linked(conduit) == null) {
+                    return unknownKey(conduit);
+                }
+                conduit.setResponseStatus(422);
+                return new JsonResult<>(Map.of("refusal", CarriedCallRefusal.ONLY_LOOK.token()));
             }
             if (theirs.outage()) {
                 return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);

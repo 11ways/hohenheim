@@ -4227,6 +4227,7 @@
     "text": "Neither this server nor {$peer} answers a zone covering {$hostnames} as its primary",
     "scope": "certificate_request_error"
   },
+  "zone_linked_only_looks": {"text": "No linked server that may write it answers a zone covering {$hostnames}. {$peer} lets this server only look, so it takes no challenge record from here; if it holds the zone, order the certificate there", "scope": "certificate_request_error"},
   "zone_linked_refused": {
     "text": "{$peer} refused to take the challenge record for {$hostnames}: it does not know this server's link any more; link the two servers again",
     "scope": "certificate_request_error"
@@ -21056,6 +21057,7 @@
   "linked_server_tool_not_known": {"text": "{$name} does not know this call yet: update {$name} to use it. Nothing was changed there.", "scope": "linked_server"},
   "linked_server_tool_gone": {"text": "The server this is kept on is no longer linked to this server; nothing was changed.", "scope": "linked_server"},
   "linked_server_tool_not_administrator": {"text": "Only an administrator of this server can act on {$name} from here for now; nothing was changed.", "scope": "linked_server"},
+  "linked_server_tool_only_look": {"text": "{$name} lets this server only look: nothing was changed there. Do it on {$name}'s own pages.", "scope": "linked_server"},
   "linked_server_tool_silent": {"text": "{$since} Nothing can be changed until {$name} answers.", "scope": "linked_server"},
   "linked_server_state_reachable": {"text": "Reachable", "scope": "linked_server"},
   "linked_server_state_not_checked": {"text": "Not checked yet", "scope": "linked_server"},
@@ -21112,6 +21114,10 @@
   "linked_server_overview": {"text": "Overview", "scope": "linked_server"},
   "linked_server_managed_here_since": {"text": "Managed from this server since", "scope": "linked_server"},
   "linked_server_manages_here_since": {"text": "Manages this server since", "scope": "linked_server"},
+  "linked_server_reach": {"text": "What {$name} may do", "scope": "linked_server"},
+  "linked_server_reach_there": {"text": "Only look; changes are made on {$name}'s own pages", "scope": "linked_server"},
+  "linked_server_reach_here": {"text": "Only look; everything it asks beyond that is refused here", "scope": "linked_server"},
+  "linked_server_only_looked": {"text": "{$name} lets this server only look. Start, change or open it on {$name}'s own pages.", "scope": "linked_server"},
   "linked_server_since_date": {"text": "{$since :date}", "scope": "linked_server"},
   "linked_server_remembers_title": {"text": "What {$own} remembers of {$name}", "scope": "linked_server"},
   "linked_server_in_step_since": {"text": "In step since {$since :time}.", "scope": "linked_server"},
@@ -21157,6 +21163,8 @@
   "settings.hohenheim.cluster.help": "What this Hohenheim is called on the servers it is linked to",
   "settings.hohenheim.cluster.name.label": "This server's name",
   "settings.hohenheim.cluster.name.help": "What this Hohenheim is called in the Servers list and on the servers it is linked to, such as Robbedoes. Empty, it is named after its machine's host name.",
+  "settings.hohenheim.cluster.master_only_looks.label": "The managing server only looks",
+  "settings.hohenheim.cluster.master_only_looks.help": "The server this one is managed from still shows what this server has and how it is doing. Every start, change, console, log, file, SFTP sign-in and move asked from there is refused here, whoever asks: do those on this server's own pages. Switch it on when no app is moving to or from this server.",
   "start_instance_description": {"text": "Starts the stopped app the way a deploy starts it, without changing its settings or its data. An app that runs already stays as it is. Refused while a database the app uses is not ready.", "scope": "hohenheim"},
   "stop_instance_description": {"text": "Stops the app. Its data, volumes and ports are kept, so start brings it back; an app that is already stopped stays as it is.", "scope": "hohenheim"},
   "restart_instance_description": {"text": "Stops the app and starts it again with its current settings, on the image it has; its data is kept. An app whose releases Hohenheim manages starts again as a fresh deploy.", "scope": "hohenheim"},
@@ -26138,6 +26146,7 @@
   ],
   "process_limit_too_low": {"text": "A process limit below {$least :number} leaves the container's own system no room to start. Set at least {$least :number}, or leave it empty", "scope": "violations"},
   "isolated_ids_privileged": {"text": "A privileged container uses its server's user numbers as they are, so it cannot have a range of its own. Turn off privileged or own user numbers", "scope": "violations"},
+  "privileged_not_yours": {"text": "Root in a privileged container is close to root on the server, and you are not shown everything this server holds. A privileged container is made by an administrator who sees all of it.", "scope": "violations"},
   "isolated_ids_own_folders": {"text": "A container with own user numbers cannot have folders of its own yet: its server picks those numbers only when it makes the container, after its folders are given to its root. Use a shared folder, or turn off own user numbers", "scope": "violations"},
   "isolated_ids_nesting": {"text": "A container that runs containers inside it needs more user numbers than a range of its own gives. Turn off nesting or own user numbers", "scope": "violations"},
   "process_limit_not_a_number": {"text": "A process limit is a whole number of processes, or empty for the default", "scope": "violations"},

@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.MicrocopyKey;
 import be.elevenways.zenit.common.Zenit;
-import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.common.setting.SettingsRule;
 import be.elevenways.zenit.common.text.Texts;
@@ -42,12 +41,11 @@ public final class KeptArchive {
     static final SettingsRule SEALED_BY_WHO_SEES_ALL = SettingsRule.named("hohenheim_recovery_archive_sealed")
         .reads(SEALING.toArray(SettingDefinition<?>[]::new))
         .check(proposed -> {
-            AccessContext actor = ServerSight.viewer();
-            if (actor == null || SEALING.stream().allMatch(setting ->
+            if (ServerSight.viewer() == null || SEALING.stream().allMatch(setting ->
                     Objects.equals(proposed.get(setting), Zenit.SETTINGS_VALUES.getValue(setting)))) {
                 return null;
             }
-            return ServerSight.hiddenNames().isEmpty() ? null
+            return !ServerSight.keptFromActor() ? null
                 : "the recovery archive's sealing and storage are changed by somebody who sees all it holds";
         })
         .says(NOT_YOURS.copy())

@@ -754,13 +754,15 @@ public final class LinkedServers {
      * @return what this server answers a linked server's status call: its name, identity, build, link protocol, time,
      *         the two counts its own dashboard and Sites list show (InstallationCounts), where it answers its VPN
      *         devices and what it holds of IPv6 ({@link HeldNetworks}); to a server it manages, where the others it
-     *         manages are ({@link SiblingServers}), what they hold, and what to spare without a word of whose it is
+     *         manages are ({@link SiblingServers}), what they hold, and what to spare without a word of whose it is;
+     *         and whether its master may only look here ({@link MasterReach})
      */
     public static @NonNull Map<String, Object> ownStatus(@Nullable Row asking) {
         Map<String, Object> status = ownStatus((String) null);
         status.put(HeldNetworks.KEY, HeldNetworks.own());
         status.put(SiblingServers.KEY, SiblingServers.toldTo(asking));
         status.put(HeldNetworks.SIBLINGS_KEY, HeldNetworks.toldTo(asking));
+        status.put(MasterReach.KEY, MasterReach.onlyLooks());
         List<String> spared = SiblingServers.sparedFor(asking);
         if (spared != null) {
             status.put(SiblingServers.SPARED_KEY, spared);
@@ -1007,7 +1009,10 @@ public final class LinkedServers {
             .assign(LinkedServerModel.ALERTED_AT, null)
             .updateAll();
         switch (roleOf(row)) {
-            case MANAGES -> ClusterRecords.request(row.get(LinkedServerModel.ID));
+            case MANAGES -> {
+                MasterReach.heard(row, status);
+                ClusterRecords.request(row.get(LinkedServerModel.ID));
+            }
             case MANAGED_BY -> {
                 SiblingServers.heard(status.get(SiblingServers.KEY));
                 SiblingServers.heardSpared(status.get(SiblingServers.SPARED_KEY));

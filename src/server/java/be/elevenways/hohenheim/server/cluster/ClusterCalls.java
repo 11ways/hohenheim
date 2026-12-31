@@ -163,7 +163,8 @@ final class ClusterCalls implements PeerCalls.Carrier {
      *
      * @return why a call of the caller about the things of a server is not carried whatever it asks, null when it
      *         may be: a server that is gone, that stopped being sent to, that speaks another link protocol (never
-     *         merely another build), and a caller who is no administrator of this server signed in as an account
+     *         merely another build), a caller who is no administrator of this server signed in as an account, and one
+     *         that lets this server only look (MasterReach)
      */
     static @Nullable CarriedCallRefusal refusal(@Nullable Row server, @NonNull AccessContext caller) {
         if (server == null || LinkedServers.roleOf(server) != LinkRole.MANAGES) {
@@ -186,7 +187,7 @@ final class ClusterCalls implements PeerCalls.Carrier {
         if (!HohenheimAccess.isAdmin(caller) || reference == null || !reference.kind().account()) {
             return CarriedCallRefusal.NOT_ADMINISTRATOR;
         }
-        return null;
+        return MasterReach.onlyLooksAt(server) ? CarriedCallRefusal.ONLY_LOOK : null;
     }
 
     @Override
@@ -257,8 +258,9 @@ final class ClusterCalls implements PeerCalls.Carrier {
                 wire.forEach((key, value) -> carried.put(String.valueOf(key), value));
                 yield new PeerCalls.Answered(carried);
             }
-            case LinkCalls.Answered answered when answered.status() == 422 ->
-                refused(CarriedCallRefusal.byToken(answered.body().get("refusal")), name);
+            case LinkCalls.Answered answered when answered.status() == 422 -> refused(MasterReach.refusedBy(server,
+                answered) ? CarriedCallRefusal.ONLY_LOOK : CarriedCallRefusal.byToken(answered.body().get("refusal")),
+                name);
             case LinkCalls.Answered answered when answered.status() == 401 || answered.status() == 403 ->
                 refused(CarriedCallRefusal.REFUSED, name);
             // A path, surface, tool, operation or shape that server does not know yet: this call alone is refused.
@@ -332,7 +334,8 @@ final class ClusterCalls implements PeerCalls.Carrier {
     @Override
     public boolean tell(@NonNull UUID stream, @NonNull List<Object> frames, boolean ended) {
         Row master = LinkedServers.master();
-        if (master == null || LinkedServers.stopsSending(master)) {
+        // A view opened before this server let its master only look ends with its next frame.
+        if (master == null || LinkedServers.stopsSending(master) || MasterReach.onlyLooks()) {
             return false;
         }
         Map<String, Object> body = new LinkedHashMap<>();

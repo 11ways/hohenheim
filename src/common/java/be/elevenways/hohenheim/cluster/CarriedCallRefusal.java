@@ -50,7 +50,10 @@ public enum CarriedCallRefusal {
      * The caller is no administrator of this server: until grants follow the master, nobody else may act on a
      * managed server from here. Nothing is sent.
      */
-    NOT_ADMINISTRATOR("not_administrator");
+    NOT_ADMINISTRATOR("not_administrator"),
+
+    /** The server lets its master only look, by its own setting: it refuses every call before reading it. */
+    ONLY_LOOK("only_look");
 
     private final String token;
 
@@ -64,13 +67,14 @@ public enum CarriedCallRefusal {
     }
 
     /**
-     * @return whether the managed server answers this refusal itself, as its token on the wire: none does since a
-     *         server runs a call on its master's word and refuses nobody the master speaks for
+     * @return whether the managed server answers this refusal itself, as its token on the wire: only that its master
+     *         may but look, since a server runs a call on its master's word and refuses nobody the master speaks for
      */
     public boolean answeredByTheServer() {
         return switch (this) {
             case NOT_ANSWERING, READ_NOT_ANSWERING, MAY_HAVE_ARRIVED, REFUSED, OLDER_PROTOCOL, NEWER_PROTOCOL,
                  NOT_KNOWN, GONE, NOT_ADMINISTRATOR -> false;
+            case ONLY_LOOK -> true;
         };
     }
 
