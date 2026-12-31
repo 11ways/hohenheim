@@ -31,8 +31,9 @@ import java.util.function.Function;
  * forgets, and 18 GB of client films stood without a copy for that reason (2026-12-31). At 01:00, before the dumps at
  * 03:00: a first night sends everything, later ones only what is new. No clock keeps that first night apart from a large
  * backup of an app: before each file it waits while a backup or dump is made or sent ({@link NightWaits#sending}), so
- * the two overlap by one file at most, whatever the schedules say. A night cut off is taken up by the next from the
- * file it had reached (FileSets' journal).
+ * the two overlap by the few files sent at once, whatever the schedules say. A backup that another Hohenheim sends to
+ * the same storage is not seen. A night cut off is taken up by the next from the file it had reached (FileSets'
+ * journal).
  *
  * @author Jelle De Loecker
  * @since 0.10.0

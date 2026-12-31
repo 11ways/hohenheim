@@ -405,18 +405,16 @@ public final class WriteOnceFolders {
             entries.sort(Comparator.comparing(entry -> entry.path().equals("./") ? "" : entry.path()));
             piped(out -> {
                 Tar.Writer tar = new Tar.Writer(out);
-                for (FileSetList.Entry entry : entries) {
+                sets.openEach(entries, (entry, plain) -> {
                     Access access = Access.of(entry.access());
                     if (entry.folder()) {
                         tar.addDirectory(entry.path().equals("./") ? "./" : "./" + entry.path(), access.mode(),
                             entry.modified().getEpochSecond(), access.owner());
-                        continue;
-                    }
-                    try (InputStream plain = sets.open(entry)) {
+                    } else {
                         tar.addFile("./" + entry.path(), entry.size(), access.mode(),
                             entry.modified().getEpochSecond(), plain, access.owner());
                     }
-                }
+                });
                 tar.finish();
             }, unpacks::from);
         }
@@ -721,11 +719,18 @@ public final class WriteOnceFolders {
         } catch (IOException | RuntimeException broken) {
             pipe.readerEnded();
             Throwable why = failureOf(fed);
+            for (Throwable link = broken.getCause(); link != null && why != null; link = link.getCause()) {
+                // The reader broke off because the writing did: what stopped that is the reason, in its own words.
+                if (link == why) throwAsIs(why);
+            }
             if (why != null && why != broken) broken.addSuppressed(why);
             throw broken;
         }
         Throwable why = failureOf(fed);
-        if (why == null) return;
+        if (why != null) throwAsIs(why);
+    }
+
+    private static void throwAsIs(@NonNull Throwable why) throws IOException {
         if (why instanceof RuntimeException refused) throw refused;
         if (why instanceof IOException broken) throw broken;
         throw new IOException("The files could not be handed over", why);

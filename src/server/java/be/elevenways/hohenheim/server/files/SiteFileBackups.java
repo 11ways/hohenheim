@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.files.FileSetList;
 import be.elevenways.hohenheim.server.backup.files.FileSets;
 import be.elevenways.hohenheim.server.backup.files.FileSource;
+import be.elevenways.hohenheim.server.backup.files.SeveralFiles;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -471,36 +472,45 @@ public final class SiteFileBackups {
                              @NonNull ProgressSink progress) throws IOException {
         StoredFileTree tree = SiteFiles.treeOf(siteId);
         StorageAdapter storage = tree.storage();
-        int written = 0;
-        int walked = 0;
-        for (FileSetList.Entry entry : entries) {
-            String key = SiteFiles.keysOf(siteId) + entry.path();
-            StoredObject stands = storage.stat(key);
-            if (stands == null || stands.size() != entry.size()
-                    || !storage.storedSha256(key).equals(entry.sha256())) {
-                try (InputStream in = sets.open(entry)) {
-                    storage.put(key, in, PutOptions.builder().contentLength(entry.size()).durable().build());
-                }
-                if (!storage.storedSha256(key).equals(entry.sha256())) {
-                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_copy_unverified")
-                        .withArg("file", entry.path()));
-                }
-                written++;
+        int[] written = new int[1];
+        int[] walked = new int[1];
+        try (SeveralFiles<Boolean> several = SeveralFiles.asTheyCome()) {
+            for (FileSetList.Entry entry : entries) {
+                several.hand(entry.size(), () -> putBack(storage, SiteFiles.keysOf(siteId) + entry.path(), sets, entry),
+                    wrote -> {
+                        if (wrote) written[0]++;
+                        progress.reportProgress((double) ++walked[0] / entries.size());
+                    });
             }
-            progress.reportProgress((double) ++walked / entries.size());
+            several.finish();
         }
-        return written;
+        return written[0];
+    }
+
+    /** @return whether the file was written, false for one that stands there as the backup has it */
+    private static boolean putBack(@NonNull StorageAdapter storage, @NonNull String key, @NonNull FileSets sets,
+                                   FileSetList.@NonNull Entry entry) throws IOException {
+        StoredObject stands = storage.stat(key);
+        if (stands != null && stands.size() == entry.size() && storage.storedSha256(key).equals(entry.sha256())) {
+            return false;
+        }
+        try (InputStream in = sets.open(entry)) {
+            storage.put(key, in, PutOptions.builder().contentLength(entry.size()).durable().build());
+        }
+        if (!storage.storedSha256(key).equals(entry.sha256())) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_copy_unverified")
+                .withArg("file", entry.path()));
+        }
+        return true;
     }
 
     private static int removeOthers(int siteId, @NonNull List<FileSetList.Entry> entries) {
         StorageAdapter storage = SiteFiles.treeOf(siteId).storage();
         Set<String> kept = new HashSet<>();
         for (FileSetList.Entry entry : entries) kept.add(SiteFiles.keysOf(siteId) + entry.path());
-        int removed = 0;
-        for (String key : storage.list(SiteFiles.keysOf(siteId))) {
-            if (!kept.contains(key) && storage.deleteIfExists(key)) removed++;
-        }
-        return removed;
+        List<String> others = storage.list(SiteFiles.keysOf(siteId)).stream().filter(key -> !kept.contains(key)).toList();
+        storage.deleteAll(others);
+        return others.size();
     }
 
     /** The site's own files as a backup reads them, from every storage the site reads. */

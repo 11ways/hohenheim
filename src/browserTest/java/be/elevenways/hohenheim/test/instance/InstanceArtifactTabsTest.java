@@ -495,6 +495,6 @@ class InstanceArtifactTabsTest extends HohenheimTestBase {
      */
     private static String taken(String iso) {
         Reader reader = Reader.of(LocaleChain.ofTags("en"), Zenit.getMessageResolver());
-        return Wording.moment(reader, Instant.parse(iso), DateStyle.ofMoment(Map.of()));
+        return Wording.moment(reader, Instant.parse(iso), DateStyle.ofMoment(Map.of("style", "numeric")));
     }
 }

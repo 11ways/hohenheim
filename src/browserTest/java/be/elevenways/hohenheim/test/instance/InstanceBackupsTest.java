@@ -3838,12 +3838,13 @@ class InstanceBackupsTest {
                 .as("step 7b: they ask no room where the archive is built").isEqualTo(archived);
             int firstPhotos = backups.backupNow(liveId, targetId, target);
             write(album.resolve("2026/12/cc33"), "third photo");
-            //     A second name of a file is a file of its own there, never a link the archive's reader leaves out.
+            //     A second name of a file is a file of its own there, never a link the archive's reader leaves out; its
+            //     bytes are sent once.
             Files.createLink(album.resolve("2026/12/cc33-again"), album.resolve("2026/12/cc33"));
             int secondPhotos = backups.backupNow(liveId, targetId, target);
             assertThat(List.of(photosSent(firstPhotos), photosSent(secondPhotos)))
                 .as("step 7b: THE ASSERTION, files held, sent, gone and changed of each night")
-                .containsExactly("3 3 0 0", "5 2 0 0");
+                .containsExactly("3 3 0 0", "5 1 0 0");
             assertThat(InstanceBackupModel.notKeptOf(Models.get(InstanceBackupModel.class)
                 .findById(secondPhotos))).as("step 7b: photos is not said to be left out")
                 .containsExactly("cache");
@@ -3855,7 +3856,7 @@ class InstanceBackupsTest {
             //     The app adds a photo each time the folder is looked at: those of the first two looks are sent, the last
             //     one is the next backup's, and the new time of the folder it lies in fails nothing.
             int[] look = new int[1];
-            FakeHostVolumes.DURING_LIST.set(() -> write(album.resolve("later-" + ++look[0]), "later"));
+            FakeHostVolumes.DURING_LIST.set(() -> write(album.resolve("later-" + ++look[0]), "later " + look[0]));
             int thirdPhotos = backups.backupNow(liveId, targetId, target);
             FakeHostVolumes.DURING_LIST.set(null);
             assertThat(photosSent(thirdPhotos)).as("step 7b: THE ASSERTION, one gone and one changed are said")

@@ -54,6 +54,10 @@ public final class FileSetList {
 
         /** @return this entry for the same bytes found at a path, with the time, owner and mode found there */
         @NonNull Entry foundAs(FileSource.@NonNull Found file) {
+            if (this.path.equals(file.path()) && this.stillIs(file) && Objects.equals(this.access, file.access())) {
+                // The most of every night's files: no second copy of each beside the list before.
+                return this;
+            }
             return new Entry(file.path(), file.size(), file.modified(), this.sha256, this.object, this.stored,
                 file.access());
         }

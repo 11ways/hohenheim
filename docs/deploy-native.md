@@ -472,6 +472,8 @@ every server whose helper is version 78 or newer (`server/host/system/SystemUpda
   written down as skipped, with why. A backup a killed Hohenheim left at "uploading" holds up nothing, and a server that hangs
   holds up no other server's night. The first install waits for the first such hour at least twelve hours
   after the server's first reading, so somebody can see beforehand what waits.
+- What waits for a backup sees those of its own Hohenheim: two Hohenheims that send to one storage at the same hour share its
+  pace unseen, so give their schedules different hours.
 - Docker, containerd, runc, Podman, Incus, LXC and NetBird are never updated at night, no package is ever removed, a configuration file
   changed by hand is kept, and the server is never restarted.
 - An update is a security update when any version newer than the installed one stands in a security archive.

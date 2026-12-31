@@ -15,6 +15,8 @@ import be.elevenways.zenit.server.storage.StoredObject;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -24,6 +26,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -31,7 +34,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.DoubleConsumer;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Backups of a folder whose files hardly ever change, in any storage that keeps files: every file is one sealed object,
@@ -45,6 +49,11 @@ import java.util.function.DoubleConsumer;
  * rows: a Hohenheim put back from an older recovery archive knows fewer), and nothing at all when one list could not be
  * read.
  *
+ * AIDEV-NOTE: every small file stays an object of its own, several sent at once ({@link SeveralFiles}), and is never
+ * packed with others. A pack would save questions to the storage, but one file of it could only be restored by reading
+ * into a sealed pack, and a pack holding one file that is still kept would keep all the others or have to be written
+ * anew. What a killed run had in flight lies there unnoted: sent again by the next run, removed by a sweep.
+ *
  * AIDEV-NOTE: a file changed with its size AND its time kept is not seen, as with rsync: finding it would read every
  * file every night. The caller holds the owner's turn: two runs, or a run and a sweep, of one owner never overlap.
  *
@@ -57,6 +66,12 @@ public final class FileSets {
     private static final byte[] LIST_MAGIC = {'H', 'F', 'L', '1'};
 
     private static final int COPY_BYTES = 128 * 1024;
+
+    /** About what sealing adds to a small file: where its buffer starts, never a bound. */
+    private static final int SEAL_BYTES = 512;
+
+    /** The largest file worked on beside others, held in memory whole; a larger one is sent as it is read, alone. */
+    private static final int SMALL_BYTES = 4 << 20;
 
     /** How many files that would not stand still a refusal names. */
     private static final int NAMED = 5;
@@ -100,7 +115,11 @@ public final class FileSets {
     private static final class Run {
         /** Every object some earlier list or the journal names that lies in the storage now, by its file's path. */
         final Map<String, FileSetList.Entry> known = new HashMap<>();
-        final Map<Long, List<FileSetList.Entry>> bySize = new HashMap<>();
+        final Set<Long> sizes = new HashSet<>();
+        /** The same by digest, asked by the threads that send. */
+        final Map<String, FileSetList.Entry> bySha = new ConcurrentHashMap<>();
+        /** What a thread is sending now, by digest: a second file of the same bytes waits for it. */
+        final Map<String, CompletableFuture<FileSetList.Entry>> sending = new ConcurrentHashMap<>();
         final Map<String, FileSetList.Entry> held = new LinkedHashMap<>();
         /** The files of the last pass that were not what its listing said when they were read. */
         final List<String> unsettled = new ArrayList<>();
@@ -120,7 +139,10 @@ public final class FileSets {
 
         void learn(FileSetList.@NonNull Entry entry) {
             this.known.put(entry.path(), entry);
-            this.bySize.computeIfAbsent(entry.size(), ignored -> new ArrayList<>()).add(entry);
+            if (entry.folder()) return;
+            this.sizes.add(entry.size());
+            this.bySha.put(entry.sha256(), entry);
+            this.sending.remove(entry.sha256());
         }
     }
 
@@ -135,15 +157,9 @@ public final class FileSets {
      */
     public @NonNull Made send(@NonNull FileSource source, @Nullable String newestList, @NonNull Path journal,
                               @NonNull Watch watch) throws IOException {
-        Map<String, Long> there = this.objectSizes();
         Run run = new Run();
         Map<String, FileSetList.Entry> before = newestList == null ? Map.of() : this.readOrNothing(newestList);
-        for (FileSetList.Entry entry : before.values()) {
-            if (lies(there, entry)) run.learn(entry);
-        }
-        for (FileSetList.Entry entry : journaled(journal)) {
-            if (lies(there, entry)) run.learn(entry);
-        }
+        this.learnWhatLies(run, before.values(), journaled(journal));
 
         // Twice: what changed while the first pass sent (the hours of a first run) is sent again by the second.
         for (int pass = 0; pass < 2; pass++) {
@@ -185,11 +201,22 @@ public final class FileSets {
         return new Made(key, list.sha256(), files, bytes, run.sent, run.sentBytes, gone, changed);
     }
 
-    /** What a run asks and tells while it sends. */
+    /** Knows of the files of the list before and of the journal those whose object lies in the storage now. */
+    private void learnWhatLies(@NonNull Run run, @NonNull Collection<FileSetList.Entry> before,
+                               @NonNull Collection<FileSetList.Entry> noted) throws IOException {
+        Map<String, Long> there = this.objectSizes();
+        for (Collection<FileSetList.Entry> entries : List.of(before, noted)) {
+            for (FileSetList.Entry entry : entries) {
+                if (lies(there, entry)) run.learn(entry);
+            }
+        }
+    }
+
+    /** What a run asks and tells while it sends, always on the run's own thread. */
     public interface Watch {
 
         /**
-         * Asked before each file is sent; it may wait.
+         * Asked before each file is sent; it may wait, while the small files asked for before it are sent on.
          *
          * @throws BackupStorages.Failure to end the run here: what it sent is taken up by the owner's next one
          */
@@ -234,34 +261,100 @@ public final class FileSets {
         long toSend = all;
         Set<String> missed = new HashSet<>();
         open.forEach(file -> missed.add(file.path()));
-        source.read(open, (file, bytes) -> {
-            missed.remove(file.path());
-            FileSetList.Entry entry = this.hold(bytes, source.rereads(), file, run, watch);
-            if (entry == null) {
-                run.unsettled.add(file.path());
-            } else {
-                run.held.put(file.path(), entry);
-                run.learn(entry);
-                note(journal, entry);
-            }
-            done[0] += file.size();
-            watch.sent(toSend == 0 ? 1 : (double) done[0] / toSend);
-        });
+        try (SeveralFiles<Held> several = SeveralFiles.asTheyCome()) {
+            source.read(open, (file, bytes) -> {
+                missed.remove(file.path());
+                SeveralFiles.Taker<Held> taker = held -> {
+                    if (held == null) {
+                        run.unsettled.add(file.path());
+                    } else {
+                        run.held.put(file.path(), held.entry());
+                        run.learn(held.entry());
+                        note(journal, held.entry());
+                        if (held.sent()) {
+                            run.sent++;
+                            run.sentBytes += file.size();
+                        }
+                    }
+                    done[0] += file.size();
+                    watch.sent(toSend == 0 ? 1 : (double) done[0] / toSend);
+                };
+                if (file.size() > SMALL_BYTES) {
+                    several.finish();
+                    taker.take(this.holdLarge(bytes, source.rereads(), file, run, watch));
+                    return;
+                }
+                watch.beforeSending();
+                // Bytes that are read once go by with the source's stream: taken here, before it goes on.
+                byte[] plain = source.rereads() ? null : whole(bytes, file);
+                several.hand(file.size(), () -> this.holdSmall(source.rereads() ? whole(bytes, file) : plain, file, run),
+                    taker);
+            });
+            several.finish();
+        }
         run.unsettled.addAll(missed);
     }
 
-    /** Has the storage hold one file: an object of the same bytes there already, else a new one, read back. */
-    private FileSetList.@Nullable Entry hold(FileSource.@NonNull Bytes bytes, boolean rereads,
-                                             FileSource.@NonNull Found file, @NonNull Run run, @NonNull Watch watch)
+    /** A file the storage holds, and whether it was sent for it. */
+    private record Held(FileSetList.@NonNull Entry entry, boolean sent) {
+    }
+
+    /** @return the file's bytes, null when it is no longer what the listing said */
+    private static byte @Nullable [] whole(FileSource.@NonNull Bytes bytes, FileSource.@NonNull Found file)
             throws IOException {
-        List<FileSetList.Entry> alike = rereads ? run.bySize.getOrDefault(file.size(), List.of()) : List.of();
-        if (!alike.isEmpty()) {
+        try (InputStream in = bytes.open()) {
+            byte[] plain = in == null ? null : in.readNBytes((int) file.size() + 1);
+            return plain == null || plain.length != file.size() ? null : plain;
+        }
+    }
+
+    /**
+     * Has the storage hold one small file: an object of the same bytes there already or being sent by another thread,
+     * else a new one, read back.
+     *
+     * @param plain its bytes, null when it is no longer what the listing said
+     */
+    private @Nullable Held holdSmall(byte @Nullable [] plain, FileSource.@NonNull Found file, @NonNull Run run)
+            throws IOException {
+        if (plain == null) return null;
+        String sha256 = DigestAlgorithm.SHA_256.hex(plain);
+        CompletableFuture<FileSetList.Entry> mine = new CompletableFuture<>();
+        CompletableFuture<FileSetList.Entry> other = run.sending.putIfAbsent(sha256, mine);
+        if (other != null) {
+            return new Held(SeveralFiles.resultOf(other).foundAs(file), false);
+        }
+        try {
+            // Asked once the digest is claimed: a file that was just sent is known before its claim is let go.
+            FileSetList.Entry known = run.bySha.get(sha256);
+            if (known != null) {
+                mine.complete(known);
+                return new Held(known.foundAs(file), false);
+            }
+            ByteArrayOutputStream sealed = new ByteArrayOutputStream(plain.length + SEAL_BYTES);
+            BackupCipher.encryptTo(OBJECT_MAGIC, sealed, this.keys, out -> out.write(plain));
+            byte[] object = sealed.toByteArray();
+            String name = Uuids.v7().toString();
+            BackupStorages.store(this.storage, this.objects() + name, object);
+            this.requireStored(this.objects() + name, DigestAlgorithm.SHA_256.hex(object));
+            FileSetList.Entry entry = new FileSetList.Entry(file.path(), file.size(), file.modified(), sha256, name,
+                object.length, file.access());
+            mine.complete(entry);
+            return new Held(entry, true);
+        } catch (IOException | RuntimeException | Error failed) {
+            mine.completeExceptionally(failed);
+            throw failed;
+        }
+    }
+
+    /** {@link #holdSmall} of a file sent as it is read, on the run's own thread while no other is worked on. */
+    private @Nullable Held holdLarge(FileSource.@NonNull Bytes bytes, boolean rereads, FileSource.@NonNull Found file,
+                                     @NonNull Run run, @NonNull Watch watch) throws IOException {
+        if (rereads && run.sizes.contains(file.size())) {
             // Renamed, copied, or only touched: its digest says so, and nothing is sent.
             Read read = read(bytes, OutputStream.nullOutputStream());
             if (read == null || read.size() != file.size()) return null;
-            for (FileSetList.Entry entry : alike) {
-                if (entry.sha256().equals(read.sha256())) return entry.foundAs(file);
-            }
+            FileSetList.Entry known = run.bySha.get(read.sha256());
+            if (known != null) return new Held(known.foundAs(file), false);
         }
         watch.beforeSending();
         String name = Uuids.v7().toString();
@@ -278,10 +371,8 @@ public final class FileSets {
             return null;
         }
         this.requireStored(this.objects() + name, sent.sha256());
-        run.sent++;
-        run.sentBytes += file.size();
-        return new FileSetList.Entry(file.path(), file.size(), file.modified(), read[0].sha256(), name, sent.size(),
-            file.access());
+        return new Held(new FileSetList.Entry(file.path(), file.size(), file.modified(), read[0].sha256(), name,
+            sent.size(), file.access()), true);
     }
 
     /** The file is no longer what the listing said: looked at again by the next pass. */
@@ -362,6 +453,39 @@ public final class FileSets {
         return BackupCipher.decrypting(OBJECT_MAGIC, BackupStorages.open(this.storage, key), key, this.keys);
     }
 
+    /** Takes one file of {@link #openEach}. */
+    @FunctionalInterface
+    public interface Reader {
+
+        /** @param plain the file's bytes, none for a folder; closed by who hands it */
+        void read(FileSetList.@NonNull Entry entry, @NonNull InputStream plain) throws IOException;
+    }
+
+    /**
+     * {@link #open} of every entry, one after the other in the order given; small files are fetched several at once
+     * ahead of the reader.
+     */
+    public void openEach(@NonNull Iterable<FileSetList.Entry> entries, @NonNull Reader reader) throws IOException {
+        try (SeveralFiles<byte[]> several = SeveralFiles.inOrder()) {
+            for (FileSetList.Entry entry : entries) {
+                if (entry.size() > SMALL_BYTES) {
+                    several.finish();
+                    try (InputStream plain = this.open(entry)) {
+                        reader.read(entry, plain);
+                    }
+                    continue;
+                }
+                several.hand(entry.size(), () -> {
+                    if (entry.folder()) return new byte[0];
+                    try (InputStream plain = this.open(entry)) {
+                        return plain.readAllBytes();
+                    }
+                }, plain -> reader.read(entry, new ByteArrayInputStream(plain)));
+            }
+            several.finish();
+        }
+    }
+
     private static boolean lies(@NonNull Map<String, Long> there, FileSetList.@NonNull Entry entry) {
         if (entry.folder()) return true;
         Long size = there.get(entry.object());
@@ -393,9 +517,11 @@ public final class FileSets {
             for (String list : BackupStorages.list(this.storage, this.lists())) {
                 for (FileSetList.Entry entry : this.read(list).values()) named.add(entry.object());
             }
+            List<String> unnamed = new ArrayList<>();
             for (String object : this.objectSizes().keySet()) {
-                if (!named.contains(object)) BackupStorages.delete(this.storage, this.objects() + object);
+                if (!named.contains(object)) unnamed.add(this.objects() + object);
             }
+            BackupStorages.deleteAll(this.storage, unnamed);
             return null;
         } catch (IOException unread) {
             Blast.log("FILE SETS: nothing more is removed under", this.prefix, "now -", unread.getMessage());
@@ -418,12 +544,15 @@ public final class FileSets {
     private static @NonNull List<FileSetList.Entry> journaled(@NonNull Path journal) throws IOException {
         List<FileSetList.Entry> entries = new ArrayList<>();
         if (!Files.exists(journal)) return entries;
+        // Ends the line a killed run was writing: this run's first note never goes on in it.
+        Files.writeString(journal, "\n", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
         for (String line : Files.readAllLines(journal, StandardCharsets.UTF_8)) {
+            if (line.isEmpty()) continue;
             try {
                 entries.add(FileSetList.Entry.of(line));
             } catch (IOException | RuntimeException cutOff) {
-                // The line a killed run was writing: its file is sent again.
-                break;
+                // The line a killed run was writing: its file is sent again. What later runs noted stands after it.
+                Blast.log("FILE SETS: a cut-off note in", journal, "is passed over");
             }
         }
         return entries;

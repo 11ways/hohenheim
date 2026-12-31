@@ -33,6 +33,7 @@ import be.elevenways.zenit.storage.sftp.server.SftpStorageProblem;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -271,6 +272,17 @@ public final class BackupStorages {
         }
     }
 
+    /** {@link #store} of an object that is small enough to be held whole. */
+    public static void store(@NonNull StorageAdapter storage, @NonNull String key, byte @NonNull [] bytes)
+            throws IOException {
+        PutOptions options = PutOptions.builder().contentLength(bytes.length).durable().build();
+        try {
+            SEND_ANEW.run(() -> storage.put(key, new ByteArrayInputStream(bytes), options));
+        } catch (RuntimeException failed) {
+            throw storageFailed("store " + key, failed);
+        }
+    }
+
     /** Writes one whole object; called again from its first byte when it is sent anew. */
     @FunctionalInterface
     public interface Writing {
@@ -460,8 +472,8 @@ public final class BackupStorages {
     }
 
     /**
-     * Makes sure nothing is under the key (absent is success), then removes the folders left empty in the key's
-     * namespace, its first segment: a controller's own folder on a shared storage, never another's.
+     * Makes sure nothing is under the key (absent is success), then removes the folders above it that this left empty:
+     * all below the key's first segment, a controller's own folder on a shared storage, never another's.
      *
      * @throws IOException when the storage fails
      */
@@ -469,12 +481,38 @@ public final class BackupStorages {
         try {
             storage.deleteIfExists(key);
             storage.deleteIfExists(key + PARTIAL_SUFFIX);
-            int slash = key.indexOf('/');
-            if (slash > 0) {
-                storage.deleteFolder(key.substring(0, slash));
-            }
+            removeEmptyAbove(storage, key);
         } catch (RuntimeException failed) {
             throw storageFailed("delete " + key, failed);
+        }
+    }
+
+    /**
+     * {@link #delete} of many objects of one folder, none of which was ever written under a partial name; what was
+     * removed before a failure stays removed.
+     *
+     * @throws IOException when the storage fails
+     */
+    public static void deleteAll(@NonNull StorageAdapter storage, @NonNull List<String> keys) throws IOException {
+        if (keys.isEmpty()) return;
+        try {
+            storage.deleteAll(keys);
+            removeEmptyAbove(storage, keys.getFirst());
+        } catch (RuntimeException failed) {
+            throw storageFailed("delete " + keys.size() + " objects like " + keys.getFirst(), failed);
+        }
+    }
+
+    /**
+     * AIDEV-NOTE: from the key up, and no further than the first folder that still holds something. Removing an empty
+     * folder walks all below it, so asked of the controller's whole folder each time, one removal listed every object
+     * of every backup: a second each beside 20,000 files (2026-12-31).
+     */
+    private static void removeEmptyAbove(@NonNull StorageAdapter storage, @NonNull String key) {
+        for (int slash = key.lastIndexOf('/'); slash > 0; slash = key.lastIndexOf('/', slash - 1)) {
+            String folder = key.substring(0, slash);
+            storage.deleteFolder(folder);
+            if (storage.folderExists(folder)) return;
         }
     }
 
