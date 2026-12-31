@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.sitetype;
 
+import be.elevenways.hohenheim.server.files.HostPlaces;
 import be.elevenways.hohenheim.server.files.StoredFileTree;
 import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
@@ -68,12 +69,13 @@ public class StaticFileHandler implements SiteRequestHandler {
     /**
      * Serves a directory of this host.
      *
+     * @param fence        what the directory stays within, judged at every file: a link on its way can change later
      * @param fallbackFile the file answered 200 for a path that names no file (a single-page app's index), or blank
      * @param notFoundFile the page answered 404 for a path that names no file, when there is no fallback, or blank
      */
-    public StaticFileHandler(Path rootPath, String fallbackFile, @Nullable String notFoundFile, boolean autoindex,
-                             boolean indexes, boolean showHidden) {
-        this(new HostFolder(rootPath), fallbackFile, notFoundFile, autoindex, indexes, showHidden);
+    public StaticFileHandler(@NonNull Path rootPath, HostPlaces.@NonNull Fence fence, @Nullable String fallbackFile,
+                             @Nullable String notFoundFile, boolean autoindex, boolean indexes, boolean showHidden) {
+        this(new HostFolder(rootPath, fence), fallbackFile, notFoundFile, autoindex, indexes, showHidden);
     }
 
     private StaticFileHandler(@NonNull ServedFiles files, @Nullable String fallbackFile, @Nullable String notFoundFile,
@@ -313,7 +315,7 @@ public class StaticFileHandler implements SiteRequestHandler {
     }
 
     /** A directory of this host. */
-    private record HostFolder(@NonNull Path root) implements ServedFiles {
+    private record HostFolder(@NonNull Path root, HostPlaces.@NonNull Fence fence) implements ServedFiles {
 
         private @NonNull Path resolve(@NonNull String path) {
             return path.isEmpty() ? this.root : this.root.resolve(path);
@@ -347,7 +349,8 @@ public class StaticFileHandler implements SiteRequestHandler {
         @Override
         public boolean contained(@NonNull String path) {
             try {
-                return this.resolve(path).toRealPath().startsWith(this.root.toRealPath());
+                Path top = this.root.toRealPath();
+                return this.fence.admits(top) && this.resolve(path).toRealPath().startsWith(top);
             } catch (IOException e) {
                 return false;
             }

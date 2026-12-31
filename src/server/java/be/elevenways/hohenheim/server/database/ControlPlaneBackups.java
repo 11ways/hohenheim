@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgDumps;
+import be.elevenways.hohenheim.server.cluster.KeptArchive;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
@@ -61,7 +62,7 @@ import java.util.List;
  * The transport is authenticated (the target's host record is pinned and operator-confirmed) but
  * the artifact at rest is not. Treat the destination like the keyring file itself -- unless the
  * operator turned on the passphrase ({@code database.control_plane_passphrase_on}, off by
- * Jelle's ruling): the archive is then sealed with it ({@link PassphraseSeal}) before it leaves
+ * Jelle's ruling, and needed only while a linked server is kept to chosen people): the archive is then sealed with it ({@link PassphraseSeal}) before it leaves
  * this server, and a restore asks for it.
  *
  * @author Jelle De Loecker
@@ -86,10 +87,15 @@ public final class ControlPlaneBackups {
      *
      * @return the created archive, verified BY THE TARGET before this returns
      * @throws IllegalStateException when no destination is configured
+     * @throws Violations when the archive would be in the clear and holds what is kept from some ({@link KeptArchive})
      * @throws IOException when the target is unreachable, or the bytes it holds do not match
      */
     public static @NonNull Archive backupNow() throws IOException {
         String name = destinationName();
+        Microcopy unsealed = KeptArchive.refusal();
+        if (unsealed != null) {
+            throw Violations.ofForm(unsealed);
+        }
         int retention = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_RETENTION);
         Row storage = requireDestinationRow(name);
         if (BorgBackups.isBorg(storage)) {
@@ -564,12 +570,14 @@ public final class ControlPlaneBackups {
 
     /**
      * @return why the configured destination takes no recovery archive now in words (FO144 6: a Borg repository
-     *         whose passphrase was never shown), null when it may or when no destination is configured
+     *         whose passphrase was never shown; an archive in the clear while a linked server is kept to chosen
+     *         people, {@link KeptArchive}), null when it may or when no destination is configured
      */
     public static @Nullable Microcopy destinationRefusal() {
         String name = configuredDestinationName();
         Row storage = name == null ? null : Models.get(BackupTargetModel.class).find()
             .where(BackupTargetModel.NAME.eq(name)).first();
-        return storage == null ? null : BorgDumps.recoveryRefusal(storage);
+        Microcopy unsealed = storage == null ? null : KeptArchive.refusal();
+        return unsealed != null || storage == null ? unsealed : BorgDumps.recoveryRefusal(storage);
     }
 }

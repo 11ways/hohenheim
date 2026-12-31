@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cluster;
 
+import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -927,5 +928,41 @@ class KeptServerJourneyTest {
                     key, code, NAME, document)), null);
             }
         });
+    }
+
+    /** The recovery archive holds the key of every linked server: while one is kept, only a sealed archive is made. */
+    @Test
+    void theRecoveryArchiveHandsNobodyAKeptServersKey() {
+        SettingDefinition<Boolean> on = HohenheimSettings.Database.CONTROL_PLANE_PASSPHRASE_ON;
+        SettingDefinition<String> passphrase = HohenheimSettings.Database.CONTROL_PLANE_PASSPHRASE;
+        this.cleanUp.push(() -> {
+            Zenit.SETTINGS_VALUES.setValue(on, false);
+            Zenit.SETTINGS_VALUES.setValue(passphrase, null);
+        });
+
+        // 1. An open linked server asks nothing: the passphrase stays a choice, and any administrator makes it.
+        UUID id = plant(NAME, "https://seven.cluster.test");
+        assertThat(KeptArchive.refusal()).as("step 1: nothing is kept").isNull();
+
+        // 2. Kept to the first, an archive in the clear is refused, in words that name nothing.
+        Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(id))
+            .assign(LinkedServerModel.KEPT_SINCE, Now.instant()).updateAll();
+        ServerSight.keepNew(id, this.first);
+        assertThat(KeptArchive.refusal()).as("step 2: in the clear").isNotNull();
+        assertThat(String.valueOf(KeptArchive.refusal())).as("step 2: without its name").doesNotContain(NAME);
+
+        // 3. The second administrator seals it with no passphrase of his own; the first does, and it is made again.
+        as(this.second, () -> assertThatThrownBy(() -> Zenit.SETTINGS_VALUES.setValue(passphrase, "his own"))
+            .as("step 3: not by whom it is kept from").isInstanceOf(RuntimeException.class));
+        as(this.first, () -> {
+            Zenit.SETTINGS_VALUES.setValue(passphrase, "kept elsewhere");
+            Zenit.SETTINGS_VALUES.setValue(on, true);
+        });
+        assertThat(KeptArchive.refusal()).as("step 3: sealed").isNull();
+
+        // 4. Nor does the second take the seal off again.
+        as(this.second, () -> assertThatThrownBy(() -> Zenit.SETTINGS_VALUES.setValue(on, false))
+            .as("step 4: the switch").isInstanceOf(RuntimeException.class));
+        assertThat(Zenit.SETTINGS_VALUES.getValue(on)).as("step 4: as it was").isTrue();
     }
 }

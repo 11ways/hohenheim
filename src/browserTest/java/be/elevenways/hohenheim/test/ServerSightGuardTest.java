@@ -60,7 +60,7 @@ class ServerSightGuardTest {
         Map.entry("cluster/SiblingServers.java", 1),
         Map.entry("cluster/MoveSubject.java", 6),
         Map.entry("cluster/ServerPeople.java", 2),
-        Map.entry("cluster/ServerSight.java", 7),
+        Map.entry("cluster/ServerSight.java", 8),
         Map.entry("outside/CheckRounds.java", 1),
         Map.entry("outside/CheckTargets.java", 1),
         Map.entry("security/LinkedServerHostnames.java", 2),

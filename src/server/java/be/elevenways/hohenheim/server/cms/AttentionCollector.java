@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.OnboardingStage;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.ReconcileFindingModel;
+import be.elevenways.hohenheim.server.cluster.KeptArchive;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.auth.ProteusSignIn;
@@ -448,6 +449,16 @@ public final class AttentionCollector {
                 HohenheimMicrocopy.ATTENTION_DETAIL.of("control_plane_backup"),
                 controlPlaneBackupTarget(),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_choose_backup_target")).forStage(OnboardingStage.BACKUPS)
+                .about(AttentionSubject.controlPlaneBackup(), null));
+            return;
+        }
+        if (KeptArchive.refusal() != null) {
+            // Said to every administrator without a word of what is kept, or from whom.
+            items.add(item(AttentionSeverity.ERROR, "key",
+                HohenheimMicrocopy.ATTENTION_TITLE.of("recovery_archive_unsealed"),
+                HohenheimMicrocopy.ATTENTION_DETAIL.of("recovery_archive_unsealed"),
+                controlPlaneBackupTarget(),
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_set_passphrase"))
                 .about(AttentionSubject.controlPlaneBackup(), null));
             return;
         }

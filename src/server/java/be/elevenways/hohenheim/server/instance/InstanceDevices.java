@@ -53,6 +53,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * Attach, resize and detach instance devices (extra disks and NICs) as DESIRED-STATE
@@ -529,9 +530,33 @@ public final class InstanceDevices {
         };
     }
 
+    /**
+     * The device files that are a drive, a part of one or the machine's memory: read as a file, each shows everything
+     * on it, Hohenheim's own keys too.
+     *
+     * AIDEV-NOTE: by name, as nothing asks the server what a typed file is. A drive is given as one
+     * ({@link DeviceType#DRIVE}), which refuses those the server keeps. A folder under /dev is a volume group unless
+     * it is one of {@link #DEVICE_FOLDERS}.
+     */
+    private static final Pattern WHOLE_MACHINE = Pattern.compile("(sd|hd|vd|xvd|nvme|mmcblk|md|dm-|loop|zd|zram|ram|nbd"
+        + "|rbd|bcache|sg|bsg|sr|cdrom|dvd|fd|st|nst|ublkb|ublkc|dax|mtd|mtdblock|drbd|pmem|mem|kmem"
+        + "|kcore|vmcore|port|root|initctl|btrfs-control|mapper|disk|block)([^a-z].*)?"
+        + "|(sd|hd|vd|xvd)[a-z]+[0-9]*");
+
+    /** The folders under /dev whose files are no drive. */
+    private static final Set<String> DEVICE_FOLDERS = Set.of("dri", "snd", "net", "input", "serial", "bus", "usb",
+        "dvb", "v4l", "accel", "infiniband", "nvidia-caps", "vfio", "dma_heap");
+
+    /** @return why the path is no device file an app may be given, null when it may */
     public static @Nullable Microcopy invalidFile(@NonNull String device) {
-        return device.startsWith("/dev/") && !device.contains("..") ? null
-            : HohenheimMicrocopy.VIOLATIONS.of("device_file_path").withArg("path", device);
+        if (!device.startsWith("/dev/") || device.contains("..") || device.contains("//") || device.contains("/./")) {
+            return HohenheimMicrocopy.VIOLATIONS.of("device_file_path").withArg("path", device);
+        }
+        String name = device.substring("/dev/".length());
+        int folder = name.indexOf('/');
+        return WHOLE_MACHINE.matcher(name).matches()
+                || (folder >= 0 && !DEVICE_FOLDERS.contains(name.substring(0, folder)))
+            ? HohenheimMicrocopy.VIOLATIONS.of("device_file_whole_machine").withArg("path", device) : null;
     }
 
     /** @return the refusal of a device in {@code words} */

@@ -7,13 +7,17 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
+import be.elevenways.hohenheim.server.upstream.kinds.AddressUpstreamKind;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.storage.StorageKindInfo;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
+import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.storage.DeclaredStorage;
 import be.elevenways.zenit.server.storage.Storages;
@@ -22,11 +26,13 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
  * A storage a live site keeps or still reads its own files in refuses to go, on every delete lane, and a site write
- * choosing a storage that is gone is refused "gone".
+ * choosing a storage that is gone is refused "gone", as is one naming a folder or a socket of this machine that no
+ * address may reach ({@link HostPlaces}).
  *
  * AIDEV-NOTE: a site names its storage by NAME inside its kind's settings, so no foreign key keeps the name pointing
  * at a record: the delete and every such choice hold the storages' references
@@ -52,6 +58,7 @@ public final class SiteStorageGuards {
         installed = true;
         BackupTargetModel.SCHEMA.addBeforeRemoveHook(SiteStorageGuards::refuseWhileSitesKeepFiles);
         SiteModel.SCHEMA.addBeforeValidateHook(SiteStorageGuards::refuseGoneChoice);
+        SiteModel.SCHEMA.addBeforeValidateHook(SiteStorageGuards::refuseClosedPlace);
     }
 
     /** @throws Violations {@code backup_target_sites} naming the storage and how many sites keep files in it */
@@ -97,6 +104,50 @@ public final class SiteStorageGuards {
                 throw Violations.ofField(field, name, HohenheimMicrocopy.VIOLATIONS.of(
                     "storage_keeps_no_files_site_files").withArg("name", name).withArg("kind", kind.getLabel()));
             }
+        }
+    }
+
+    /**
+     * AIDEV-NOTE: only a NEW choice is refused here; a stored one is judged where it is served (the kinds' handlers),
+     * so a site with an old closed path can still be changed. A socket with placeholders, or one that is not there yet, is
+     * left to the request too.
+     *
+     * @throws Violations {@code static_folder_closed} or {@code upstream_socket_closed} on the setting
+     */
+    private static void refuseClosedPlace(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null || !(row.isWritten(SiteModel.SETTINGS) || row.isWritten(SiteModel.UPSTREAM_KIND))) {
+            return;
+        }
+        Row stored = StoredRows.of(Models.get(SiteModel.class), row);
+        Object kind = row.afterWrite(SiteModel.UPSTREAM_KIND, stored);
+        Map<String, Object> settings = RawValues.map(row.afterWrite(SiteModel.SETTINGS, stored));
+        if (StaticUpstreamKind.ID.toString().equals(kind) && !SiteFiles.servesOwnFiles(settings)) {
+            String folder = newlyNamed(StaticUpstreamKind.ROOT_PATH, kind, settings, stored);
+            if (folder != null) {
+                refuse(StaticUpstreamKind.ROOT_PATH, folder, HostPlaces.folderRefusal(folder));
+            }
+        } else if (AddressUpstreamKind.ID.toString().equals(kind)) {
+            String socket = newlyNamed(AddressUpstreamKind.SOCKET, kind, settings, stored);
+            if (socket != null && HostPlaces.isThere(socket)) {
+                refuse(AddressUpstreamKind.SOCKET, socket, HostPlaces.socketRefusal(socket));
+            }
+        }
+    }
+
+    /** @return the path the write gives the setting, null for none or the one the site of that kind already had */
+    private static @Nullable String newlyNamed(@NonNull StringField setting, @NonNull Object kind,
+                                               @NonNull Map<String, Object> settings, @Nullable Row stored) {
+        String path = Texts.trimmedOrNull(settings.get(setting.getName()));
+        boolean had = stored != null && kind.equals(stored.get(SiteModel.UPSTREAM_KIND))
+            && Objects.equals(path, Texts.trimmedOrNull(RawValues.map(stored.get(SiteModel.SETTINGS))
+                .get(setting.getName())));
+        return had ? null : path;
+    }
+
+    private static void refuse(@NonNull StringField setting, @NonNull String path, @Nullable Microcopy refusal) {
+        if (refusal != null) {
+            throw Violations.ofField(SiteModel.SETTINGS.getName() + "." + setting.getName(), path, refusal);
         }
     }
 

@@ -828,7 +828,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Directory containing the files to serve; a relative path resolves against the Hohenheim working directory.",
+      "text": "Folder with the files to serve: one inside a storage area of this server. Folders of Hohenheim itself are never served.",
       "scope": "help"
     }
   ],
@@ -18253,6 +18253,7 @@
     "text": "This site is set up wrong: {$reason}",
     "scope": "site_fault"
   },
+  "static_folder_closed_fault": {"text": "this folder of the server may not be served by an address", "scope": "site_fault"},
   "tenant_host_files": {
     "text": "a site a tenant owns may not serve files from this server's disk",
     "scope": "site_fault"
@@ -22851,6 +22852,11 @@
   "held_read_not_kept": {"text": "(nothing of it is remembered here)", "scope": "held_app"},
   "held_app_last_state": {"text": "State when last seen", "scope": "held_app"},
   "held_app_state_at": {"text": ".match {$day :string}\ntoday {{{$state} at {$at :time}}}\n* {{{$state} at {$at :datetime}}}", "scope": "held_app"},
+  "static_folder_closed": {"text": "That folder cannot be served: {$folder}. An address serves its own files, or a folder in a storage area of this server.", "scope": "violations"},
+  "upstream_socket_closed": {"text": "No address may forward to {$socket}: it opens only through rights of Hohenheim itself. Use a socket in a storage area, or one that every user of the server may open.", "scope": "violations"},
+  "recovery_archive_unsealed": [{"text": "The recovery archive needs a passphrase before it is made: not every administrator may see all it holds. Set one in the settings, under Backups.", "scope": "violations"}, {"text": "No recovery archive is made: it needs a passphrase", "scope": "attention_title"}, {"text": "Not every administrator may see all this archive holds, so it is not made in the clear. Set a passphrase and keep it outside this server: a restore asks for it.", "scope": "attention_detail"}],
+  "setting_recovery_archive_not_yours": {"text": "The recovery archive holds things you are not shown. Its passphrase and its storage are changed by an administrator who sees all of it.", "scope": "violations"},
+  "act_set_passphrase": {"text": "Set a passphrase", "scope": "attention_action"},
   "storage_gone": {"text": "That storage no longer exists. Choose another one.", "scope": "violations"},
   "auth_provider_gone": {"text": "That auth provider no longer exists. Choose another one.", "scope": "violations"},
   "files_workload_lacks_tools": {"text": "The app's image has no shell or file tools, so its files cannot be listed or changed here. Use an image that includes them.", "scope": "violations"},
@@ -24624,6 +24630,7 @@
   "device_host_device_required": {"text": "Name the device of the server: as the server's read prints it, or a device file's path", "scope": "violations"},
   "device_not_of_server": {"text": "A {$kind} is the app's own, never a device of its server", "scope": "violations"},
   "device_kind_not_held": {"text": "{$app} cannot hold a device of this kind: {$kind}. {$why}", "scope": "violations"},
+  "device_file_whole_machine": {"text": "{$path} is a drive, a part of one or the memory of the server: whoever reads it reads everything on it. Give a drive as a drive.", "scope": "violations"},
   "device_file_path": {"text": "A device file is named by its path under /dev on the server, not {$path}", "scope": "violations"},
   "device_not_listed": {"text": "{$server} lists no {$kind} {$device}; its read lists what it has", "scope": "violations"},
   "device_held_by_server": {"text": "{$device} cannot be given: {$why}", "scope": "violations"},

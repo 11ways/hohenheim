@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimPaths;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.files.HostPlaces;
 import be.elevenways.hohenheim.server.sitetype.FaultedSiteHandler;
 import be.elevenways.hohenheim.server.sitetype.ProbeableUpstream;
 import be.elevenways.hohenheim.server.sitetype.SiteRequestHandler;
@@ -465,6 +466,12 @@ public class AddressUpstreamKind implements UpstreamKindHandler {
                 return;
             }
 
+            // Which socket it may be is asked of the disk and the storage areas, never the I/O thread's work.
+            if (exchange.isInIoThread()) {
+                exchange.dispatch(() -> this.handleRequest(exchange, forwarder));
+                return;
+            }
+
             String resolvedSocket = socketTemplate;
             if (hasPlaceholders) {
                 Map<String, String> groups = exchange.getAttachment(SiteDispatcher.MATCHED_GROUPS);
@@ -481,6 +488,13 @@ public class AddressUpstreamKind implements UpstreamKindHandler {
 
             UnixSocketBridgeConnection conn;
             try {
+                // AIDEV-NOTE: judged at every request, not at the bridge's making: a socket is a file somebody can
+                // replace, and Hohenheim's groups open the container engines (HostPlaces).
+                if (HostPlaces.socketRefusal(resolvedSocket) != null) {
+                    exchange.setStatusCode(502);
+                    exchange.getResponseSender().send("Invalid upstream socket");
+                    return;
+                }
                 conn = bridgeFor(resolvedSocket);
             } catch (IOException e) {
                 exchange.setStatusCode(502);

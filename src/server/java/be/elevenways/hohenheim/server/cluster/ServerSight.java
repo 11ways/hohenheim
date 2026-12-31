@@ -459,6 +459,11 @@ public final class ServerSight {
         return people;
     }
 
+    /** @return whether this server keeps any linked server to chosen people, whoever asks: for what guards them all */
+    static boolean keepsAny() {
+        return LinkedServers.all().stream().anyMatch(ServerSight::kept);
+    }
+
     /** @return whom alone a server is kept to, null for one that is not kept */
     public static @Nullable Set<UUID> keptTo(@NonNull Row server) {
         return peopleOf(List.of(server)).get(server.get(LinkedServerModel.ID));

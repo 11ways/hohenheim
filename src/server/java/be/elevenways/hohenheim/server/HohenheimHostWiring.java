@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server;
 
+import be.elevenways.hohenheim.server.cluster.KeptArchive;
 import be.elevenways.hohenheim.server.cms.AdminSources;
 import be.elevenways.hohenheim.server.cms.HohenheimPanel;
 import be.elevenways.hohenheim.server.cms.ManagePanel;
@@ -89,6 +90,8 @@ public final class HohenheimHostWiring implements ZenitModule {
         // The sandbox door: the sandbox routes alone, on a listener of their own for this server's apps that hold a
         // sandbox budget; it listens nowhere until the sandbox sweep finds such an app (SandboxDoor).
         SandboxDoor.install();
+        // What seals the recovery archive is changed by who may see all it holds (KeptArchive).
+        KeptArchive.install();
 
         // Native security engine: local event sink, event vocabulary, own-IP
         // guard, nftables setup + resync, ban-cache warmup. Before the first

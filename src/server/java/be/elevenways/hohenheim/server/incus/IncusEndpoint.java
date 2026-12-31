@@ -14,6 +14,9 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
 public record IncusEndpoint(boolean https, @NonNull String host, int port,
                             @NonNull String socketPath) {
 
+    /** The socket this machine's own daemon listens on. */
+    public static final String LOCAL_SOCKET = UnixIncusTransport.DEFAULT_SOCKET;
+
     /** Default Incus API port. */
     public static final int DEFAULT_PORT = 8443;
 

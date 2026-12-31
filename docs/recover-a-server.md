@@ -31,6 +31,10 @@ Skip this step when Hohenheim still runs and only a disk with apps' data was rep
 
    A sealed backup asks for its passphrase. A new machine does not know your backup storage yet: copy the newest file
    from it to the machine and give its path.
+
+   The passphrase is with whoever set it, outside every server: Hohenheim shows it to nobody and it is not in the
+   backup. Without it a sealed backup opens nowhere. An installation that keeps a linked server to chosen people makes
+   sealed backups only, so there it is always asked.
 3. `sudo systemctl start hohenheim`, and sign in to the panel as before.
 
 It worked when the panel shows your apps. They are stopped; that is right.

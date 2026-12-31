@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimPaths;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.files.HostPlaces;
 import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.files.SiteStorageField;
 import be.elevenways.hohenheim.server.sitetype.FaultedSiteHandler;
@@ -194,16 +195,20 @@ public class StaticUpstreamKind implements UpstreamKindHandler {
             };
         }
 
-        // AIDEV-NOTE: a tenant-owned static site is REFUSED at dial time. No allowed-roots
-        // declaration exists that could say which host directories a tenant may publish, and
-        // without one root_path serves any directory hohenheim can read (its own database and
-        // settings included). Fail closed until the operator owns the site again, or marks
-        // its upstream trusted (TenantUpstreams.publicOnly).
+        // AIDEV-NOTE: a tenant-owned static site is REFUSED at dial time: which of this machine's folders may be
+        // published is the operator's choice, within HostPlaces for the operator too. Fail closed until the operator
+        // owns the site again, or marks its upstream trusted (TenantUpstreams.publicOnly).
         if (TenantUpstreams.publicOnly(site)) {
             return new FaultedSiteHandler(siteId != null ? siteId : -1,
                 HohenheimMicrocopy.SITE_FAULT.of("tenant_host_files"));
         }
 
-        return new StaticFileHandler(Path.of(rootPathStr), fallbackFile, notFound, autoindex, indexes, showHidden);
+        HostPlaces.Fence fence = HostPlaces.fenceOf(rootPathStr);
+        if (fence == null) {
+            return new FaultedSiteHandler(siteId != null ? siteId : -1,
+                HohenheimMicrocopy.SITE_FAULT.of("static_folder_closed_fault"));
+        }
+        return new StaticFileHandler(Path.of(rootPathStr.strip()), fence, fallbackFile, notFound, autoindex, indexes,
+            showHidden);
     }
 }

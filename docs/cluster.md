@@ -702,8 +702,16 @@ Anyone else finds nothing of a kept server on the master, administrators include
 
 The master's own work (checks, syncs, the proxy) goes on as for any server.
 
+The recovery archive holds the database and the keyring, so in the clear it holds every link key. While a server is
+kept, no archive is made without a passphrase (`KeptArchive`; the dashboard says so without a word of what is kept),
+and the passphrase, its switch and the archive's storage are changed only by an administrator who is shown every linked
+server. No address serves a folder or forwards to a socket that Hohenheim's own rights open (`HostPlaces`), and no app is
+given a drive or the memory as a device file.
+
 What it does not hide:
 
+- whoever runs the master's apps as he likes: a sign-in server that runs there as an app says who everybody is, and
+  root in a privileged system container is close to root on the machine;
 - root on the master reads its database, and may change a settings file or environment variable that decides who signs in
   as whom. A server is hidden from accounts, not from the machine's owner;
 - the one refusal about an account ("... or by somebody who may see as much as they do") hints that something is kept.

@@ -828,7 +828,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Map met de bestanden die worden geserveerd; een relatief pad wordt opgelost tegen de werkmap van Hohenheim.",
+      "text": "Map met de bestanden die worden geserveerd: een map in een opslaggebied van deze server. Mappen van Hohenheim zelf worden nooit geserveerd.",
       "scope": "help"
     }
   ],
@@ -18253,6 +18253,7 @@
     "text": "Deze site is verkeerd ingesteld: {$reason}",
     "scope": "site_fault"
   },
+  "static_folder_closed_fault": {"text": "deze map van de server mag niet door een adres worden geserveerd", "scope": "site_fault"},
   "tenant_host_files": {
     "text": "een site van een tenant mag geen bestanden van de schijf van deze server serveren",
     "scope": "site_fault"
@@ -22851,6 +22852,11 @@
   "held_read_not_kept": {"text": "(hier wordt er niets van onthouden)", "scope": "held_app"},
   "held_app_last_state": {"text": "Toestand toen laatst gezien", "scope": "held_app"},
   "held_app_state_at": {"text": ".match {$day :string}\ntoday {{{$state} om {$at :time}}}\n* {{{$state} op {$at :datetime}}}", "scope": "held_app"},
+  "static_folder_closed": {"text": "Die map kan niet worden geserveerd: {$folder}. Een adres serveert zijn eigen bestanden, of een map in een opslaggebied van deze server.", "scope": "violations"},
+  "upstream_socket_closed": {"text": "Geen adres mag doorsturen naar {$socket}: die gaat alleen open met rechten van Hohenheim zelf. Gebruik een socket in een opslaggebied, of een die elke gebruiker van de server mag openen.", "scope": "violations"},
+  "recovery_archive_unsealed": [{"text": "Het herstelarchief heeft een wachtwoordzin nodig voor het wordt gemaakt: niet elke beheerder mag alles zien wat erin zit. Stel er een in bij de instellingen, onder Back-ups.", "scope": "violations"}, {"text": "Er wordt geen herstelarchief gemaakt: het heeft een wachtwoordzin nodig", "scope": "attention_title"}, {"text": "Niet elke beheerder mag alles zien wat in dit archief zit, dus het wordt niet onversleuteld gemaakt. Stel een wachtwoordzin in en bewaar die buiten deze server: een herstel vraagt erom.", "scope": "attention_detail"}],
+  "setting_recovery_archive_not_yours": {"text": "Het herstelarchief bevat dingen die je niet te zien krijgt. De wachtwoordzin en de opslagplaats worden gewijzigd door een beheerder die alles ervan ziet.", "scope": "violations"},
+  "act_set_passphrase": {"text": "Wachtwoordzin instellen", "scope": "attention_action"},
   "storage_gone": {"text": "Die opslagplaats bestaat niet meer. Kies een andere.", "scope": "violations"},
   "auth_provider_gone": {"text": "Die auth-provider bestaat niet meer. Kies een andere.", "scope": "violations"},
   "files_workload_lacks_tools": {"text": "Het image van de app heeft geen shell- of bestandshulpmiddelen, dus de bestanden kunnen hier niet getoond of gewijzigd worden. Gebruik een image dat ze bevat.", "scope": "violations"},
@@ -24624,6 +24630,7 @@
   "device_host_device_required": {"text": "Noem het apparaat van de server: zoals de lezing van de server het schrijft, of het pad van een apparaatbestand", "scope": "violations"},
   "device_not_of_server": {"text": "Een {$kind} is van de app zelf, nooit een apparaat van haar server", "scope": "violations"},
   "device_kind_not_held": {"text": "{$app} kan geen apparaat van deze soort houden: {$kind}. {$why}", "scope": "violations"},
+  "device_file_whole_machine": {"text": "{$path} is een schijf, een deel ervan of het geheugen van de server: wie dat leest, leest alles wat erop staat. Geef een schijf als schijf.", "scope": "violations"},
   "device_file_path": {"text": "Een apparaatbestand wordt genoemd bij zijn pad onder /dev op de server, niet {$path}", "scope": "violations"},
   "device_not_listed": {"text": "{$server} heeft geen {$kind} {$device}; zijn lezing noemt wat hij heeft", "scope": "violations"},
   "device_held_by_server": {"text": "{$device} kan niet gegeven worden: {$why}", "scope": "violations"},
