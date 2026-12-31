@@ -42,6 +42,13 @@ final class BackupsOverHttps implements ConnectionRouter.Door {
     /** What the SSH server said last may still be on its way to a client when the server ended the connection. */
     private static final Duration LAST_WORDS_WITHIN = Duration.ofSeconds(10);
 
+    /**
+     * AIDEV-NOTE: TLS 1.2 alone. In 1.3 Java changes the keys after 137 GB, which one first backup reaches, and the
+     * openssl of macOS (LibreSSL) ends the connection there (measured 2026-12-31 with 3.4.3; 1.2 changes none). What
+     * is inside is SSH, whole by itself.
+     */
+    private static final String[] SPOKEN = {"TLSv1.2"};
+
     private final CertificateStore certificates;
     private final SSLContext tls;
 
@@ -88,6 +95,7 @@ final class BackupsOverHttps implements ConnectionRouter.Door {
         SSLSocket inside = (SSLSocket) this.tls.getSocketFactory().createSocket(client, consumed, true);
         SSLParameters asked = inside.getSSLParameters();
         asked.setApplicationProtocols(new String[]{ComputerBackups.PROTOCOL});
+        asked.setProtocols(SPOKEN);
         inside.setSSLParameters(asked);
         ScheduledJob late = runner.schedule(() -> Closeables.closeQuietly(client), HANDSHAKE_WITHIN.toMillis());
         try {

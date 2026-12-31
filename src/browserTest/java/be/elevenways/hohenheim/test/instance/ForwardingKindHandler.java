@@ -24,6 +24,7 @@ import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -88,6 +89,11 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     @Override
     public @NonNull Map<Integer, Map<String, Object>> listValues(@NonNull Collection<Integer> apps) {
         return this.real.listValues(apps);
+    }
+
+    @Override
+    public @NonNull List<RecordReadLines.Line> readLines(@NonNull Row app, @NonNull AccessContext access) {
+        return this.real.readLines(app, access);
     }
 
     @Override public @NonNull GitSourceLane gitSourceLane() { return this.real.gitSourceLane(); }

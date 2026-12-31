@@ -26,6 +26,7 @@ import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
@@ -225,6 +226,14 @@ public interface InstanceKindHandler extends InstanceKindInfo {
      */
     default @NonNull Map<Integer, Map<String, Object>> listValues(@NonNull Collection<Integer> apps) {
         return Map.of();
+    }
+
+    /**
+     * What a read of an app that runs nothing ({@link #runsNothing}) says of it in place of what a read says of a
+     * workload: its files, its stop and its own backups are no facts of such an app.
+     */
+    default @NonNull List<RecordReadLines.Line> readLines(@NonNull Row app, @NonNull AccessContext access) {
+        return List.of();
     }
 
     /**

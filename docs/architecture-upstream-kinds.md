@@ -269,6 +269,11 @@ gRPC and WebSockets. `InternalListenerRouter` consumes nothing and is what puts 
 HTTP port behind the same ingress when trusted peers are configured. All of these live in
 `server/proxy/`.
 
+A client that names `hohenheim-backup` as its protocol (ALPN) goes to neither: `BackupsOverHttps`, a
+`ConnectionRouter.Door`, ends its TLS and carries the SSH inside to the door of the computers that
+back up here (`ComputerBackupDoor.OVER_HTTPS`), while some server takes such backups. A site relayed by
+its name (`hohenheim:tls_passthrough`) comes first: its bytes are never ended here.
+
 Identity survives the loopback hop through `ConnectionIdentities`, keyed by the internal
 socket's ephemeral source address, so Undertow exchanges see the public source and
 destination. HTTP and pre-TLS routes share one immutable generation. QUIC/HTTP3 will

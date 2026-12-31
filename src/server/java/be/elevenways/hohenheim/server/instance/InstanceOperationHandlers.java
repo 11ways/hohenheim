@@ -111,6 +111,7 @@ import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * The handlers of the instance operations and their schedule placements, attached once per JVM.
@@ -461,8 +462,21 @@ public final class InstanceOperationHandlers {
         // lists them (plain ones with their values, secret ones as set) to whoever may read them. A game app's read
         // says its package's actions and its server's figures too (GameReads), to whoever reads the app. Its status is
         // said by its listed lines (LISTED), the read's and the list's alike.
-        RecordReadLines.register(InstanceModel.MODEL_ID, InstanceOperationHandlers.class, (keys, access) -> {
+        RecordReadLines.register(InstanceModel.MODEL_ID, InstanceOperationHandlers.class, (asked, access) -> {
             Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
+            Map<Boolean, List<Row>> byWorkload = KeyedRows.byText(Models.get(InstanceModel.class).find(),
+                InstanceModel.ID, asked).values().stream().flatMap(List::stream)
+                .collect(Collectors.partitioningBy(app -> !InstanceKinds.runsNothing(app)));
+            // An app that runs nothing says what its kind knows of it, and none of what follows.
+            for (Row app : byWorkload.get(false)) {
+                InstanceKindHandler handler = InstanceKinds.handlerOf(app);
+                if (handler != null) {
+                    lines.put(String.valueOf((Object) app.get(InstanceModel.ID)),
+                        new ArrayList<>(handler.readLines(app, access)));
+                }
+            }
+            List<Row> apps = byWorkload.get(true);
+            List<String> keys = apps.stream().map(app -> String.valueOf((Object) app.get(InstanceModel.ID))).toList();
             if (InstanceVariableOperations.LIST_VARIABLES.gate().admits(access)) {
                 for (String key : keys) {
                     lines.put(key, new ArrayList<>(List.of(new RecordReadLines.Line("variables", "list kind="
@@ -478,8 +492,6 @@ public final class InstanceOperationHandlers {
             }
             GameReads.lines(keys, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
-            List<Row> apps = KeyedRows.byText(Models.get(InstanceModel.class).find(), InstanceModel.ID, keys).values()
-                .stream().flatMap(List::stream).toList();
             boolean admin = HohenheimAccess.isAdmin(access);
             stopLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));

@@ -41,8 +41,10 @@ import be.elevenways.zenit.common.orm.RecordRef;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.http.ExternalUrls;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.sftp.server.SftpHostKeys;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -80,6 +82,9 @@ public final class ComputerBackups {
 
     /** How many connections the page shows. */
     private static final int SHOWN = 20;
+
+    /** How many of them a read tells an assistant. */
+    private static final int READ = 5;
 
     /** What a backup leaves free on the disk it goes to: every staging lane's reserve. */
     private static final long KEPT_FREE_BYTES = DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
@@ -506,6 +511,42 @@ public final class ComputerBackups {
             arrived, addressOf(), overHttps(), SftpHostKeys.fingerprint(),
             key == null ? null : key.get(SshKeyModel.FINGERPRINT),
             words(key == null ? "key_none" : "key_opens"));
+    }
+
+    /** @return what a read tells an assistant of a place: what its page shows, the newest connections alone */
+    static @NonNull List<RecordReadLines.Line> readLines(@NonNull Row place, @NonNull AccessContext access) {
+        ComputerBackupsView view = view(place, null, "", null, false, access::text);
+        List<RecordReadLines.Line> lines = new ArrayList<>();
+        view.facts().forEach(fact -> lines.add(new RecordReadLines.Line(fact.label(), fact.value())));
+        lines.add(new RecordReadLines.Line("size", access.text(view.used())));
+        if (view.silent() != null && view.silentSince() != null) {
+            lines.add(new RecordReadLines.Line("trouble", access.text(view.silent()) + " "
+                + access.text(view.silentSince())));
+        }
+        view.arrived().stream().limit(READ).forEach(line -> lines.add(new RecordReadLines.Line("connection",
+            access.text(line.when()) + ": " + access.text(line.arrived()))));
+        lines.add(new RecordReadLines.Line("computer key", (view.key() == null ? "" : view.key() + ". ")
+            + access.text(view.keyNote())));
+        lines.add(new RecordReadLines.Line("address for borg", view.address()));
+        if (view.overHttps() != null) {
+            lines.add(new RecordReadLines.Line("for borg over HTTPS, from anywhere", view.overHttps().replace("\n", "; ")));
+        }
+        if (view.hostKey() != null) {
+            lines.add(new RecordReadLines.Line("Hohenheim's SSH host key", view.hostKey()));
+        }
+        return lines;
+    }
+
+    /**
+     * Refuses, before anything is made, a new place no drive of its server has the room for.
+     *
+     * @param serverId null for the server Hohenheim runs on
+     */
+    public static void requireRoom(@Nullable Integer serverId, @NonNull Map<String, Object> settings) {
+        Row server = Models.get(HostModel.class).findById(HostModel.canonicalHostId(serverId));
+        if (server != null) {
+            roomFor(server, ComputerBackupsKind.limitMb(settings));
+        }
     }
 
     /** @return how full a place is of what it may hold */

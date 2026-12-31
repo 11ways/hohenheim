@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.instance.GuestNameServerChoice;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.instance.InstanceKindInfo;
@@ -718,21 +719,22 @@ final class PutOnlineHandlers {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put(ComputerBackupsKind.SIZE_LIMIT_GB.getName(), input.size_limit_gb());
         settings.put(ComputerBackupsKind.PRESENCE.getName(), input.presence());
-        // Before anything is made: a pool of drives without one that has the room refuses the form in words.
-        Row keeps = Models.get(HostModel.class).findById(HostModel.canonicalHostId(input.hostId()));
-        if (keeps != null) {
-            ComputerBackups.roomFor(keeps, ComputerBackupsKind.limitMb(settings));
-        }
+        ComputerBackups.requireRoom(input.hostId(), settings);
         Row place = Projects.createInto(input.projectId(), null, call.access(), null,
             InstanceTemplateOperations.PROJECT_ID.getName(), InstanceTemplateOperations.ENVIRONMENT_ID.getName(),
             () -> placedOfKind(call, input.name(), input.hostId(), ComputerBackupsKind.ID.toString(), settings, null));
         int instanceId = place.get(InstanceModel.ID);
+        openPlace(instanceId, InstanceOperationHandlers.triggerOf(call.surface()));
+        return instanceId;
+    }
+
+    /** Opens a place for backups just made; one that could not be opened stays, and its page says so. */
+    static void openPlace(int instanceId, @NonNull DeployTrigger trigger) {
         try {
-            new InstanceService().deploy(instanceId, InstanceOperationHandlers.triggerOf(call.surface()));
+            new InstanceService().deploy(instanceId, trigger);
         } catch (Violations | DomainRefusal notOpened) {
             Blast.log("PUT_ONLINE: the place", instanceId, "was not opened:", notOpened.getMessage());
         }
-        return instanceId;
     }
 
     /**

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.backup;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.instance.ComputerPresence;
 import be.elevenways.hohenheim.model.BackupConnectionModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -39,6 +40,7 @@ import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
@@ -208,6 +210,21 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             McpHttpSession.Answer ended = admin.call("app_computer_key_set", Map.of("code", code, "remove", true));
             assertThat(ended.error()).as("step 6: " + ended.text()).isFalse();
             assertThat(ComputerBackups.keyOf(placeId)).as("step 6: ended").isNull();
+
+            // 7. The same tools make a place, open, and read it as its page shows it: nothing of an app with a workload.
+            HostFixtures.giveLocalVolumeQuota();
+            McpHttpSession.Answer made = admin.call("app_computer_backups_set", Map.of("name", "Attic server",
+                "size_limit_gb", 40, "presence", ComputerPresence.USUALLY_ON.token()));
+            assertThat(made.error()).as("step 7: " + made.text()).isFalse();
+            Row attic = Models.get(InstanceModel.class).find().where(InstanceModel.NAME.eq("Attic server")).first();
+            assertThat(attic.get(InstanceModel.STATUS)).as("step 7: opened with it")
+                .isEqualTo(InstanceModel.STATUS_RUNNING);
+            String read = admin.call("read", Map.of("codes", List.of(String.valueOf((Object) RecordCodes.code(
+                InstanceModel.MODEL_ID, String.valueOf((Object) attic.get(InstanceModel.ID)),
+                TenantConduits.operator()))))).text();
+            assertThat(read).as("step 7: its state").contains("size: Nothing arrived yet, of 40 GB at most",
+                "computer key: No key opens this place yet", "address for borg: ssh://backup@", "Size limit, in GB: 40",
+                "Usually on").doesNotContain("variables:", "files:", "stops by:", "backups due:");
         } finally {
             FakeHostVolumes.uninstall();
             Row server = HohenheimSftp.localServer();

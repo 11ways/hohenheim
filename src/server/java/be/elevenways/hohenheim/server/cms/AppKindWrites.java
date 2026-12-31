@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -19,6 +20,8 @@ import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.api.ApiConduits;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.cms.KindSettingsWrites.Kind;
 import be.elevenways.hohenheim.server.instance.AppReach;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
@@ -112,7 +115,7 @@ public final class AppKindWrites {
         KindSettingsWrites.link(PROJECT, HohenheimMicrocopy.HELP.of("app_create_project"), ProjectModel.MODEL_ID,
             InstanceParts.PROJECT).onCreateOnly(),
         KindSettingsWrites.link(BACKUP_TARGET, HohenheimMicrocopy.HELP.of("app_backup_target"),
-            BackupTargetModel.MODEL_ID, InstanceModel.BACKUP_TARGET_ID),
+            BackupTargetModel.MODEL_ID, InstanceModel.BACKUP_TARGET_ID).onlyFor(kind -> !handler(kind).runsNothing()),
         KindSettingsWrites.link(ENVIRONMENT, HohenheimMicrocopy.HELP.of("app_environment"), EnvironmentModel.MODEL_ID,
             InstanceModel.ENVIRONMENT_ID),
         KindSettingsWrites.link(IMAGE_APP, HohenheimMicrocopy.HELP.of("app_image_app"), InstanceModel.MODEL_ID,
@@ -159,6 +162,8 @@ public final class AppKindWrites {
             AppKindWrites::templated));
 
     public static final Kind APPLICATION = declare(ApplicationKind.ID, ApplicationKind.SETTINGS_SCHEMA);
+    /** A place one computer backs up into: it runs nothing, so making it opens it too. */
+    public static final Kind COMPUTER_BACKUPS = declare(ComputerBackupsKind.ID, ComputerBackupsKind.SETTINGS_SCHEMA);
     public static final Kind DOCKER_CONTAINER = declare(DockerContainerKind.ID, DockerContainerKind.SETTINGS_SCHEMA);
     public static final Kind STATIC_SITE = declare(StaticSiteKind.ID, StaticSiteKind.SETTINGS_SCHEMA);
     public static final Kind SYSTEM_CONTAINER = declare(SystemContainerKind.ID, SystemContainerKind.SETTINGS_SCHEMA);
@@ -241,7 +246,7 @@ public final class AppKindWrites {
         }
     }
 
-    /** Creates the app through the operator's instance resource; nothing is deployed. */
+    /** Creates the app through the operator's instance resource; nothing is deployed, but a place for backups opens. */
     private static @NonNull Integer created(@NonNull Kind kind, OperationInput.@NonNull Values input,
                                             @NonNull AccessContext caller) {
         Map<String, Object> raw = APPS.created(kind, input);
@@ -252,10 +257,13 @@ public final class AppKindWrites {
         Map<String, Object> settings = RawValues.map(raw.get(InstanceModel.SETTINGS.getName()));
         raw.put(InstanceModel.SETTINGS.getName(), KindSettingsWrites.posted(kind.schema().getFields().values(),
             settings));
+        if (COMPUTER_BACKUPS == kind) ComputerBackups.requireRoom(RawValues.positiveInt(input.get(HOST)), settings);
         Panel panel = ApiConduits.adminPanel();
         Object key = KindSettingsWrites.speaking(LINKS.columns(),
             () -> ResourceWrites.create(panel, instances(panel), raw, caller));
-        return Integer.valueOf(String.valueOf(key));
+        int made = Integer.parseInt(String.valueOf(key));
+        if (COMPUTER_BACKUPS == kind) PutOnlineHandlers.openPlace(made, DeployTrigger.API);
+        return made;
     }
 
     /**
@@ -274,6 +282,9 @@ public final class AppKindWrites {
     private static @NonNull String changed(@NonNull Kind kind, @NonNull Row app, OperationInput.@NonNull Values input,
                                            @NonNull Set<String> sent, boolean turned,
                                            @NonNull AccessContext caller) {
+        if (turned && handler(kind.id()).runsNothing() != InstanceKinds.runsNothing(app)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computer_backups_not_turned"));
+        }
         Map<String, Object> before = InstanceResize.settingsOf(app);
         Map<String, Object> raw = new LinkedHashMap<>();
         List<String> written = new ArrayList<>();

@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.proxy.ProxyProtocolV2;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TlsCertificateTest;
@@ -122,7 +123,6 @@ class ComputerBackupsLiveTest {
         Integer httpsBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.HTTPS_PORT);
         ProxyServer web = null;
         Row certificate = null;
-        Row ban = null;
         List<SecurityEvent> events = new CopyOnWriteArrayList<>();
         // The ones of this journey's own far addresses: the served app has visitors too.
         SecurityEventSink told = event -> {
@@ -280,27 +280,28 @@ class ComputerBackupsLiveTest {
                 assertThat(far.get(BackupConnectionModel.ADDRESS)).as("step 8b: from where it came").isEqualTo(HOTEL);
                 assertThat(events).as("step 8b: nobody is known at a hotel for it").isEmpty();
 
-                // Its key opens no files there and no other sign-in; one that was tried so is a failed sign-in, and a
-                // ban of SSH holds at this door too.
+                // Its key opens no files there and no other sign-in. One that was tried so is a failed sign-in, which
+                // SSH is closed for a while over, and so is this door.
                 String over = "eval ssh ${BORG_RSH#ssh} -p " + hotel.getLocalPort();
                 assertThat(this.on(lines + over + " -s backup@localhost sftp </dev/null").code())
                     .as("step 8b: no files").isNotZero();
                 assertThat(events).as("step 8b: it did sign in").isEmpty();
                 assertThat(this.on(lines + over + " jelle.ap1@localhost </dev/null").code())
                     .as("step 8b: a login of the port's own").isEqualTo(255);
-                assertThat(this.on(lines + over + " -F /dev/null -i /root/other -o IdentitiesOnly=yes"
-                    + " -o StrictHostKeyChecking=no -o BatchMode=yes backup@localhost </dev/null").code()).as("step 8b: a key nobody gave a place").isEqualTo(255);
-                Poll.until("each is told", Duration.ofSeconds(5), () -> events.stream()
-                    .filter(event -> BanScope.SSH_UNKNOWN_NAME.equals(event.type())).count() >= 2);
-                assertThat(events).as("step 8b: two guesses, each counted as one at SSH").extracting(SecurityEvent::type)
-                    .containsExactlyInAnyOrder(SecurityEventTypes.AUTH_LOGIN_FAILED, SecurityEventTypes.AUTH_LOGIN_FAILED,
-                        BanScope.SSH_UNKNOWN_NAME, BanScope.SSH_UNKNOWN_NAME);
-                ban = Models.get(BanModel.class).createEmptyRow();
-                ban.set(BanModel.IP, HOTEL);
-                ban.set(BanModel.SCOPE, BanScope.SSH.token());
-                ban.set(BanModel.REASON, "guessed at SSH");
-                Models.get(BanModel.class).save(ban);
-                assertThat(this.on(lines + "borg list").code()).as("step 8b: banned from SSH").isNotZero();
+                Poll.until("SSH is closed to it", Duration.ofSeconds(5),
+                    () -> BanService.INSTANCE.isBannedFromSsh(HOTEL));
+                assertThat(events).as("step 8b: told as one at SSH").extracting(SecurityEvent::type)
+                    .containsExactlyInAnyOrder(SecurityEventTypes.AUTH_LOGIN_FAILED, BanScope.SSH_UNKNOWN_NAME);
+                known = this.connections().size();
+                assertThat(this.on(lines + "borg list").code()).as("step 8b: nor its own key opens it").isNotZero();
+                assertThat(this.connections()).as("step 8b: it never came to the place").hasSize(known);
+            }
+            try (ServerSocket cafe = cameFrom("203.0.113.11", web.getHttpsAddress().getPort())) {
+                assertThat(this.on(linesFor(cafe) + "eval ssh ${BORG_RSH#ssh} -p " + cafe.getLocalPort()
+                    + " -F /dev/null -i /root/other -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o BatchMode=yes"
+                    + " backup@localhost </dev/null").code()).as("step 8b: a key nobody gave a place").isEqualTo(255);
+                Poll.until("it is counted", Duration.ofSeconds(5),
+                    () -> BanService.INSTANCE.isBannedFromSsh("203.0.113.11"));
             }
 
             // 9. The account of whoever connected it closed: told so. Lost or stolen: the backup that arrives now is cut,
@@ -346,8 +347,8 @@ class ComputerBackupsLiveTest {
             if (certificate != null) {
                 Models.get(CertificateModel.class).delete(certificate);
             }
-            if (ban != null) {
-                Models.get(BanModel.class).delete(ban);
+            for (String guesser : List.of(HOTEL, "203.0.113.11")) {
+                BanService.INSTANCE.blockingNow(guesser).forEach(ban -> Models.get(BanModel.class).delete(ban));
             }
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, httpBefore);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTPS_PORT, httpsBefore);

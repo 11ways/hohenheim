@@ -30,9 +30,11 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.validator.Range;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -123,6 +125,10 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
 
     @Override public @NonNull Map<Integer, Map<String, Object>> listValues(@NonNull Collection<Integer> places) {
         return ComputerBackups.listValues(places);
+    }
+
+    @Override public @NonNull List<RecordReadLines.Line> readLines(@NonNull Row place, @NonNull AccessContext access) {
+        return ComputerBackups.readLines(place, access);
     }
 
     @Override public int defaultFootprintMb(@NonNull Map<String, Object> settings) { return 0; }
