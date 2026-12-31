@@ -95,7 +95,15 @@ final class HohenheimRecordActionTools {
             .route(KerberosKdcOperations.LOAD_DUMP, HohenheimRecordActionTools::loaded, ACT, LOAD)
             .route(KerberosKdcOperations.EXPORT_KEYTAB, HohenheimRecordActionTools::keytabKept, ACT, KEYTAB)
             .build();
-        return List.of(pause, media, webhook, link, deploys, certificate, kerberos);
+        // The key of the computer that backs up into a place here: given, or ended for one that is lost or stolen.
+        McpHostTool computerKey = McpCodeTool.builder("app_computer_key_set",
+                HohenheimTools.words("mcp_tool_app_computer_key_set"), HohenheimTools.destroys())
+            .code(HohenheimTools.words("mcp_code_app_computer_key_set"))
+            .flag(REMOVE, HohenheimTools.words("mcp_computer_key_remove"))
+            .route(InstanceOperations.CONNECT_COMPUTER, null, REMOVE, "false")
+            .route(InstanceOperations.DISCONNECT_COMPUTER, null, REMOVE, "true")
+            .build();
+        return List.of(pause, media, webhook, link, deploys, certificate, kerberos, computerKey);
     }
 
     /** @return the principals the loaded database holds, and whether the app took the dumped KDC's master key */

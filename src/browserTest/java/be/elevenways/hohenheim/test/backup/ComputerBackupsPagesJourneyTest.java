@@ -12,6 +12,13 @@ import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.time.Now;
@@ -29,9 +36,11 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,6 +54,9 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
 
     private static final Path SHOTS = Path.of("build", "computer-backups-screenshots");
     private static final String KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+
+    private static final String OTHER_KEY =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHzlvi/wnoGhAUqCXAVwaPqIQR7bpDx1Dapg1AFCStsE replacement";
 
     @Test
     void aServerTakesBackupsAPlaceIsMadeAndItsComputerConnected() throws Exception {
@@ -182,6 +194,20 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
                 new Locator.GetByRoleOptions().setName("Lost or stolen")).click();
             page.locator("[data-computer-connect]").waitFor();
             assertThat(ComputerBackups.keyOf(placeId)).as("step 5: no key opens it").isNull();
+
+            // 6. An assistant gives the computer that replaces it its key, and ends it, by one tool.
+            McpHttpSession admin = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
+                HohenheimMcpModule.SERVER_NAME)), URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            String code = String.valueOf((Object) RecordCodes.code(InstanceModel.MODEL_ID, String.valueOf(placeId),
+                TenantConduits.operator()));
+            McpHttpSession.Answer given = admin.call("app_computer_key_set", Map.of("code", code, "public_key",
+                OTHER_KEY));
+            assertThat(given.error()).as("step 6: " + given.text()).isFalse();
+            assertThat(ComputerBackups.keyOf(placeId)).as("step 6: it opens the place").isNotNull();
+            McpHttpSession.Answer ended = admin.call("app_computer_key_set", Map.of("code", code, "remove", true));
+            assertThat(ended.error()).as("step 6: " + ended.text()).isFalse();
+            assertThat(ComputerBackups.keyOf(placeId)).as("step 6: ended").isNull();
         } finally {
             FakeHostVolumes.uninstall();
             Row server = HohenheimSftp.localServer();
