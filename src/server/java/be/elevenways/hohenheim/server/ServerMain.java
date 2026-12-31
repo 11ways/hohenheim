@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.types.ProteusRealmOptInTargets;
+import be.elevenways.hohenheim.server.backup.borg.BorgAhead;
 import be.elevenways.hohenheim.server.build.SandboxedBuilds;
 import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
@@ -339,6 +340,9 @@ public class ServerMain {
         // This start's own first judgement of every app, so an app that never stopped reads running in seconds: the
         // task's boot run is shared with a start moments before (a deploy starts twice) and may be left out.
         recover(ReconcileInstanceStatus::askAfterStart);
+        // Borg on every server computers back up to, for the same reason: an update may bring another one, and the boot
+        // run of the sweep that keeps it may be left out. Builds in the background.
+        recover(BorgAhead::everywhere);
         // Every shared folder enters its machine's ledger of group numbers with its own number, which a helper older
         // than 23 never wrote, so another installation's claim passes its number by; SettleSharedGroups asks again
         // daily. Asks each server's helper: off the boot thread.
