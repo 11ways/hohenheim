@@ -177,6 +177,10 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             page.setViewportSize(width, 900);
             assertThat(((Number) page.evaluate("() => document.documentElement.scrollWidth - innerWidth")).intValue())
                 .as("%s at %s px: nothing past the edge", name, width).isLessThanOrEqualTo(0);
+            assertThat(((Number) page.evaluate("() => [...document.querySelectorAll("
+                + "'[data-computer-backups] :is(pl-table-head, pl-table-cell, pl-button)')].filter(part => "
+                + "part.getBoundingClientRect().right > part.closest('pl-card').getBoundingClientRect().right - 1)"
+                + ".length")).intValue()).as("%s at %s px: nothing past its card", name, width).isZero();
             Path file = SHOTS.resolve(name + "-" + width + ".png");
             if (part != null) {
                 part.screenshot(new Locator.ScreenshotOptions().setPath(file));
