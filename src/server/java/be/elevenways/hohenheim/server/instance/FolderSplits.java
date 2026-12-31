@@ -79,6 +79,23 @@ public final class FolderSplits {
         return !openOf(instanceId).isEmpty();
     }
 
+    /**
+     * @param now the instant a split nothing serves is judged by: one just begun is still being filled
+     * @return every app's splits that wait for a person: the app reads the new volume and nobody kept or undid it, or
+     *         it reads the folder still though an hour passed since the split was last worked on
+     */
+    public static @NonNull List<Row> waiting(@NonNull Instant now) {
+        return Models.get(FolderSplitModel.class).find().all().stream().filter(split ->
+            split.get(FolderSplitModel.SERVES_SINCE) != null
+                || !lastWorkedOn(split).isAfter(now.minus(Duration.ofHours(1)))).toList();
+    }
+
+    /** @return when the split's record was last written */
+    public static @NonNull Instant lastWorkedOn(@NonNull Row split) {
+        Instant updated = split.get(FolderSplitModel.UPDATED_AT);
+        return updated != null ? updated : Objects.requireNonNull((Instant) split.get(FolderSplitModel.CREATED_AT));
+    }
+
     /** @return the open split that made this volume, null for none */
     public static @Nullable Row openFor(@NonNull Row volume) {
         String name = volume.get(InstanceVolumeModel.NAME);

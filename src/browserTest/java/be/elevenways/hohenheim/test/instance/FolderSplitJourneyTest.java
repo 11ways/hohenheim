@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.FolderSplitModel;
@@ -10,9 +11,11 @@ import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.FolderSplits;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.VolumeDeclarationOperations;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -23,6 +26,7 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -33,6 +37,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 
@@ -92,6 +97,12 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             ApplicationReleases.converge(app, Map.of());
             int first = serving(app);
 
+            // 0. A backup of an app made from an image says that, not that something differs.
+            assertThat(refusal(() -> new InstanceBackups().backupNow(app, null,
+                new LocalDiskStorageAdapter(Files.createTempDirectory("hh-split-vault")))))
+                .as("step 0: what is the matter").contains("made from an image or a repository")
+                .doesNotContain("differs");
+
             // 1. Refused before anything is made: storage that shares no files, naming the room; a link in the folder.
             FakeHostVolumes.UNSHARED.add(data.get(InstanceVolumeModel.HOST_PATH));
             assertThat(refusal(() -> FolderSplits.split(data, BELOW, "content", null, DeployTrigger.MANUAL)))
@@ -110,6 +121,9 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
                 .as("step 2: told").isNotNull();
             assertThat(List.of(serving(app), daemon.isRunning(FakeDockerDaemon.handleOf(first)),
                 FolderSplits.anyOpen(app))).as("step 2: v1 serves again").containsExactly(first, true, true);
+            assertThat(owed(app)).as("step 2: just worked on, nobody is asked yet").isEmpty();
+            assertThat(FolderSplits.waiting(Now.instant().plus(Duration.ofHours(2)))).as("step 2: later somebody is")
+                .anyMatch(split -> split.get(FolderSplitModel.INSTANCE_ID).equals(app));
             assertThat(refusal(() -> VolumeDeclarationOperations.destroy(data)))
                 .as("step 2: neither side can be deleted meanwhile").contains("is being split off");
 
@@ -142,6 +156,13 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             assertThat(McpCalls.readLines(InstanceVolumeModel.MODEL_ID, content.get(InstanceVolumeModel.ID),
                 TenantConduits.operator()).get("split")).as("step 3: its read").contains("the way back");
 
+            assertThat(owed(app)).as("step 3: THE ASSERTION, the dashboard asks for a word, leading to the volume")
+                .singleElement().satisfies(item -> {
+                    assertThat(item.target().toUrl()).contains("/instance-volumes/" + content.get(
+                        InstanceVolumeModel.ID));
+                    assertThat(say(item.detail())).contains("since").contains("keep the split").contains("undo it");
+                });
+
             // 4. The roll back gives the old folder what only the volume got, over no file there.
             drained();
             write(split.resolve("dd/four"), "four");
@@ -172,6 +193,7 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             assertThat(say(FolderSplits.keep(volume(app), true))).as("step 6: kept")
                 .contains("4 files of the old folder").contains("still hold the old folder until");
             assertThat(files(old)).as("step 6: emptied").isEmpty();
+            assertThat(owed(app)).as("step 6: nothing is owed").isEmpty();
             assertThat(Files.isDirectory(old)).as("step 6: itself the mount point").isTrue();
             assertThat(files(split)).as("step 6: the volume whole").containsExactly("aa/one", "bb/two", "cc/three");
             assertThat(ReleaseEngine.newestRetired(app)).as("step 6: no release reads the old folder").isNull();
@@ -317,6 +339,13 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
         app.set(InstanceModel.SETTINGS, settings(tag));
         Models.get(InstanceModel.class).save(app);
         return app.get(InstanceModel.ID);
+    }
+
+    /** @return the dashboard's lines about the app's open splits */
+    private static List<AttentionItem> owed(int appId) {
+        String name = Models.get(InstanceModel.class).findById(appId).get(InstanceModel.NAME);
+        return AttentionCollector.collect().stream().filter(item -> item.title().key().equals("folder_split_open")
+            && say(item.title()).contains(name)).toList();
     }
 
     private static void setSettings(int appId, String tag) {

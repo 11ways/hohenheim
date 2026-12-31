@@ -4738,9 +4738,11 @@ public final class InstanceBackups {
      */
     private static ReleaseEngine.@NonNull SourceIdentity requireCoherentApplication(Row owner, Resolved serving) {
         ReleaseEngine.SourceIdentity desired = servingSource(owner, serving.row());
-        ReleaseComparison compared = desired == null ? new ReleaseComparison(null,
-                List.of(HohenheimMicrocopy.DEPLOYMENTS.of("release_differs_source")))
-            : ReleaseComparison.of(owner, serving.row(), desired);
+        if (desired == null) {
+            // Nothing need differ: it serves an image, or a build of a repository its record names no longer.
+            throw HohenheimViolations.instanceRefusal("instance_backup_no_program", owner, null);
+        }
+        ReleaseComparison compared = ReleaseComparison.of(owner, serving.row(), desired);
         ReleaseEngine.SourceIdentity made = compared.made();
         if (made == null) {
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_backup_release_differs", owner,

@@ -193,6 +193,7 @@ public final class AttentionCollector {
             InstanceAttention.unscheduledApps(items);
             InstanceAttention.instancesLowOnDisk(items);
             InstanceAttention.restoredAppsWaiting(items);
+            SplitAttention.open(items, Now.instant());
             MemoryAttention.appMemory(items);
             MemoryAttention.killedForMemory(items);
             InstanceAttention.failedCertificateHandOvers(items);
