@@ -3828,11 +3828,14 @@ class InstanceBackupsTest {
             Row photos = InstanceVolumes.declare(liveId, "photos", "/photos", null, false);
             photos.set(InstanceVolumeModel.WRITE_ONCE, true);
             Models.get(InstanceVolumeModel.class).save(photos);
+            Long archived = InstanceVolumes.usedBytesAll(liveId, hostName);
             InstanceVolumes.mountsFor(liveId, hostName, null);
             Path album = storage.directoryOf(hostName, InstanceVolumes.hostPathFor(liveId, "photos"));
             write(album.resolve("2026/12/aa11"), "first photo");
             write(album.resolve("2026/12/bb22"), "other photo");
             write(album.resolve("empty"), "");
+            assertThat(InstanceVolumes.usedBytesAll(liveId, hostName))
+                .as("step 7b: they ask no room where the archive is built").isEqualTo(archived);
             int firstPhotos = backups.backupNow(liveId, targetId, target);
             write(album.resolve("2026/12/cc33"), "third photo");
             //     A second name of a file is a file of its own there, never a link the archive's reader leaves out.

@@ -2301,13 +2301,14 @@ public final class InstanceVolumes {
     }
 
     /**
-     * What every declared volume of an owner holds on its host now, read without touching it: what a backup's room
-     * check judges before anything stops.
+     * What the folders of an owner held by copies ({@link #keptFor}) hold on its host now, read without touching them:
+     * what the room check of a backup, a copy or a move judges before anything stops. A folder that is not kept, or
+     * whose files never change and are sent one by one, takes no room where the archive is built.
      *
      * @return the bytes they hold together, null when the host cannot count one of them
      */
     public static @Nullable Long usedBytesAll(int ownerInstanceId, @NonNull String serverName) {
-        List<Row> declared = declaredFor(ownerInstanceId);
+        List<Row> declared = keptFor(ownerInstanceId);
         if (declared.isEmpty()) {
             return 0L;
         }
