@@ -29348,7 +29348,7 @@
   "arrived_refused": {"text": "Geweigerd, van {$address}", "scope": "computer_backups"},
   "arrived_key_ended": {"text": "Geweigerd, van {$address}: de sleutel was beëindigd", "scope": "computer_backups"},
   "nothing_yet": {"text": "Er is nog geen back-up aangekomen.", "scope": "computer_backups"},
-  "cannot_open": {"text": "Hohenheim kan deze back-ups niet openen en kent geen bestandsnaam eruit: de wachtwoordzin staat op de computer. Dit is wat aankwam, niet of een back-up klaar is.", "scope": "computer_backups"},
+  "cannot_open": {"text": "Hohenheim kan deze back-ups niet openen en kent geen bestandsnaam eruit: de wachtwoordzin staat op de computer. Aangekomen is wat Hohenheim zag; de rest is wat de computer meldde.", "scope": "computer_backups"},
   "computer_key": {"text": "De sleutel van de computer", "scope": "computer_backups"},
   "key_none": {"text": "Nog geen sleutel opent deze plaats: verbind de computer.", "scope": "computer_backups"},
   "key_opens": {"text": "Opent deze plaats en niets anders.", "scope": "computer_backups"},

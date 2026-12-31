@@ -162,7 +162,7 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             this.shoot("connect-steps", null);
 
             // 3c. Somebody who runs Borg himself pastes the key instead.
-            this.open(page.url().replaceAll("[?#].*", "") + "?connect=1");
+            this.open(URI.create(page.url()).getPath() + "?connect=1");
             page.getByRole(AriaRole.TAB, new Page.GetByRoleOptions().setName("I already use Borg")).click();
             this.shoot("connect-own", null);
             page.locator("[data-computer-connect] textarea").fill(KEY + " jelle@thinkpad");
@@ -172,8 +172,8 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
 
             // 4. What arrived; nine days without another, and the page says so.
             int placeId = place.get(InstanceModel.ID);
-            Row arrived = Models.get(BackupPlaceModel.class).createEmptyRow();
-            arrived.set(BackupPlaceModel.INSTANCE_ID, placeId);
+            Row arrived = Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(placeId))
+                .first();
             arrived.set(BackupPlaceModel.HELD_BYTES, 61_300_000_000L);
             arrived.set(BackupPlaceModel.LAST_BACKUP_AT, Now.instant().minus(Duration.ofDays(9)));
             Models.get(BackupPlaceModel.class).save(arrived);
@@ -186,6 +186,8 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             connection.set(BackupConnectionModel.EXIT_CODE, 0);
             connection.set(BackupConnectionModel.HELD_BYTES, 61_300_000_000L);
             connection.set(BackupConnectionModel.ADDED_BYTES, 61_300_000_000L);
+            connection.set(BackupConnectionModel.TOLD, BackupConnectionModel.Told.FINISHED.token());
+            connection.set(BackupConnectionModel.TOLD_FILES, 48_213L);
             Models.get(BackupConnectionModel.class).save(connection);
             String placePage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, placeId,
                 RecordOverview.SLUG).toUrl();
@@ -295,7 +297,9 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             assertThat(((Number) page.evaluate("() => document.documentElement.scrollWidth - innerWidth")).intValue())
                 .as("%s at %s px: nothing past the edge", name, width).isLessThanOrEqualTo(0);
             assertThat(((Number) page.evaluate("() => [...document.querySelectorAll("
-                + "'[data-computer-backups] :is(pl-table-head, pl-table-cell, pl-button)')].filter(part => "
+                + "'[data-computer-backups] :is(pl-table-head, pl-table-cell, pl-button)')]"
+                // A stacked table keeps its head for a screen reader alone.
+                + ".filter(part => !(innerWidth < 768 && part.matches('pl-table-head'))).filter(part => "
                 + "part.getBoundingClientRect().right > part.closest('pl-card').getBoundingClientRect().right - 1)"
                 + ".length")).intValue()).as("%s at %s px: nothing past its card", name, width).isZero();
             Path file = SHOTS.resolve(name + "-" + width + ".png");

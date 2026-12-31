@@ -19,15 +19,17 @@
         <pl-card data-computer-steps={% shown.finished ? "finished" : "waits" %}>
             <pl-card-header><pl-card-title>{{ t("what_happened") }}</pl-card-title></pl-card-header>
             <pl-card-content>
-                <pl-timeline variant="log" aria-live="polite">
+                <pl-timeline aria-live="polite">
                     {% each shown.steps as step %}
                     <pl-timeline-item variant="success">
+                        <pl-icon slot="icon" name="circle-check"></pl-icon>
                         <pl-timeline-title>{{ step.title }}</pl-timeline-title>
                         <pl-timeline-description>{{ step.detail }}</pl-timeline-description>
                     </pl-timeline-item>
                     {% /each %}
                     {% if shown.waits != null %}
                     <pl-timeline-item>
+                        <pl-spinner slot="icon" size="sm"></pl-spinner>
                         <pl-timeline-title>{{ shown.waits }}</pl-timeline-title>
                         <pl-timeline-description>{{ shown.waitsFor }}</pl-timeline-description>
                     </pl-timeline-item>

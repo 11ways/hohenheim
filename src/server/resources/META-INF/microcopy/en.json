@@ -29348,7 +29348,7 @@
   "arrived_refused": {"text": "Refused, from {$address}", "scope": "computer_backups"},
   "arrived_key_ended": {"text": "Refused, from {$address}: its key was ended", "scope": "computer_backups"},
   "nothing_yet": {"text": "No backup arrived yet.", "scope": "computer_backups"},
-  "cannot_open": {"text": "Hohenheim cannot open these backups or name a file in them: the passphrase is on the computer. This is what arrived, not whether a backup finished.", "scope": "computer_backups"},
+  "cannot_open": {"text": "Hohenheim cannot open these backups or name a file in them: the passphrase is on the computer. Arrived is what Hohenheim saw; the rest is what the computer told.", "scope": "computer_backups"},
   "computer_key": {"text": "The computer's key", "scope": "computer_backups"},
   "key_none": {"text": "No key opens this place yet: connect the computer.", "scope": "computer_backups"},
   "key_opens": {"text": "Opens this place and nothing else.", "scope": "computer_backups"},
