@@ -273,7 +273,8 @@ class ComputerBackupsLiveTest {
             known = this.connections().size();
             try (ServerSocket hotel = cameFrom(HOTEL, web.getHttpsAddress().getPort())) {
                 String lines = linesFor(hotel);
-                this.on(lines + "borg create ::far ~/files", 0);
+                // Its own file alone: what step 9 sends slowly must not be here yet.
+                this.on(lines + "borg create ::far ~/files/far", 0);
                 this.settled(known + 1);
                 Row far = this.connections().getLast();
                 assertThat(far.get(BackupConnectionModel.OUTCOME)).as("step 8b: a backup").isEqualTo("served");

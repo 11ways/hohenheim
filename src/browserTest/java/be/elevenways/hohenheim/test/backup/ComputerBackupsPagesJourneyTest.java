@@ -212,6 +212,8 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             assertThat(ComputerBackups.keyOf(placeId)).as("step 6: ended").isNull();
 
             // 7. The same tools make a place, open, and read it as its page shows it: nothing of an app with a workload.
+            // Its pages looked at the real machine meanwhile, which neither measures memory nor has such storage here.
+            HostFixtures.makeLocalPlaceable(4096);
             HostFixtures.giveLocalVolumeQuota();
             McpHttpSession.Answer made = admin.call("app_computer_backups_set", Map.of("name", "Attic server",
                 "size_limit_gb", 40, "presence", ComputerPresence.USUALLY_ON.token()));
@@ -223,8 +225,8 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
                 InstanceModel.MODEL_ID, String.valueOf((Object) attic.get(InstanceModel.ID)),
                 TenantConduits.operator()))))).text();
             assertThat(read).as("step 7: its state").contains("size: Nothing arrived yet, of 40 GB at most",
-                "computer key: No key opens this place yet", "address for borg: ssh://backup@", "Size limit, in GB: 40",
-                "Usually on").doesNotContain("variables:", "files:", "stops by:", "backups due:");
+                "computer key: No key opens this place yet", "address for borg: ssh://backup@", "in GB): 40",
+                "presence (This computer is): usually_on").doesNotContain("variables:", "files:", "stops by:", "backups due:");
         } finally {
             FakeHostVolumes.uninstall();
             Row server = HohenheimSftp.localServer();
