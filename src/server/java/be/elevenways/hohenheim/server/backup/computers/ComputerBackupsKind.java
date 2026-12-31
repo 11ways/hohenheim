@@ -36,6 +36,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -136,8 +137,17 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
     @Override public @NonNull Set<String> supportedRuntimes() { return Set.of(HostModel.RUNTIME_DOCKER); }
 
     @Override public @NonNull InstanceRuntime runtimeFor(@NonNull String serverName) {
-        return new NothingRuntime(instanceId -> BorgPlaceServe.release(instanceId, serverName),
-            () -> BorgPlaceServe.requireAnswers(serverName));
+        return new NothingRuntime(new NothingRuntime.Release() {
+            @Override
+            public void takeAgain(int instanceId) {
+                BorgPlaceServe.takeAgain(instanceId);
+            }
+
+            @Override
+            public void release(int instanceId) throws IOException {
+                BorgPlaceServe.release(instanceId, serverName);
+            }
+        }, () -> BorgPlaceServe.requireAnswers(serverName));
     }
 
     @Override

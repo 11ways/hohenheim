@@ -130,10 +130,11 @@ class ComputerBackupsLiveTest {
             assertThat(this.on("ssh $SSH -p $P backup@127.0.0.1 borg </dev/null").code()).as("step 2: a stranger's key")
                 .isEqualTo(255);
             ComputerBackups.connect(app, owner, this.on("cat ~/key.pub", 0).said());
+            this.on("ssh $SSH -p $P backup@127.0.0.1 borg </dev/null");
             this.on("borg init -e repokey $R && borg create $R::one ~/files", 0);
-            this.settled(2);
-            // Its beginning put nothing in it yet, so it is no backup; the one after it is.
-            assertThat(this.outcomes()).as("step 2").containsExactly("looked", "served");
+            this.settled(3);
+            // Whoever only looked at the empty place, and its beginning, put nothing in it; the one after that did.
+            assertThat(this.outcomes()).as("step 2").containsExactly("looked", "looked", "served");
             assertThat(this.page(app).arrived()).as("step 2: what its page lists").hasSize(1);
             // The status sweep takes the place's own word and doubts nothing of the server it stands on.
             new InstanceStatusReconciler().sweep();
@@ -144,10 +145,10 @@ class ComputerBackupsLiveTest {
 
             // 3. A second one adds only what changed; a removal, its compact too, frees nothing.
             this.on("echo changed > ~/files/note && borg create $R::two ~/files", 0);
-            this.settled(3);
+            this.settled(4);
             assertThat(this.held() - first).as("step 3: only the change").isBetween(1L, MB);
             this.on("borg delete $R::one && borg compact $R", 0);
-            this.settled(5);
+            this.settled(6);
             assertThat(this.held()).as("step 3: nothing is freed").isGreaterThan(first);
 
             // 4. Past its limit a backup is refused by Borg and what is there stays; under a higher one it goes on (5).
@@ -169,7 +170,7 @@ class ComputerBackupsLiveTest {
             assertThat(last).as("step 3: the last backup is known").isNotNull();
             this.slow("video");
             this.on("kill -9 -$(cat /tmp/pid)", 0);
-            this.settled(6);
+            this.settled(7);
             Row vanished = this.connections().getLast();
             assertThat(vanished.get(BackupConnectionModel.OUTCOME)).as("step 5: it was not whole").isEqualTo("cut_off");
             assertThat(vanished.get(BackupConnectionModel.ADDED_BYTES)).as("step 5: what arrived of it")
@@ -180,11 +181,11 @@ class ComputerBackupsLiveTest {
             //     it is no backup either. Then one goes through.
             this.slow("video");
             this.on("kill -9 $(cat /tmp/pid)", 0);
-            this.settled(7);
+            this.settled(8);
             assertThat(this.outcomes().getLast()).as("step 5b: not taken for a backup").isEqualTo("cut_off");
             assertThat(this.lastBackup()).as("step 5b: the last one is the one before").isEqualTo(last);
             this.on("rm -rf ~/.cache/borg/*/lock.* && borg create --lock-wait 5 $R::video ~/files", 0);
-            this.settled(8);
+            this.settled(9);
             Row good = this.connections().getLast();
             assertThat(good.get(BackupConnectionModel.OUTCOME)).as("step 5b: finished").isEqualTo("served");
             assertThat(good.get(BackupConnectionModel.EXIT_CODE)).as("step 5b: it ended well").isZero();
@@ -195,7 +196,7 @@ class ComputerBackupsLiveTest {
             // 6. Asked for anything else than Borg's own talk, it is Borg that answers, on this place alone.
             assertThat(this.on("ssh $SSH -p $P backup@127.0.0.1 'cat /etc/passwd' </dev/null").said())
                 .as("step 6: no command of the computer's runs").doesNotContain("root:");
-            this.settled(9);
+            this.settled(10);
             assertThat(this.outcomes().getLast()).as("step 6: it only looked").isEqualTo("looked");
 
             // 7. While a backup arrives another connection of the computer is told so, and a second server that starts

@@ -86,6 +86,15 @@ public final class BorgPlaceServe implements SshProgram {
     /** The conversation each place has now, in this process. */
     private static final ConcurrentMap<Integer, Serving> OPEN = new ConcurrentHashMap<>();
 
+    /**
+     * When a place was let go of ({@link #release}): what comes between that and the record saying so is turned away,
+     * or it would write into a folder that is being moved or removed.
+     */
+    private static final ConcurrentMap<Integer, Instant> LET_GO = new ConcurrentHashMap<>();
+
+    /** How long that stands, should the stop never come to be recorded. */
+    private static final Duration LET_GO_FOR = Duration.ofMinutes(1);
+
     /** What carries each client's bytes; a stop of Hohenheim ends them, and with them each helper's input. */
     private static final JobRunnerGroup.Member FEEDS =
         RuntimeJobs.GROUP.member("borg-place", JobRunnerGroup.StopMode.CANCEL);
@@ -178,6 +187,21 @@ public final class BorgPlaceServe implements SshProgram {
      * @throws IOException when it is not certain that nothing writes into its folder any more
      */
     public static void release(int instanceId, @NonNull String serverName) throws IOException {
+        LET_GO.put(instanceId, Now.instant());
+        try {
+            endAll(instanceId, serverName);
+        } catch (IOException uncertain) {
+            LET_GO.remove(instanceId);
+            throw uncertain;
+        }
+    }
+
+    /** Takes connections of a place again: it was started. */
+    public static void takeAgain(int instanceId) {
+        LET_GO.remove(instanceId);
+    }
+
+    private static void endAll(int instanceId, @NonNull String serverName) throws IOException {
         Serving serving = OPEN.get(instanceId);
         if (serving != null) {
             serving.cut();
@@ -238,6 +262,10 @@ public final class BorgPlaceServe implements SshProgram {
             return this.turnAway(channel, "refused_busy");
         }
         try {
+            Instant letGo = LET_GO.get(this.instanceId);
+            if (letGo != null && letGo.isAfter(Now.instant().minus(LET_GO_FOR))) {
+                return this.turnAway(channel, "refused_stopped");
+            }
             return switch (this.admission.get()) {
                 case Admission.Admitted admitted -> {
                     this.place = admitted.place();
@@ -306,7 +334,7 @@ public final class BorgPlaceServe implements SshProgram {
         return !received.whole() || received.exitCode() == null ? LATER : received.exitCode();
     }
 
-    /** Ends every helper of the place that is not a conversation of this process ({@link #OPEN}), but an earlier one's. */
+    /** Ends every helper of the place: asked while no conversation of this process has one, so they are an earlier one's. */
     private static void endLeft(@NonNull DockerClient docker, int instanceId) throws IOException {
         for (Object entry : docker.listContainers(true)) {
             if (entry instanceof Map<?, ?> found && found.get("Labels") instanceof Map<?, ?> labels
@@ -404,8 +432,8 @@ public final class BorgPlaceServe implements SshProgram {
             String[] said = new String(docker.getArchiveFile(name, RECEIVED, 1024), StandardCharsets.UTF_8)
                 .strip().split(" ");
             if (said.length == 4) {
-                id = said[0];
-                bytes = Long.valueOf(said[1]);
+                id = "-".equals(said[0]) ? null : said[0];
+                bytes = "-".equals(said[1]) ? null : Long.valueOf(said[1]);
                 wrote = Wrote.ofWord(said[2]);
                 added = Long.valueOf(said[3]);
             }

@@ -25,8 +25,10 @@ import java.io.IOException;
 public final class NothingRuntime implements InstanceRuntime {
 
     /** Ends what others still do with an app's folders, by the app's id. */
-    @FunctionalInterface
     public interface Release {
+
+        /** Lets them in again: the app was started. */
+        void takeAgain(int instanceId);
 
         /** @throws IOException when it is not certain that nobody writes into them any more */
         void release(int instanceId) throws IOException;
@@ -74,6 +76,10 @@ public final class NothingRuntime implements InstanceRuntime {
 
     @Override
     public void start(@NonNull String handle) {
+        Integer id = idOf(handle);
+        if (id != null) {
+            this.release.takeAgain(id);
+        }
     }
 
     @Override

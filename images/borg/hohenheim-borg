@@ -81,7 +81,11 @@ if [ "${1:-}" = "hohenheim-receive" ]; then
         wrote=unfinished
     fi
     added="$(find "$place/data" -type f -newer "$marks/began" -printf '%s\n' 2>/dev/null | awk '{ sum += $1 } END { printf "%.0f", sum }')"
-    printf '%s %s %s %s\n' "$(holds)" "$(du -sb "$place" 2>/dev/null | cut -f1)" "$wrote" "$added" > "$marks/received"
+    # "-" for what is not there or could not be read: a computer may only look at a place nobody began yet.
+    now="$(holds)"
+    size="$(du -sb "$place" 2>/dev/null | cut -f1)"
+    [ -e "$place" ] || size=0
+    printf '%s %s %s %s\n' "${now:--}" "${size:--}" "$wrote" "$added" > "$marks/received"
     exit "$code"
 fi
 

@@ -11,6 +11,8 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.function.Function;
 
 /**
@@ -35,6 +37,14 @@ public final class StoredRows {
     /** @return the stored row with this primary key, trashed included, or null when absent */
     public static @Nullable Row byId(@NonNull Model model, @Nullable Object id) {
         return id == null ? null : stored(model, id).first();
+    }
+
+    /** @return the stored rows with these primary keys in one read, trashed included; an absent one is left out */
+    @SuppressWarnings("unchecked")
+    public static @NonNull List<Row> byIds(@NonNull Model model, @NonNull Collection<?> ids) {
+        Field<Object, ?> primaryKey = (Field<Object, ?>) model.getPrimaryKeyField();
+        return ids.isEmpty() ? List.of()
+            : model.find().withTrashed().noCache().where(primaryKey.in((Collection<Object>) ids)).all();
     }
 
     /** @return the stored version of a row being written, trashed included, or null on a create */

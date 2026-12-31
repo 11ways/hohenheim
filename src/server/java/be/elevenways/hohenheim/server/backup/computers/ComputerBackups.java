@@ -49,8 +49,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -206,6 +208,18 @@ public final class ComputerBackups {
         return Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(instanceId)).first();
     }
 
+    /** @return what is known of these places, by their app; one nothing was seen of is left out */
+    private static @NonNull Map<Integer, Row> placeRows(@NonNull Collection<Integer> places) {
+        Map<Integer, Row> known = new HashMap<>();
+        if (!places.isEmpty()) {
+            for (Row place : Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.in(places))
+                    .all()) {
+                known.put(place.get(BackupPlaceModel.INSTANCE_ID), place);
+            }
+        }
+        return known;
+    }
+
     /** Records what Hohenheim saw of a connection Borg answered, the place's Borg id at the first that left one. */
     static void received(BorgPlaceServe.@NonNull Received received, @Nullable String address) {
         if (StoredRows.byId(Models.get(InstanceModel.class), received.instanceId()) == null) {
@@ -343,15 +357,15 @@ public final class ComputerBackups {
 
     /** @return what the places on a drive may still grow by, those in the trash included, as they may come back */
     private static long promisedOn(StorageAreas.@NonNull Drive drive) {
-        long promised = 0;
+        Set<Integer> places = new HashSet<>();
         for (Row folder : Models.get(InstanceVolumeModel.class).find()
                 .where(InstanceVolumeModel.POOL_MEMBER_ID.eq(drive.memberId())).all()) {
-            int instanceId = folder.get(InstanceVolumeModel.INSTANCE_ID);
-            Row app = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
-            if (app == null) {
-                continue;
-            }
-            Row place = placeRow(instanceId);
+            places.add(folder.get(InstanceVolumeModel.INSTANCE_ID));
+        }
+        Map<Integer, Row> known = placeRows(places);
+        long promised = 0;
+        for (Row app : StoredRows.byIds(Models.get(InstanceModel.class), places)) {
+            Row place = known.get(app.get(InstanceModel.ID));
             Long held = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
             promised += Math.max(0, ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)) * 1_000_000
                 - (held == null ? 0 : held));
@@ -397,17 +411,18 @@ public final class ComputerBackups {
 
     /** @return how many computers have a place on the server and what those hold together, null while none has */
     public static @Nullable Microcopy heldOn(@NonNull Row server) {
-        long bytes = 0;
-        int places = 0;
+        Set<Integer> places = new HashSet<>();
         for (Row app : Models.get(InstanceModel.class).find()
                 .where(InstanceModel.KIND.eq(ComputerBackupsKind.ID.toString()))
                 .where(InstanceModel.onServer(server.get(HostModel.ID))).all()) {
-            places++;
-            Row place = placeRow(app.get(InstanceModel.ID));
-            Long held = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
+            places.add(app.get(InstanceModel.ID));
+        }
+        long bytes = 0;
+        for (Row place : placeRows(places).values()) {
+            Long held = place.get(BackupPlaceModel.HELD_BYTES);
             bytes += held == null ? 0 : held;
         }
-        return places == 0 ? null : words("server_holds").withArg("count", places).withArg("bytes", bytes);
+        return places.isEmpty() ? null : words("server_holds").withArg("count", places.size()).withArg("bytes", bytes);
     }
 
     /** @return that no computer was ever connected to the place, null once one was */
@@ -494,11 +509,7 @@ public final class ComputerBackups {
 
     /** @return per place its last backup and how full it is ({@link ComputerBackupsKind#listFacts}), in two reads */
     static @NonNull Map<Integer, Map<String, Object>> listValues(@NonNull Collection<Integer> places) {
-        Map<Integer, Row> known = new HashMap<>();
-        for (Row place : Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.in(places))
-                .all()) {
-            known.put(place.get(BackupPlaceModel.INSTANCE_ID), place);
-        }
+        Map<Integer, Row> known = placeRows(places);
         Map<Integer, Map<String, Object>> values = new HashMap<>();
         for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(places)).all()) {
             if (!ComputerBackupsKind.isPlace(app)) {
