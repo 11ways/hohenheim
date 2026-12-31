@@ -65,6 +65,8 @@ class ServerSightGuardTest {
         Map.entry("outside/CheckTargets.java", 1),
         Map.entry("security/LinkedServerHostnames.java", 2),
         Map.entry("vpn/VpnDeviceNames.java", 1),
+        // Names whose address signed in, a kept server left out for every reader.
+        Map.entry("security/SshSignIns.java", 1),
         // Takes a reader's own items back.
         Map.entry("notification/Alerts.java", 1),
         // Kept entries joined to the servers ServerSight shows, or of one server whose row was loaded through it.

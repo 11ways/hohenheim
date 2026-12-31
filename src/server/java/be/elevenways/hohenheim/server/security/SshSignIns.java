@@ -6,6 +6,7 @@ import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.ui.Regions;
 import be.elevenways.hohenheim.server.cms.BanParts;
 import be.elevenways.hohenheim.AlertWay;
+import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -354,12 +355,13 @@ public final class SshSignIns {
      */
     public static @NonNull List<AlertWay> waysOf(@NonNull NotificationInboxItemView item, @NonNull AccessContext reader) {
         Microcopy title = item.title();
-        if (title == null || item.url() == null || !(title.args().get(ADDRESS) instanceof String ip)) {
+        if (title == null || !title.key().startsWith("ssh_sign_in_") || item.url() == null
+                || !(title.args().get(ADDRESS) instanceof String ip)) {
             return List.of();
         }
         List<AlertWay> ways = new ArrayList<>();
         ways.add(new AlertWay(reader.text(alert("ssh_sign_in_see_keys")), item.url(), false));
-        if (!ProtectedVisitors.protects(ip) && !BanService.INSTANCE.isBannedFromEverything(ip)) {
+        if (BanService.INSTANCE.refusalOf(ip, BanScope.EVERYTHING) == null && !BanService.INSTANCE.isBannedFromEverything(ip)) {
             ways.add(new AlertWay(reader.text(alert("ssh_sign_in_block")), BanParts.blockUrl(ip,
                 reader.text(alert("ssh_sign_in_block_reason")
                     .withArg("account", String.valueOf(title.args().get("account"))))), true));
@@ -415,7 +417,10 @@ public final class SshSignIns {
      */
     public static @Nullable String nameAt(@NonNull String ip) {
         UUID id = LinkedServerHostnames.INSTANCE.serverAt(ip);
-        return id == null ? NeverBanHostnames.INSTANCE.nameAt(ip) : LinkedServers.all().stream().filter(server -> !ServerSight.kept(server)
+        if (id == null) {
+            return LinkedServerHostnames.INSTANCE.nameless().contains(ip) ? null : NeverBanHostnames.INSTANCE.nameAt(ip);
+        }
+        return LinkedServers.all().stream().filter(server -> !ServerSight.kept(server)
             && id.equals(server.get(LinkedServerModel.ID))).map(server -> server.get(LinkedServerModel.NAME))
             .findFirst().orElse(null);
     }

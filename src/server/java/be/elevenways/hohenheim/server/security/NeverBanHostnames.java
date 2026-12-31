@@ -37,14 +37,15 @@ public final class NeverBanHostnames extends ResolvedHostnames {
         return IpLiterals.subnetKey(address);
     }
 
-    /** @return the name on the list that stood at an address, or at an IPv6 /64, when last resolved; null for none */
+    /** @return every name on the list that stood at an address, or at an IPv6 /64, when last resolved; null for none */
     @Nullable String nameAt(@NonNull String ip) {
         String subnet = IpLiterals.subnetKey(ip);
         String key = subnet == null ? ip : subnet;
-        return this.hostnames().stream().filter(name -> {
+        List<String> names = this.hostnames().stream().filter(name -> {
             Set<String> keys = this.resolvedOf(name);
             return keys != null && keys.contains(key);
-        }).findFirst().orElse(null);
+        }).toList();
+        return names.isEmpty() ? null : String.join(", ", names);
     }
 
     /** The hostname entries of a never_ban value: not blank, no slash, not a literal IP. */
