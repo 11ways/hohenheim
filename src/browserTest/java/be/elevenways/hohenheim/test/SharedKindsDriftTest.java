@@ -51,6 +51,9 @@ import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.model.ServerSystemModel;
 import be.elevenways.hohenheim.model.SpeedRunModel;
 import be.elevenways.hohenheim.model.SpeedWeeklyModel;
+import be.elevenways.hohenheim.model.SshProgramModel;
+import be.elevenways.hohenheim.model.SshRecorderModel;
+import be.elevenways.hohenheim.model.SshSignInModel;
 import be.elevenways.hohenheim.model.SystemUpdateRunModel;
 import be.elevenways.hohenheim.server.cluster.ClusterHandlers;
 import be.elevenways.hohenheim.server.cms.AppStates;
@@ -170,6 +173,9 @@ class SharedKindsDriftTest {
             + " carried read server_system; its summary travels on the server's own record"),
         entry(SystemUpdateRunModel.class, "produced: an install of a server's own updates, kept where it runs and asked"
             + " through the same read"),
+        entry(SshSignInModel.class, "produced: a sign-in over SSH, handed to another server by the link's own call recorded"),
+        entry(SshProgramModel.class, "produced: a program started after such a sign-in, handed over with it"),
+        entry(SshRecorderModel.class, "produced: how far each server's recording of its sign-ins has come"),
         entry(SpeedWeeklyModel.class, "the install itself: the weekly hour a server measures its own machine at,"
             + " kept where the measuring runs"),
         // AIDEV-NOTE: the next three are declared by people, so the rule would share them; they are not shared

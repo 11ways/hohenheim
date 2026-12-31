@@ -293,7 +293,7 @@ public final class ServerPrograms {
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
         for (String command : List.of("base64", "basename", "cat", "chmod", "chown", "cp", "cut", "dd", "df",
                 "dirname", "head", "ls", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sleep", "sort", "stat",
-                "sync", "timeout", "tr", "wc", "sha256sum", "tail", "date", "ln", "chcon", "id")) {
+                "sync", "timeout", "tr", "wc", "sha256sum", "tail", "date", "ln", "chcon", "id", "comm")) {
             server(command, "coreutils", InstallerStep.DEBIAN);
         }
         for (String command : List.of("blkid", "findmnt", "lsblk", "mountpoint", "prlimit", "setpriv",
@@ -330,10 +330,12 @@ public final class ServerPrograms {
         // A shared folder's group, given by the helper's volume-share arm.
         server("chgrp", "coreutils", InstallerStep.DEBIAN);
         server("find", "findutils", InstallerStep.DEBIAN);
+        server("xargs", "findutils", InstallerStep.DEBIAN);
         // A shared folder of another machine, mounted by the helper's remote-mount arm (mount.nfs is its own program).
         server("mount", "mount", InstallerStep.DEBIAN);
         // The remote-mount arm's block of /etc/hosts: rewritten only when it changed, read beside the machine's name.
         server("cmp", "diffutils", InstallerStep.DEBIAN);
+        server("diff", "diffutils", InstallerStep.DEBIAN);
         server("uname", "coreutils", InstallerStep.DEBIAN);
         // A shared folder's files as SFTP reaches them (the volume-files arm): a time set on the entry, never through
         // a link.

@@ -68,6 +68,8 @@ class ServerSightGuardTest {
         // Names whose address signed in, a kept server left out for every reader.
         Map.entry("security/SshSignIns.java", 1),
         Map.entry("cluster/SshRecordLink.java", 2),
+        // Whether the server that hands over is still linked; it says nothing of it.
+        Map.entry("security/SshRecords.java", 1),
         // Takes a reader's own items back.
         Map.entry("notification/Alerts.java", 1),
         // Kept entries joined to the servers ServerSight shows, or of one server whose row was loaded through it.
