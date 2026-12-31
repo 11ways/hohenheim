@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
@@ -85,6 +86,9 @@ public final class VolumeDeclarationOperations {
                     throw Violations.ofField("instance_id", input.instance_id(),
                         HohenheimMicrocopy.VIOLATIONS.of("volume_rehome_unsupported"));
                 }
+                if (!Objects.equals(volume.get(InstanceVolumeModel.CONTAINER_PATH), input.container_path())) {
+                    FolderSplits.requireNone(volume);
+                }
                 // Its folder made or kept with the new size limit and owner at once: a limit is a quota on the folder,
                 // which takes no deploy to reach it (R9 P6), and a host that cannot apply it refuses before the row
                 // changes.
@@ -118,6 +122,37 @@ public final class VolumeDeclarationOperations {
                         Map.of(HohenheimActivityAction.VOLUME_KEY, moved.name())));
                 return moved.words();
             });
+        // What only one of the volumes can be asked is no refusal of the others: a split belongs to an app built from
+        // releases, its two endings to the volume a split made.
+        OperationHandlers.attach(VolumeOperations.SPLIT)
+            .authorize((row, input, access) -> ownerRefusal(access, row.get(InstanceVolumeModel.INSTANCE_ID),
+                OWNER_CAPABILITY))
+            .applies(VolumeDeclarationOperations::splittable)
+            .handle(call -> {
+                VolumeOperations.SplitChoice choice = Objects.requireNonNull(call.input());
+                Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(
+                    call.subject().get(InstanceVolumeModel.INSTANCE_ID)));
+                DeployFailure.inRun(call, app, () -> call.reportStepDone(FolderSplits.split(call.subject(),
+                    Objects.requireNonNull(choice.folder()), Objects.requireNonNull(choice.name()),
+                    InstanceOperationHandlers.triggerOf(call.surface()))));
+                return null;
+            });
+        OperationHandlers.attach(VolumeOperations.KEEP_SPLIT)
+            .authorize((row, input, access) -> ownerRefusal(access, row.get(InstanceVolumeModel.INSTANCE_ID),
+                OWNER_CAPABILITY))
+            .applies(row -> FolderSplits.openFor(row) != null)
+            .handle(call -> FolderSplits.keep(call.subject(), Objects.requireNonNull(call.input()).drop_missing()));
+        OperationHandlers.attach(VolumeOperations.UNDO_SPLIT)
+            .authorize((row, input, access) -> ownerRefusal(access, row.get(InstanceVolumeModel.INSTANCE_ID),
+                OWNER_CAPABILITY))
+            .applies(row -> FolderSplits.openFor(row) != null)
+            .handle(call -> {
+                Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(
+                    call.subject().get(InstanceVolumeModel.INSTANCE_ID)));
+                DeployFailure.inRun(call, app, () -> call.reportStepDone(FolderSplits.undo(call.subject(),
+                    InstanceOperationHandlers.triggerOf(call.surface()))));
+                return null;
+            });
         // A volume's list row and read say whose it is and where it is mounted, its use against its size limit or
         // that it has none, and how its files are written where that is said (R9: a list said only "VO105 data").
         // Its in_place is stated by these lines too, as it takes effect: a folder its kind overwrites in place reads
@@ -129,6 +164,13 @@ public final class VolumeDeclarationOperations {
     private VolumeDeclarationOperations() {}
 
     public static void init() {}
+
+    /** @return whether a folder of the volume can become a volume of its own: its app is built from releases */
+    private static boolean splittable(@NonNull Row volume) {
+        Row app = Models.get(InstanceModel.class).findById(volume.get(InstanceVolumeModel.INSTANCE_ID));
+        return app != null && InstanceKinds.isReleaseManaged(app.get(InstanceModel.KIND))
+            && FolderSplits.openFor(volume) == null;
+    }
 
     /**
      * What redeclaring or deleting ({@code operation}) refuses the caller on every volume of the app, asked before a
@@ -254,6 +296,8 @@ public final class VolumeDeclarationOperations {
             boolean prefers = handler != null && handler.volumesOverwrittenInPlace();
             RecordReadLines.Line line = InstanceVolumes.readLine(volume, null, prefers, host, access);
             said.add(new RecordReadLines.Line("folder", line.value()));
+            Microcopy split = FolderSplits.standing(volume);
+            if (split != null) said.add(new RecordReadLines.Line("split", access.text(split)));
             said.add(new RecordReadLines.Line(InstanceVolumeModel.IN_PLACE.getName(),
                 String.valueOf(InstanceVolumes.overwrittenInPlace(volume, prefers, host))));
             lines.put(String.valueOf((Object) volume.get(InstanceVolumeModel.ID)), said);
@@ -272,6 +316,9 @@ public final class VolumeDeclarationOperations {
         if (instance != null && WorkspaceKind.ID.toString().equals(instance.get(InstanceModel.KIND))
                 && WorkspaceKind.HOME_VOLUME.equals(name)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_home_protected"));
+        }
+        if (instance.get(InstanceModel.DELETED_AT) == null) {
+            FolderSplits.requireNone(volume);
         }
         String server = HostModel.canonicalNameOf(instance.get(InstanceModel.HOST_ID));
         InstanceVolumes.destroyOne(owner, name, server);

@@ -477,10 +477,17 @@ public final class PrivilegedHelper {
         VOLUME_READ("volume-read", 1),
 
         /**
-         * {@code <path> list|read <since>|add}: a volume whose files never change, in use: its entries listed, a tar of
-         * what changed since that second to stdout, or a tar from stdin unpacked as the user owning the volume (since 87).
+         * {@code <path> list [<below>]|read <since>|add}: a volume whose files never change, in use: its entries or a
+         * folder's inside it listed, a tar of what changed since that second to stdout, or a tar from stdin unpacked as
+         * the user owning the volume (since 87).
          */
         VOLUME_FIXED("volume-fixed", 87, false, true),
+
+        /**
+         * {@code <path> <below> <target> probe|fill <copy>|take [mirror]|back|clear}: a folder inside a volume becomes
+         * the volume {@code target}, its files' data shared and never copied (since 87).
+         */
+        VOLUME_SPLIT("volume-split", 87, false, true),
 
         /**
          * {@code <path> <uid|keep> [confined]}: unpack a tar from stdin into the empty volume, then give every entry to

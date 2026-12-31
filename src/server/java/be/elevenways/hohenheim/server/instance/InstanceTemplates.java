@@ -328,6 +328,7 @@ public final class InstanceTemplates {
         row.set(InstanceTemplateVolumeModel.EXCLUSIVE, declared.exclusive());
         row.set(InstanceTemplateVolumeModel.IN_PLACE, declared.inPlace());
         row.set(InstanceTemplateVolumeModel.MANAGED, declared.managed());
+        row.set(InstanceTemplateVolumeModel.WRITE_ONCE, declared.writeOnce());
         model.save(row);
         return row;
     }
@@ -594,7 +595,8 @@ public final class InstanceTemplates {
      * @param managed whether Hohenheim alone writes each app's folder of it ({@code InstanceVolumeModel.MANAGED})
      */
     public record VolumeDeclaration(@NonNull String name, @Nullable String containerPath,
-                                    @Nullable Long quotaBytes, boolean exclusive, boolean inPlace, boolean managed) {
+                                    @Nullable Long quotaBytes, boolean exclusive, boolean inPlace, boolean managed,
+                                    boolean writeOnce) {
 
         /** A declaration whose folders are copied on write. */
         public VolumeDeclaration(@NonNull String name, @Nullable String containerPath, @Nullable Long quotaBytes,
@@ -608,6 +610,12 @@ public final class InstanceTemplates {
             this(name, containerPath, quotaBytes, exclusive, inPlace, false);
         }
 
+        /** A declaration whose files may change after they were written. */
+        public VolumeDeclaration(@NonNull String name, @Nullable String containerPath, @Nullable Long quotaBytes,
+                                 boolean exclusive, boolean inPlace, boolean managed) {
+            this(name, containerPath, quotaBytes, exclusive, inPlace, managed, false);
+        }
+
         /** @return the declaration a stored {@code instance_template_volumes} row carries */
         public static @NonNull VolumeDeclaration of(@NonNull Row volume) {
             return new VolumeDeclaration(
@@ -616,7 +624,8 @@ public final class InstanceTemplates {
                 volume.get(InstanceTemplateVolumeModel.QUOTA_BYTES),
                 Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.EXCLUSIVE)),
                 Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.IN_PLACE)),
-                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.MANAGED)));
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.MANAGED)),
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.WRITE_ONCE)));
         }
 
         public static @NonNull List<VolumeDeclaration> ofRows(@NonNull List<Row> volumes) {
@@ -714,7 +723,8 @@ public final class InstanceTemplates {
                 volume.get(InstanceTemplateVolumeModel.CONTAINER_PATH),
                 volume.get(InstanceTemplateVolumeModel.QUOTA_BYTES),
                 Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.EXCLUSIVE)),
-                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.IN_PLACE)));
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.IN_PLACE)), null, null, null, null, false,
+                Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.WRITE_ONCE)));
             InstanceVolumes.markManaged(made, Boolean.TRUE.equals(volume.get(InstanceTemplateVolumeModel.MANAGED)));
         }
     }

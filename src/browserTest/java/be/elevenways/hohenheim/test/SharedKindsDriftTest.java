@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DevHandleModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.FolderMoveModel;
+import be.elevenways.hohenheim.model.FolderSplitModel;
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
 import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.InstallMediaFetchModel;
@@ -131,6 +132,7 @@ class SharedKindsDriftTest {
             + " app of it"),
         entry(InstallMediaFetchModel.class, "produced: a download of install media"),
         entry(FolderMoveModel.class, "produced: the journal of a folder's move between storage areas in flight"),
+        entry(FolderSplitModel.class, "produced: the state of a folder of an app becoming a volume of its own"),
         entry(DiskPoolJournalModel.class, "produced: the journal of a disk pool's operation in flight"),
         entry(InstanceLogModel.class, "produced: an app's log lines"),
         entry(PortAllocationModel.class, "produced: ports this server handed out"),

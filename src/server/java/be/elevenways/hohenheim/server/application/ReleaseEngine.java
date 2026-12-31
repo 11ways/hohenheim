@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
+import be.elevenways.hohenheim.server.instance.FolderSplits;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
@@ -86,6 +87,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
@@ -656,6 +658,7 @@ public final class ReleaseEngine {
             step(op, "initial release: creating a health-gated candidate");
             Integer instanceId = null;
             try {
+                FolderSplits.carry(applicationId, null, desired, line -> step(op, line));
                 stampSpec(op, desired, spec.buildOperationId());
                 Row instance = newInstanceRow(applicationId, applicationName, serverId, desired,
                     InstanceModel.ROLE_CANDIDATE);
@@ -674,6 +677,7 @@ public final class ReleaseEngine {
                 transition(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.SWITCHING),
                     "promoting healthy initial release");
                 new InstanceService().assignRuntimeRole(instanceId, InstanceModel.ROLE_SERVING);
+                FolderSplits.serves(applicationId, desired);
                 ApplicationUpstreams.invalidate(applicationId);
                 networksStep(op, applicationId);
                 op.set(ReleaseOperationModel.IMAGE_ID, trimmed(desired.get(InstanceKindFields.IMAGE)));
@@ -856,49 +860,106 @@ public final class ReleaseEngine {
             if (serving == null) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_no_serving_release"));
             }
-            Map<String, Object> desired = ApplicationReleases.storedSettings(target);
-            // Its container is made with the devices the application holds now (ReleaseKind.specFor), never those the
-            // release before recorded: its record says so, so the records compare what it runs (ReleaseInputs).
-            Map<String, String> devices = InstanceDevices.madeWithOf(applicationId);
-            if (devices.isEmpty()) {
-                desired.remove(ApplicationReleases.DEVICE_FILES);
-            } else {
-                desired.put(ApplicationReleases.DEVICE_FILES, devices);
-            }
-            int serverId = HostModel.canonicalHostId(target.get(InstanceModel.HOST_ID));
-            // Before anything stops: every refusal the release can know now (ReleaseAdmission), the copy of the kept
-            // folders a forward release takes included; told in tenant words to a tenant's own request.
-            ReleaseAdmission.Refused refused = ReleaseAdmission.refusalOf(applicationId, serverId, serving, desired);
-            if (refused != null) {
-                throw refused.told();
-            }
-            String specFingerprint = trimmed(desired.get("source_fingerprint"));
-            String ownerFingerprint =
-                trimmed(ApplicationReleases.storedSettings(serving).get("source_fingerprint"));
+            swapStored(applicationId, ReleaseOperationModel.KIND_ROLLBACK, serving, target,
+                ApplicationReleases.storedSettings(target), "rolling back to retired instance ");
+        });
+    }
 
-            InstanceStatus oldLive =
-                new InstanceService().liveStatus(serving.get(InstanceModel.ID));
-            if (!oldLive.running() || oldLive.publishedPort() == null) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_no_serving_release"));
+    /**
+     * Makes a new release of the application's serving one, its own source and image, on the folders it declares now:
+     * what a folder that became a volume needs, as a running release keeps the folders it was made with. Nothing is
+     * built, cloned or pulled.
+     *
+     * @param without the host path of a declared folder this release leaves out, null for none
+     * @throws Violations when nothing serves or the new release fails its probe; the serving one is then handed back
+     */
+    public static void remount(int applicationId, @NonNull DeployTrigger trigger, @Nullable String without) {
+        InstanceService.requireDeployAdmitted(applicationId);
+        try {
+            InstanceOperationLock.production().exclusive(applicationId, InstanceOperationLock.Contention.REFUSE,
+                () -> DeployAttribution.run(trigger, () -> ApplicationReleases.inScopeUnchecked(applicationId, () -> {
+                    Row serving = ApplicationReleases.ownedServing(applicationId);
+                    if (serving == null) {
+                        throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_no_serving_release"));
+                    }
+                    Map<String, Object> desired = ApplicationReleases.storedSettings(serving);
+                    Map<String, String> mounts = new LinkedHashMap<>(InstanceVolumes.mountsFor(applicationId,
+                        HostModel.nameOf(HostModel.canonicalHostId(serving.get(InstanceModel.HOST_ID))),
+                        ApplicationKind.runUserOf(ApplicationReleases.requireApplication(applicationId))));
+                    if (without != null) mounts.remove(without);
+                    desired.put(ApplicationReleases.VOLUME_MOUNTS, mounts);
+                    swapStored(applicationId, ReleaseOperationModel.KIND_RELEASE, serving, serving, desired,
+                        "the folders changed: a new release of instance ");
+                })));
+        } finally {
+            AppImageFollowers.converge(applicationId);
+        }
+    }
+
+    /**
+     * Swaps the serving release for one of stored settings, its image and source as they were released before.
+     *
+     * @param of    the release whose settings they are
+     * @param line  the step line's start, before that release's instance
+     */
+    private static void swapStored(int applicationId, @NonNull String kind, @NonNull Row serving, @NonNull Row of,
+                                   @NonNull Map<String, Object> desired, @NonNull String line) {
+        // Its container is made with the devices the application holds now (ReleaseKind.specFor), never those the
+        // release before recorded: its record says so, so the records compare what it runs (ReleaseInputs).
+        Map<String, String> devices = InstanceDevices.madeWithOf(applicationId);
+        if (devices.isEmpty()) {
+            desired.remove(ApplicationReleases.DEVICE_FILES);
+        } else {
+            desired.put(ApplicationReleases.DEVICE_FILES, devices);
+        }
+        int serverId = HostModel.canonicalHostId(of.get(InstanceModel.HOST_ID));
+        // Before anything stops: every refusal the release can know now (ReleaseAdmission), the copy of the kept
+        // folders a forward release takes included; told in tenant words to a tenant's own request.
+        ReleaseAdmission.Refused refused = ReleaseAdmission.refusalOf(applicationId, serverId, serving, desired);
+        if (refused != null) {
+            throw refused.told();
+        }
+        String specFingerprint = trimmed(desired.get("source_fingerprint"));
+        String ownerFingerprint =
+            trimmed(ApplicationReleases.storedSettings(serving).get("source_fingerprint"));
+
+        InstanceStatus oldLive =
+            new InstanceService().liveStatus(serving.get(InstanceModel.ID));
+        if (!oldLive.running() || oldLive.publishedPort() == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_no_serving_release"));
+        }
+        Row op = newOperation(kind, applicationId,
+            ownerFingerprint, specFingerprint);
+        segment(op, () -> {
+            try {
+                stampSpec(op, desired, buildOf(of));
+            } catch (RuntimeException e) {
+                finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
+                    HohenheimViolations.reasonOf(e), "spec resolution failed");
+                throw e;
             }
-            Row op = newOperation(ReleaseOperationModel.KIND_ROLLBACK, applicationId,
-                ownerFingerprint, specFingerprint);
-            segment(op, () -> {
-                try {
-                    stampSpec(op, desired, buildOf(target));
-                } catch (RuntimeException e) {
-                    finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
-                        HohenheimViolations.reasonOf(e), "spec resolution failed");
-                    throw e;
+            step(op, line + of.get(InstanceModel.ID)
+                + " (image " + trimmed(desired.get(InstanceKindFields.IMAGE)) + ")");
+            DockerClient docker = serverId == HostModel.localHostId()
+                ? new DockerClient()
+                : new HostService().clientFor(HostModel.nameOf(serverId));
+            return gatedSwap(docker, op, applicationId, serving.get(InstanceModel.NAME), serverId,
+                serving, desired);
+        });
+    }
+
+    /**
+     * Drops the releases kept for a roll back of which {@code gone} says so, their drain completed first: a folder they
+     * mount, or the one they would read, is about to go. Nothing when none is.
+     */
+    public static void dropKeptWhere(int applicationId, @NonNull Predicate<Map<String, Object>> gone) {
+        InstanceOperationLock.production().exclusive(applicationId, InstanceOperationLock.Contention.REFUSE, () -> {
+            completePendingDrains(applicationId);
+            for (Row kept : ownedWithRole(applicationId, InstanceModel.ROLE_RETIRED)) {
+                if (gone.test(ApplicationReleases.storedSettings(kept))) {
+                    destroyKept(applicationId, kept.get(InstanceModel.ID));
                 }
-                step(op, "rolling back to retired instance " + target.get(InstanceModel.ID)
-                    + " (image " + trimmed(desired.get(InstanceKindFields.IMAGE)) + ")");
-                DockerClient docker = serverId == HostModel.localHostId()
-                    ? new DockerClient()
-                    : new HostService().clientFor(HostModel.nameOf(serverId));
-                return gatedSwap(docker, op, applicationId, serving.get(InstanceModel.NAME), serverId,
-                    serving, desired);
-            });
+            }
         });
     }
 
@@ -1030,20 +1091,24 @@ public final class ReleaseEngine {
         completePendingDrains(applicationId);
         Integer candidateId = null;
         InstanceService instances = new InstanceService();
-        boolean exclusive = InstanceVolumes.hasExclusive(applicationId);
+        Map<String, Object> before = ApplicationReleases.storedSettings(serving);
+        // A folder that becomes a volume, or goes back, is handed over while nothing writes it.
+        boolean handsOver = FolderSplits.handsOver(applicationId, before, desired);
+        boolean exclusive = handsOver || InstanceVolumes.hasExclusive(applicationId);
         boolean stoppedPrior = false;
         boolean switched = false;
         ApplicationReleases.Release released;
         try {
             if (exclusive) {
                 op.set(ReleaseOperationModel.RETIRED_INSTANCE_ID, servingId);
-                step(op,
-                    "exclusive volume: stopping prior release before snapshot and candidate start");
+                step(op, (handsOver ? "a folder becomes a volume or goes back" : "exclusive volume")
+                    + ": stopping prior release before snapshot and candidate start");
                 instances.stop(servingId);
                 stoppedPrior = true;
                 ApplicationUpstreams.invalidate(applicationId);
             }
             snapshotVolumes(op, applicationId, serverId);
+            FolderSplits.carry(applicationId, before, desired, line -> step(op, line));
             // AIDEV-NOTE: the candidate REPLACES the serving release, which hands its booking back when it retires at
             // the switch (a failed candidate is destroyed with its own), so the candidate is admitted with that
             // booking as a credit on the host limit (InstanceCapacity.withPendingRelease, the shared-engine move's
@@ -1091,6 +1156,7 @@ public final class ReleaseEngine {
             candidate.set(InstanceModel.RUNTIME_ROLE, InstanceModel.ROLE_SERVING);
             instances.assignRuntimeRole(servingId, InstanceModel.ROLE_RETIRED);
             serving.set(InstanceModel.RUNTIME_ROLE, InstanceModel.ROLE_RETIRED);
+            FolderSplits.serves(applicationId, desired);
             // The proxy resolves the serving release's address lazily and re-resolves when
             // this generation moves; without this bump it would keep forwarding to the
             // retired container until the drain stopped it, which IS the dropped request
@@ -1116,6 +1182,16 @@ public final class ReleaseEngine {
             if (stoppedPrior && !switched) {
                 // A refused release hands the app back running; a start that fails too is said beside the refusal
                 // and the operation still settles, never left deploying behind a lost start.
+                try {
+                    if (candidateId != null) {
+                        // What the candidate wrote before it was refused, for the release that goes on.
+                        FolderSplits.carry(applicationId, desired, before, line -> step(op, line));
+                    }
+                } catch (RuntimeException notCarried) {
+                    gateHeld.addSuppressed(notCarried);
+                    step(op, "WARNING: what the refused release wrote in a split folder stays in the new volume alone: "
+                        + HohenheimViolations.reasonOf(notCarried));
+                }
                 try {
                     instances.deploy(servingId);
                 } catch (RuntimeException notStarted) {
@@ -1683,6 +1759,7 @@ public final class ReleaseEngine {
                         InstanceModel.ROLE_RETIRED);
                     step(op, "boot recovery completed the half-flipped switch");
                 }
+                FolderSplits.serves(applicationId, ApplicationReleases.storedSettings(candidate));
                 transition(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.DRAINING),
                     "boot recovery: switch had completed, draining");
                 completeDrain(applicationId, op, retiredId, servingImageOf(applicationId),
@@ -1701,10 +1778,17 @@ public final class ReleaseEngine {
             }
         }
         // Pre-switch: the candidate never took traffic; destroy it and record the truth.
+        Row unswitched = candidateId == null ? null : StoredRows.byId(Models.get(InstanceModel.class), candidateId);
         if (candidateId != null) {
             new InstanceService().destroy(candidateId);
         }
-        if (retiredId != null && InstanceVolumes.hasExclusive(applicationId)) {
+        Row prior = retiredId == null ? null : Models.get(InstanceModel.class).findById(retiredId);
+        boolean splitting = prior != null && FolderSplits.anyOpen(applicationId);
+        if (splitting && unswitched != null) {
+            FolderSplits.carry(applicationId, ApplicationReleases.storedSettings(unswitched),
+                ApplicationReleases.storedSettings(prior), line -> step(op, line));
+        }
+        if (retiredId != null && (splitting || InstanceVolumes.hasExclusive(applicationId))) {
             new InstanceService().deploy(retiredId);
             ApplicationUpstreams.invalidate(applicationId);
         }

@@ -864,7 +864,7 @@ public final class InstanceVolumes {
     }
 
     /** @return the owner's declaration of that name, null for none */
-    private static @Nullable Row declaredNamed(int instanceId, @NonNull String name) {
+    static @Nullable Row declaredNamed(int instanceId, @NonNull String name) {
         return Models.get(InstanceVolumeModel.class).find()
             .where(InstanceVolumeModel.INSTANCE_ID.eq(instanceId))
             .where(InstanceVolumeModel.NAME.eq(name))
@@ -2717,6 +2717,7 @@ public final class InstanceVolumes {
         pruneOwner(operations, server, ownerInstanceId);
 
         model.find().where(InstanceVolumeModel.INSTANCE_ID.eq(ownerInstanceId)).delete();
+        FolderSplits.forget(ownerInstanceId, null);
 
         return removed;
     }
@@ -2760,6 +2761,7 @@ public final class InstanceVolumes {
             .where(InstanceVolumeModel.INSTANCE_ID.eq(ownerInstanceId))
             .where(InstanceVolumeModel.NAME.eq(name))
             .delete();
+        FolderSplits.forget(ownerInstanceId, name);
     }
 
     /**

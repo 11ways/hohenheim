@@ -3882,6 +3882,8 @@ usage() {
     printf '       hohenheim-helper volume-own <path> <uid> [<gid>]\n' >&2
     printf '       hohenheim-helper volume-read <snapshot>\n' >&2
     printf '       hohenheim-helper volume-copy-usage <snapshot>\n' >&2
+    printf '       hohenheim-helper volume-fixed <path> list [<below>]|read <since>|add\n' >&2
+    printf '       hohenheim-helper volume-split <path> <below> <target> probe|fill <copy>|take [mirror]|back|clear\n' >&2
     printf '       hohenheim-helper volume-write <path> <uid|keep> [confined]\n' >&2
     printf '       hohenheim-helper volume-renumber <path> <uid>\n' >&2
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
@@ -7926,14 +7928,20 @@ case "$verb" in
         enter "$VOLUME_ROOT" "$BELOW"
         case "$2" in
             list)
-                [ $# -eq 2 ] || usage
+                [ $# -eq 2 ] || [ $# -eq 3 ] || usage
+                if [ $# -eq 3 ]; then
+                    rel="$BELOW"
+                    below "$VOLUME_ROOT/$rel" "$VOLUME_ROOT/$rel/$3" 1 16
+                    enter "$VOLUME_ROOT" "$rel/$BELOW"
+                fi
                 find . -xdev -ignore_readdir_race -printf '%y\t%s\t%T@\t%C@\t%U:%G:%m\t%p\0'
                 ;;
             read)
                 [ $# -eq 3 ] || usage
                 [[ "$3" =~ ^[0-9]{1,12}$ ]] || refuse "'$3' is not a time in seconds"
                 # 1: a file changed or went while it was read, which the caller judges by its listing.
-                tar --numeric-owner --one-file-system --newer="@$3" -cf - . || [ $? -eq 1 ]
+                # A file of two names is read under both, never as a link to the other.
+                tar --numeric-owner --one-file-system --hard-dereference --newer="@$3" -cf - . || [ $? -eq 1 ]
                 ;;
             add)
                 [ $# -eq 2 ] || usage
@@ -7944,6 +7952,69 @@ case "$verb" in
                 [ -z "$link" ] || refuse "'$1' holds a link, $link: nothing was changed"
                 command -v setpriv >/dev/null 2>&1 || refuse "setpriv is missing (package util-linux); nothing was changed"
                 setpriv --reuid="$owner" --regid="$group" --clear-groups -- tar --no-same-owner -xpf -
+                ;;
+            *) usage ;;
+        esac
+        ;;
+    volume-split)
+        # (since 87) A folder inside a volume becomes a volume of its own beside it: <volume> <below> <target> and what
+        # to do. probe: whether the storage shares a file's data between both. fill <copy>: from a held copy of the
+        # volume, which no app writes, so nothing can lead the copying elsewhere. take [mirror], back and clear touch
+        # what the app writes: the first two run while it is stopped. Never a second copy of the data: a storage that
+        # cannot share fails the copy.
+        [ $# -ge 4 ] || usage
+        volume "$1"
+        split_volume="$BELOW"
+        volume "$3"
+        split_target="$BELOW"
+        [ "$split_volume" != "$split_target" ] && [ "${split_volume%%/*}" = "${split_target%%/*}" ] \
+            || refuse "'$3' is no other volume of the app of '$1'"
+        below "$VOLUME_ROOT/$split_volume" "$VOLUME_ROOT/$split_volume/$2" 1 16
+        split_below="$BELOW"
+        enter "$VOLUME_ROOT" "$split_target"
+        split_to="$(pwd -P)"
+        case "$4" in
+            probe)
+                [ $# -eq 4 ] || usage
+                [ -z "$(ls -A .)" ] || refuse "'$3' is not empty"
+                enter "$VOLUME_ROOT" "$split_volume/$split_below"
+                split_file="$(find . -xdev -type f -size +0 -print -quit)"
+                if [ -z "$split_file" ] || cp -P --reflink=always -- "$split_file" "$split_to/.hohenheim-split" 2>/dev/null
+                then echo shared; else echo unshared; fi
+                rm -f -- "$split_to/.hohenheim-split"
+                ;;
+            fill)
+                [ $# -eq 5 ] || usage
+                below "$VOLUME_ROOT/.snapshots" "$5" 2 2
+                enter "$VOLUME_ROOT" ".snapshots/$BELOW/$split_below"
+                cp -a -u --reflink=always -- . "$split_to/"
+                ;;
+            take)
+                [ $# -eq 4 ] || { [ $# -eq 5 ] && [ "$5" = mirror ]; } || usage
+                enter "$VOLUME_ROOT" "$split_volume/$split_below"
+                split_from="$(pwd -P)"
+                cp -a -u --reflink=always -- . "$split_to/"
+                if [ $# -eq 5 ]; then
+                    # What went while the first copy was made, a half-written file mostly.
+                    enter "$VOLUME_ROOT" "$split_target"
+                    find . -xdev -mindepth 1 -depth -print0 | while IFS= read -r -d '' split_file; do
+                        [ -e "$split_from/$split_file" ] || [ -L "$split_from/$split_file" ] \
+                            || rm -d -f -- "$split_file"
+                    done
+                fi
+                ;;
+            back)
+                [ $# -eq 4 ] || usage
+                enter "$VOLUME_ROOT" "$split_volume/$split_below"
+                split_from="$(pwd -P)"
+                enter "$VOLUME_ROOT" "$split_target"
+                # Never over a file that stands there.
+                cp -a -n --reflink=always -- . "$split_from/"
+                ;;
+            clear)
+                [ $# -eq 4 ] || usage
+                enter "$VOLUME_ROOT" "$split_volume/$split_below"
+                find . -xdev -mindepth 1 -delete
                 ;;
             *) usage ;;
         esac

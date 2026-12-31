@@ -9,7 +9,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * The backups of static addresses' own files.
+ * The backups of static addresses' own files, and the folders of apps whose files never change.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -48,12 +48,29 @@ public final class M036_FileBackups extends HohenheimMigration {
         });
         builder.alterTable("instance_volumes", table ->
             table.addColumn("write_once", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false)));
+        builder.alterTable("instance_template_volumes", table ->
+            table.addColumn("write_once", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false)));
+        builder.createTable("folder_splits", table -> {
+            table.id();
+            table.addColumn("instance_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("name", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("from_name", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("below", ColumnType.STRING, column -> column.nullable(false).maxLength(1000));
+            table.addColumn("used", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.addColumn("serves_since", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("files", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.timestamps();
+            table.addIndex("folder_splits_instance_id_index", List.of("instance_id"));
+        });
         StoredGenerations.birthStep(builder, SITE_FILE_BACKUP);
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
         StoredGenerations.unbirthStep(builder, SITE_FILE_BACKUP);
+        builder.dropTable("folder_splits");
+        builder.alterTable("instance_template_volumes", table -> table.dropColumn("write_once"));
         builder.alterTable("instance_volumes", table -> table.dropColumn("write_once"));
         builder.dropTable("site_file_backups");
         builder.alterTable("sites", table -> table.dropColumn("files_backup_overdue_at"));

@@ -379,7 +379,42 @@ public interface VolumeOperations {
      *
      * @throws Violations {@code volume_files_unread} when it could not be read whole
      */
-    void listFiles(@NonNull String hostPath, @NonNull OutputStream sink, long maxBytes);
+    default void listFiles(@NonNull String hostPath, @NonNull OutputStream sink, long maxBytes) {
+        this.listFiles(hostPath, null, sink, maxBytes);
+    }
+
+    /** {@link #listFiles(String, OutputStream, long)} of a folder inside it, by its path below the volume. */
+    void listFiles(@NonNull String hostPath, @Nullable String below, @NonNull OutputStream sink, long maxBytes);
+
+    /** What is done with a folder inside a volume that becomes a volume of its own. */
+    enum SplitStep {
+        /** From a held copy of the volume, while the app runs. */
+        FILL,
+        /** What is new since, while the app stands stopped. */
+        TAKE,
+        /** {@link #TAKE}, and what the folder no longer holds goes from the volume, which no app has used yet. */
+        TAKE_FIRST,
+        /** What only the volume holds, back into the folder while the app stands stopped, never over a file there. */
+        BACK,
+        /** The folder is emptied, itself kept as the place the volume is mounted at. */
+        CLEAR
+    }
+
+    /**
+     * @return whether the storage gives a file of the folder to the empty volume {@code target} without a second copy
+     *         of its data
+     */
+    boolean sharesInto(@NonNull String hostPath, @NonNull String below, @NonNull String target);
+
+    /**
+     * Runs one step of making the folder {@code below} a volume the volume {@code target}: data is shared between both
+     * or the step fails, never copied.
+     *
+     * @param copy the held copy {@link SplitStep#FILL} reads, null for the other steps
+     * @throws Violations {@code volume_split_failed} in the server's own words
+     */
+    void split(@NonNull SplitStep step, @NonNull String hostPath, @NonNull String below, @NonNull String target,
+               @Nullable String copy);
 
     /** Writes a tar of what changed in the folder since the second given; a file that goes meanwhile is left out. */
     void readFiles(@NonNull String hostPath, long changedSince, @NonNull OutputStream sink);
@@ -572,7 +607,17 @@ public interface VolumeOperations {
             throw refuse();
         }
 
-        @Override public void listFiles(@NonNull String hostPath, @NonNull OutputStream sink, long maxBytes) {
+        @Override public void listFiles(@NonNull String hostPath, @Nullable String below, @NonNull OutputStream sink,
+                                        long maxBytes) {
+            throw refuse();
+        }
+
+        @Override public boolean sharesInto(@NonNull String hostPath, @NonNull String below, @NonNull String target) {
+            throw refuse();
+        }
+
+        @Override public void split(@NonNull SplitStep step, @NonNull String hostPath, @NonNull String below,
+                                    @NonNull String target, @Nullable String copy) {
             throw refuse();
         }
 

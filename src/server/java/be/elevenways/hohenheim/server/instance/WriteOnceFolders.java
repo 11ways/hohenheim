@@ -514,7 +514,7 @@ public final class WriteOnceFolders {
         }
     }
 
-    private static @NonNull Row serverOf(@NonNull Row volume) {
+    static @NonNull Row serverOf(@NonNull Row volume) {
         Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(
             volume.get(InstanceVolumeModel.INSTANCE_ID)), "the folder's app");
         return Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.canonicalHostId(
@@ -524,7 +524,7 @@ public final class WriteOnceFolders {
     // -- the folder as it stands on its server ------------------------------------------------------------------------
 
     /** One entry of a folder, with the second its record last changed: what is read again is what changed since. */
-    private record Stands(FileSource.@NonNull Found found, long changedAt) {
+    record Stands(FileSource.@NonNull Found found, long changedAt) {
     }
 
     /** The app's folder on its server: listed there, its new files read as one stream. */
@@ -643,8 +643,14 @@ public final class WriteOnceFolders {
      */
     private static @NonNull List<Stands> listing(@NonNull VolumeOperations operations, @NonNull String hostPath)
             throws IOException {
+        return listing(operations, hostPath, null);
+    }
+
+    /** {@link #listing(VolumeOperations, String)} of a folder inside the volume, null for the volume itself. */
+    static @NonNull List<Stands> listing(@NonNull VolumeOperations operations, @NonNull String hostPath,
+                                         @Nullable String below) throws IOException {
         ByteArrayOutputStream listed = new ByteArrayOutputStream();
-        operations.listFiles(hostPath, listed, LISTING_MOST_BYTES);
+        operations.listFiles(hostPath, below, listed, LISTING_MOST_BYTES);
         List<Stands> found = new ArrayList<>();
         for (String line : listed.toString(StandardCharsets.UTF_8).split("\0")) {
             if (line.isEmpty()) continue;

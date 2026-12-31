@@ -1,0 +1,526 @@
+package be.elevenways.hohenheim.server.instance;
+
+import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.DeployTrigger;
+import be.elevenways.hohenheim.model.FolderSplitModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.hohenheim.server.backup.files.FileSource;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.history.Change;
+import be.elevenways.zenit.common.orm.history.History;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/**
+ * A folder inside an app's volume becomes a volume of its own on the same storage, its files' data shared and never
+ * copied: filled from a held copy while the app runs, what is new taken over in the short stop of a new release that
+ * mounts both. The volume is mounted OVER the folder, which stays where it is as the way back until a person says the
+ * volume is good ({@link #keep}) or takes it back ({@link #undo}).
+ *
+ * AIDEV-NOTE: which of the two holds the app's files is said by the mounts of the release that serves, never by what is
+ * declared: every swap between a release with the volume and one without (a deploy, a roll back, a refused candidate, a
+ * restart of Hohenheim in its middle) hands the files over while both stand stopped ({@link #carry}, asked by
+ * ReleaseEngine). Into the volume the folder's files are taken as they are and compared; back into the folder only what
+ * it lacks, never over a file there, so a damaged volume cannot reach the way back.
+ *
+ * AIDEV-NOTE: for release-built apps, whose kept folders always lie on storage with instant snapshots
+ * ({@link InstanceVolumes#requireKeepable}). A storage that does not share data between two folders (ZFS) is refused,
+ * naming the room a copy would take. The copying itself is the helper's volume-split arm.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class FolderSplits {
+
+    /** The label of the held copy the volume is first filled from. */
+    private static final String HOLD = "split-";
+    private static final int NAMED = 5;
+
+    private FolderSplits() {
+    }
+
+    // -- what is open -------------------------------------------------------------------------------------------------
+
+    /** @return the app's splits nobody ended yet */
+    static @NonNull List<Row> openOf(int instanceId) {
+        return Models.get(FolderSplitModel.class).find().where(FolderSplitModel.INSTANCE_ID.eq(instanceId)).all();
+    }
+
+    /** @return whether a folder of the app is being split off or its split waits for a person's word */
+    public static boolean anyOpen(int instanceId) {
+        return !openOf(instanceId).isEmpty();
+    }
+
+    /** @return the open split that made this volume, null for none */
+    public static @Nullable Row openFor(@NonNull Row volume) {
+        String name = volume.get(InstanceVolumeModel.NAME);
+        for (Row split : openOf(volume.get(InstanceVolumeModel.INSTANCE_ID))) {
+            if (Objects.equals(name, split.get(FolderSplitModel.NAME))) return split;
+        }
+        return null;
+    }
+
+    /** Refuses an act that would break an open split this volume is a side of. */
+    static void requireNone(@NonNull Row volume) {
+        String name = volume.get(InstanceVolumeModel.NAME);
+        for (Row split : openOf(volume.get(InstanceVolumeModel.INSTANCE_ID))) {
+            if (Objects.equals(name, split.get(FolderSplitModel.NAME))
+                    || Objects.equals(name, split.get(FolderSplitModel.FROM_NAME))) {
+                throw said(split, "volume_split_open");
+            }
+        }
+    }
+
+    /** Forgets the splits a volume is a side of, every one of the app when no name is given: its folders are gone. */
+    static void forget(int instanceId, @Nullable String name) {
+        for (Row split : openOf(instanceId)) {
+            if (name == null || name.equals(split.get(FolderSplitModel.NAME))
+                    || name.equals(split.get(FolderSplitModel.FROM_NAME))) {
+                Models.get(FolderSplitModel.class).find()
+                    .where(FolderSplitModel.ID.eq(split.get(FolderSplitModel.ID))).delete();
+            }
+        }
+    }
+
+    // -- a person's acts ----------------------------------------------------------------------------------------------
+
+    /**
+     * Splits a folder off and serves the app from the new volume; asked again for the same folder after a release that
+     * was refused, it goes on where that stopped.
+     *
+     * @param volume the volume the folder lies in
+     * @param folder its path inside that volume, or its whole path in the app
+     * @param name   the new volume's name
+     * @throws Violations naming why before anything is made, or why the new release was refused, the app then serving
+     *                    as before
+     */
+    public static @NonNull Microcopy split(@NonNull Row volume, @NonNull String folder, @NonNull String name,
+                                           @NonNull DeployTrigger trigger) {
+        int instanceId = volume.get(InstanceVolumeModel.INSTANCE_ID);
+        return held(instanceId, () -> {
+            Sides sides = begin(volume, below(volume, folder), name);
+            fill(sides);
+            Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(instanceId));
+            if (InstanceVolumes.declaredNamed(instanceId, name) == null) {
+                InstanceVolumes.declareOnHost(instanceId, name, sides.mountedAt(), null, false,
+                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)), null, null,
+                    sides.area.root(), true, false, true);
+            }
+            event(instanceId, HohenheimActivityAction.VOLUME_DECLARED, name);
+            ReleaseEngine.remount(instanceId, trigger, null);
+            Row split = Objects.requireNonNull(Models.get(FolderSplitModel.class).findById(
+                sides.split.get(FolderSplitModel.ID)));
+            return words(split, "volume_split_done").withArg("app", InstanceModel.nameOf(app))
+                .withArg("files", (Integer) split.get(FolderSplitModel.FILES))
+                .withArg("bytes", (Long) split.get(FolderSplitModel.BYTES));
+        });
+    }
+
+    /**
+     * The volume is good: every file of the old folder is found in it by path, size and time, then the old folder is
+     * emptied and a kept release that reads it dropped.
+     *
+     * @param dropMissing whether files the volume no longer has, which the app removed since, go with the old folder
+     * @throws Violations while no release serves from the volume, or naming files it does not have
+     */
+    public static @NonNull Microcopy keep(@NonNull Row volume, boolean dropMissing) {
+        int instanceId = volume.get(InstanceVolumeModel.INSTANCE_ID);
+        return held(instanceId, () -> {
+            Sides sides = Sides.of(requireOpen(volume));
+            if (!mounted(sides, servingSettings(instanceId))) {
+                throw said(sides.split, "volume_split_not_serving");
+            }
+            Map<String, FileSource.Found> old = sides.folder();
+            List<String> lacking = lacking(old, sides.volume());
+            if (!lacking.isEmpty() && !dropMissing) {
+                throw Violations.ofField("drop_missing", false, named(words(sides.split,
+                    "volume_split_files_missing"), lacking));
+            }
+            ReleaseEngine.dropKeptWhere(instanceId, release -> !mounted(sides, release));
+            sides.run(VolumeOperations.SplitStep.CLEAR, null);
+            forget(instanceId, volume.get(InstanceVolumeModel.NAME));
+            event(instanceId, HohenheimActivityAction.VOLUME_REDECLARED, volume.get(InstanceVolumeModel.NAME));
+            Microcopy kept = words(sides.split, "volume_split_kept").withArg("files", old.size());
+            Instant until = copiesUntil(instanceId);
+            return until == null ? kept
+                : Microcopy.sentences(List.of(kept, words(sides.split, "volume_split_copies").withArg("until", until)));
+        });
+    }
+
+    /**
+     * Takes a split back: a new release without the volume, what only the volume holds given back to the folder first,
+     * then the volume goes.
+     *
+     * @throws Violations naming files only the volume holds while no release serves from it, or why the release was
+     *                    refused, the app then still serving from the volume
+     */
+    public static @NonNull Microcopy undo(@NonNull Row volume, @NonNull DeployTrigger trigger) {
+        int instanceId = volume.get(InstanceVolumeModel.INSTANCE_ID);
+        return held(instanceId, () -> {
+            Sides sides = Sides.of(requireOpen(volume));
+            if (mounted(sides, servingSettings(instanceId))) {
+                ReleaseEngine.remount(instanceId, trigger, sides.target);
+            }
+            if (Boolean.TRUE.equals(sides.split.get(FolderSplitModel.USED))) {
+                List<String> lacking = absent(sides.volume(), sides.folder());
+                if (!lacking.isEmpty()) {
+                    throw Violations.ofForm(named(words(sides.split, "volume_split_only_there"), lacking));
+                }
+            }
+            ReleaseEngine.dropKeptWhere(instanceId, release -> mounted(sides, release));
+            InstanceVolumes.destroyOne(instanceId, volume.get(InstanceVolumeModel.NAME),
+                String.valueOf((Object) sides.server.get(HostModel.NAME)));
+            event(instanceId, HohenheimActivityAction.VOLUME_REDECLARED, sides.split.get(FolderSplitModel.FROM_NAME));
+            return words(sides.split, "volume_split_undone");
+        });
+    }
+
+    /** One act on an app's split under its operation claim, a stop of Hohenheim waiting for its end. */
+    private static <T> T held(int instanceId, @NonNull Supplier<T> work) {
+        try (InstanceMaintenanceWindow.Open open = InstanceMaintenanceWindow.opened()) {
+            return ContainerVolumeMoves.exclusiveInOwnScope(new InstanceService(), instanceId, work);
+        }
+    }
+
+    private static @NonNull Row requireOpen(@NonNull Row volume) {
+        Row split = openFor(volume);
+        if (split == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_split_none")
+                .withArg("name", String.valueOf((Object) volume.get(InstanceVolumeModel.NAME))));
+        }
+        return split;
+    }
+
+    // -- making it ----------------------------------------------------------------------------------------------------
+
+    /** @return the folder's path inside the volume, from that or from its whole path in the app */
+    private static @NonNull String below(@NonNull Row volume, @NonNull String folder) {
+        String mount = String.valueOf((Object) volume.get(InstanceVolumeModel.CONTAINER_PATH)).replaceAll("/+$", "");
+        String asked = folder.strip().replaceAll("/+$", "");
+        String below = asked.startsWith(mount + "/") ? asked.substring(mount.length() + 1) : asked;
+        String[] parts = below.split("/", -1);
+        boolean plain = parts.length <= 16 && below.length() <= 1000 && below.chars().noneMatch(c -> c < ' ');
+        for (String part : parts) {
+            plain &= !part.isEmpty() && !part.equals(".") && !part.equals("..") && !part.startsWith("-");
+        }
+        if (!plain) {
+            throw Violations.ofField("folder", folder, HohenheimMicrocopy.VIOLATIONS.of("volume_split_folder")
+                .withArg("name", String.valueOf((Object) volume.get(InstanceVolumeModel.NAME))));
+        }
+        return below;
+    }
+
+    /** Establishes everything that can refuse the split, then writes its row and makes the empty volume. */
+    private static @NonNull Sides begin(@NonNull Row volume, @NonNull String below, @NonNull String name) {
+        int instanceId = volume.get(InstanceVolumeModel.INSTANCE_ID);
+        String from = volume.get(InstanceVolumeModel.NAME);
+        Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(instanceId));
+        InstanceOperationGuard.requireOperable(app);
+        if (!InstanceKinds.isReleaseManaged(app.get(InstanceModel.KIND))) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_split_releases_only")
+                .withArg("app", InstanceModel.nameOf(app)));
+        }
+        InstanceVolumes.requirePlainName(name);
+        Row split = null;
+        for (Row open : openOf(instanceId)) {
+            boolean same = name.equals(open.get(FolderSplitModel.NAME)) && from.equals(open.get(
+                FolderSplitModel.FROM_NAME)) && below.equals(open.get(FolderSplitModel.BELOW));
+            if (!same || open.get(FolderSplitModel.SERVES_SINCE) != null) throw said(open, "volume_split_open");
+            split = open;
+        }
+        if (split == null && InstanceVolumes.declaredNamed(instanceId, name) != null) {
+            throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("volume_split_name_taken")
+                .withArg("name", name));
+        }
+        String mount = String.valueOf((Object) volume.get(InstanceVolumeModel.CONTAINER_PATH)).replaceAll("/+$", "")
+            + "/" + below;
+        for (Row other : InstanceVolumes.declaredFor(instanceId)) {
+            String at = String.valueOf((Object) other.get(InstanceVolumeModel.CONTAINER_PATH)) + "/";
+            if (!name.equals(other.get(InstanceVolumeModel.NAME)) && at.startsWith(mount + "/")) {
+                throw Violations.ofField("folder", below, HohenheimMicrocopy.VIOLATIONS.of("volume_split_mounted")
+                    .withArg("path", mount).withArg("name", String.valueOf((Object) other.get(
+                        InstanceVolumeModel.NAME))));
+            }
+        }
+        servingSettings(instanceId);
+        FolderSplitModel model = Models.get(FolderSplitModel.class);
+        boolean fresh = split == null;
+        if (fresh) {
+            split = model.createEmptyRow();
+            split.set(FolderSplitModel.INSTANCE_ID, instanceId);
+            split.set(FolderSplitModel.NAME, name);
+            split.set(FolderSplitModel.FROM_NAME, from);
+            split.set(FolderSplitModel.BELOW, below);
+        }
+        Sides sides = Sides.of(split);
+        long bytes = bytesOf(sides.folder());   // a link or device in it is refused here, naming it
+        if (fresh) {
+            if (!Boolean.FALSE.equals(sides.operations.present(sides.target))) {
+                throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("volume_split_found")
+                    .withArg("path", sides.target));
+            }
+            model.save(split);
+        }
+        try {
+            Row made = Models.get(InstanceVolumeModel.class).createEmptyRow();
+            made.set(InstanceVolumeModel.INSTANCE_ID, instanceId);
+            made.set(InstanceVolumeModel.NAME, name);
+            made.set(InstanceVolumeModel.IN_PLACE, volume.get(InstanceVolumeModel.IN_PLACE));
+            InstanceVolumes.makeOn(sides.server, sides.area, made, sides.target);
+            if (fresh && !(sides.area.kind().supportsSnapshot()
+                    && sides.operations.sharesInto(sides.source, below, sides.target))) {
+                throw Violations.ofForm(words(split, "volume_split_unshared").withArg("area", sides.area.words())
+                    .withArg("needed", bytes).withArg("free", Math.max(0,
+                        sides.operations.availableBytes(sides.area.root()))));
+            }
+        } catch (RuntimeException refused) {
+            if (fresh) {
+                try {
+                    sides.operations.destroy(sides.target);
+                    forget(instanceId, name);
+                } catch (RuntimeException kept) {
+                    // The row stays and names the folder: asking again goes on from it.
+                    refused.addSuppressed(kept);
+                }
+            }
+            throw refused;
+        }
+        return sides;
+    }
+
+    /** Gives the volume every file the folder holds now, from a held copy, the app running on. */
+    private static void fill(@NonNull Sides sides) {
+        String label = HOLD + sides.split.get(FolderSplitModel.ID);
+        // One a restart of Hohenheim left behind.
+        sides.operations.deleteSnapshot(sides.operations.holdPath(sides.source, label));
+        String copy = sides.operations.hold(sides.source, label);
+        try {
+            sides.run(VolumeOperations.SplitStep.FILL, copy);
+        } finally {
+            try {
+                sides.operations.deleteSnapshot(copy);
+            } catch (RuntimeException kept) {
+                Blast.log("VOLUMES: the copy a split read,", copy, "could not be removed -", kept.getMessage());
+            }
+        }
+    }
+
+    // -- handing over between releases --------------------------------------------------------------------------------
+
+    /** @return whether the app's files change place between a release of these settings and one of those */
+    public static boolean handsOver(int instanceId, @NonNull Map<String, Object> from,
+                                    @NonNull Map<String, Object> to) {
+        for (Row split : openOf(instanceId)) {
+            Sides sides = Sides.of(split);
+            if (mounted(sides, from) != mounted(sides, to)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Hands each split folder's files to the side the next release reads, while no release runs, and compares them.
+     *
+     * @param from the settings of the release that wrote last, null when none serves: the split's own row then says it
+     * @param to   those of the release about to start
+     * @throws RuntimeException when a file did not arrive; that release must not start
+     */
+    public static void carry(int instanceId, @Nullable Map<String, Object> from, @NonNull Map<String, Object> to,
+                             @NonNull Consumer<String> log) {
+        for (Row split : openOf(instanceId)) {
+            Sides sides = Sides.of(split);
+            boolean wrote = from != null ? mounted(sides, from) : split.get(FolderSplitModel.SERVES_SINCE) != null;
+            boolean reads = mounted(sides, to);
+            if (wrote == reads) continue;
+            long began = System.nanoTime();
+            List<String> lacking;
+            Map<String, FileSource.Found> files;
+            if (reads) {
+                sides.run(Boolean.TRUE.equals(split.get(FolderSplitModel.USED)) ? VolumeOperations.SplitStep.TAKE
+                    : VolumeOperations.SplitStep.TAKE_FIRST, null);
+                files = sides.folder();
+                lacking = lacking(files, sides.volume());
+            } else {
+                sides.run(VolumeOperations.SplitStep.BACK, null);
+                files = sides.volume();
+                lacking = absent(files, sides.folder());
+            }
+            if (!lacking.isEmpty()) {
+                throw Violations.ofForm(named(words(split, "volume_split_differs"), lacking));
+            }
+            // Given back, the folder has all the volume had: what it loses from then on may go from the volume again.
+            split.set(FolderSplitModel.USED, reads);
+            if (reads) {
+                split.set(FolderSplitModel.FILES, files.size());
+                split.set(FolderSplitModel.BYTES, bytesOf(files));
+            }
+            Models.get(FolderSplitModel.class).save(split);
+            log.accept("folder " + split.get(FolderSplitModel.FROM_NAME) + "/" + split.get(FolderSplitModel.BELOW)
+                + (reads ? " handed to volume " : " given back what is new in volume ")
+                + split.get(FolderSplitModel.NAME) + ": " + files.size() + " files, " + bytesOf(files)
+                + " bytes compared in " + Duration.ofNanos(System.nanoTime() - began).toMillis() + " ms");
+        }
+    }
+
+    /** Notes which side the release that just took the traffic writes. */
+    public static void serves(int instanceId, @NonNull Map<String, Object> settings) {
+        for (Row split : openOf(instanceId)) {
+            boolean volume = mounted(Sides.of(split), settings);
+            if (volume != (split.get(FolderSplitModel.SERVES_SINCE) != null)) {
+                split.set(FolderSplitModel.SERVES_SINCE, volume ? Now.instant() : null);
+                Models.get(FolderSplitModel.class).save(split);
+            }
+        }
+    }
+
+    private static boolean mounted(@NonNull Sides sides, @NonNull Map<String, Object> settings) {
+        return settings.get(ApplicationReleases.VOLUME_MOUNTS) instanceof Map<?, ?> mounts
+            && mounts.containsKey(sides.target);
+    }
+
+    private static @NonNull Map<String, Object> servingSettings(int instanceId) {
+        Row serving = ApplicationReleases.ownedServing(instanceId);
+        if (serving == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_no_serving_release"));
+        }
+        return ApplicationReleases.storedSettings(serving);
+    }
+
+    /** @return the files of the one that the other does not hold with the same size and time */
+    private static @NonNull List<String> lacking(@NonNull Map<String, FileSource.Found> files,
+                                                 @NonNull Map<String, FileSource.Found> in) {
+        return files.values().stream().filter(file -> {
+            FileSource.Found other = in.get(file.path());
+            return other == null || other.size() != file.size() || !other.modified().equals(file.modified());
+        }).map(FileSource.Found::path).sorted().toList();
+    }
+
+    /** @return the files of the one whose path the other does not hold at all */
+    private static @NonNull List<String> absent(@NonNull Map<String, FileSource.Found> files,
+                                                @NonNull Map<String, FileSource.Found> in) {
+        return files.keySet().stream().filter(path -> !in.containsKey(path)).sorted().toList();
+    }
+
+    private static long bytesOf(@NonNull Map<String, FileSource.Found> files) {
+        return files.values().stream().mapToLong(FileSource.Found::size).sum();
+    }
+
+    /** @return until when a release's copy taken before now is kept, null when the app has none */
+    public static @Nullable Instant copiesUntil(int instanceId) {
+        Instant newest = null;
+        for (Row copy : Models.get(InstanceSnapshotModel.class).find()
+                .where(InstanceSnapshotModel.INSTANCE_ID.eq(instanceId))
+                .where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true)).all()) {
+            Instant taken = copy.get(InstanceSnapshotModel.CREATED_AT);
+            if (taken != null && (newest == null || taken.isAfter(newest))) newest = taken;
+        }
+        return newest == null ? null : newest.plus(ReleaseCopies.KEPT_FOR);
+    }
+
+    // -- words --------------------------------------------------------------------------------------------------------
+
+    /** @return what a volume's page and read say of its open split, null without one */
+    public static @Nullable Microcopy standing(@NonNull Row volume) {
+        Row split = openFor(volume);
+        if (split == null) return null;
+        Instant since = split.get(FolderSplitModel.SERVES_SINCE);
+        return since == null ? words(split, "volume_split_waits")
+            : words(split, "volume_split_serves").withArg("since", since)
+                .withArg("files", (Integer) split.get(FolderSplitModel.FILES))
+                .withArg("bytes", (Long) split.get(FolderSplitModel.BYTES));
+    }
+
+    private static @NonNull Microcopy words(@NonNull Row split, @NonNull String key) {
+        return HohenheimMicrocopy.VIOLATIONS.of(key)
+            .withArg("name", String.valueOf((Object) split.get(FolderSplitModel.NAME)))
+            .withArg("folder", split.get(FolderSplitModel.FROM_NAME) + "/" + split.get(FolderSplitModel.BELOW));
+    }
+
+    private static @NonNull Violations said(@NonNull Row split, @NonNull String key) {
+        return Violations.ofForm(words(split, key));
+    }
+
+    private static @NonNull Microcopy named(@NonNull Microcopy words, @NonNull List<String> files) {
+        return words.withArg("count", files.size())
+            .withArg("files", String.join(", ", files.subList(0, Math.min(NAMED, files.size()))));
+    }
+
+    private static void event(int instanceId, @NonNull HohenheimActivityAction action, @NonNull String name) {
+        History.event(Models.get(InstanceModel.class), instanceId,
+            Change.fact(action, Map.of(HohenheimActivityAction.VOLUME_KEY, name)));
+    }
+
+    /** Where both sides of a split lie on their server. */
+    private record Sides(@NonNull Row split, @NonNull Row server, StorageAreas.@NonNull Area area,
+                         @NonNull VolumeOperations operations, @NonNull String source, @NonNull String target,
+                         @NonNull String mountedAt) {
+
+        static @NonNull Sides of(@NonNull Row split) {
+            int instanceId = split.get(FolderSplitModel.INSTANCE_ID);
+            String from = split.get(FolderSplitModel.FROM_NAME);
+            Row volume = InstanceVolumes.declaredNamed(instanceId, from);
+            if (volume == null) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown").withArg("name", from));
+            }
+            Row server = WriteOnceFolders.serverOf(volume);
+            InstanceVolumes.Located at = InstanceVolumes.locate(volume, server);
+            return new Sides(split, server, at.area(), StorageAreas.operations(server, at.area()), at.hostPath(),
+                InstanceVolumes.pathOn(at.area(), instanceId, split.get(FolderSplitModel.NAME)),
+                String.valueOf((Object) volume.get(InstanceVolumeModel.CONTAINER_PATH)).replaceAll("/+$", "") + "/"
+                    + split.get(FolderSplitModel.BELOW));
+        }
+
+        void run(VolumeOperations.@NonNull SplitStep step, @Nullable String copy) {
+            this.operations.split(step, this.source, this.split.get(FolderSplitModel.BELOW), this.target, copy);
+        }
+
+        /** @return the files of the old folder as it stands, by path */
+        @NonNull Map<String, FileSource.Found> folder() {
+            return this.files(this.source, this.split.get(FolderSplitModel.BELOW));
+        }
+
+        /** @return the files of the volume as it stands, by path */
+        @NonNull Map<String, FileSource.Found> volume() {
+            return this.files(this.target, null);
+        }
+
+        private @NonNull Map<String, FileSource.Found> files(@NonNull String hostPath, @Nullable String below) {
+            try {
+                Map<String, FileSource.Found> files = new HashMap<>();
+                for (WriteOnceFolders.Stands entry : WriteOnceFolders.listing(this.operations, hostPath, below)) {
+                    if (!entry.found().path().endsWith("/")) files.put(entry.found().path(), entry.found());
+                }
+                return files;
+            } catch (BackupStorages.Failure refused) {
+                throw Violations.ofForm(refused.words());
+            } catch (IOException unread) {
+                throw new UncheckedIOException(unread);
+            }
+        }
+    }
+}

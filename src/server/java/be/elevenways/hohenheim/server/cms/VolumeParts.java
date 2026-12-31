@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.FolderSplits;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.VolumeDeclarationOperations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -67,6 +68,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Volume parts: the operator's typed declaration writes and the single destructive-with-data operation, the tenant's
@@ -102,7 +104,7 @@ public final class VolumeParts {
                     && HohenheimAccess.reachesRecord(access, InstanceModel.MODEL_ID, id, HohenheimCapabilities.CONFIG))
                 .update(null, (row, access) -> HohenheimAccess.reachesRecord(access, InstanceModel.MODEL_ID,
                     row.get(InstanceVolumeModel.INSTANCE_ID), HohenheimCapabilities.CONFIG)).build())
-            .actions(List.of(destroy()))
+            .actions(Stream.concat(splits().stream(), Stream.of(destroy())).toList())
             .tabs(ResourceTabs.<Row>of(List.of(overview())).withHistory().withContributions()).build();
     }
 
@@ -346,12 +348,33 @@ public final class VolumeParts {
             }
             cards.add(CardWidget.ofFacts(HohenheimMicrocopy.INSTANCE_VOLUME.of("usage"), facts));
         }
+        Microcopy split = FolderSplits.standing(volume);
+        if (split != null) {
+            cards.add(CardWidget.ofFacts(HohenheimMicrocopy.INSTANCE_VOLUME.of("split_card"), List.of(
+                WidgetFact.of(HohenheimMicrocopy.INSTANCE_VOLUME.of("split_standing").asString(conduit),
+                    split.asString(conduit)))));
+        }
         String hostPath = volume.get(InstanceVolumeModel.HOST_PATH);
         if (hostPath != null) {
             cards.add(CardWidget.ofFacts(HohenheimMicrocopy.INSTANCE_VOLUME.of("on_host"), List.of(
                 WidgetFact.of(HohenheimMicrocopy.HOHENHEIM_FIELD.of("host_path").asString(conduit), hostPath))));
         }
         return new WidgetTree(cards);
+    }
+
+    /** A folder of the volume made a volume of its own, and the two ways its split ends. */
+    private static @NonNull List<PanelAction<Row>> splits() {
+        return List.of(
+            PanelAction.<Row, Void>placesRun(VolumeOperations.SPLIT, ActionPlacement.ROW).inlineInRow(false)
+                .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_VOLUME.of("split"),
+                    HohenheimMicrocopy.INSTANCE_VOLUME.of("split_confirm"), ActionStyle.PRIMARY)).build(),
+            PanelAction.<Row, Microcopy>places(VolumeOperations.KEEP_SPLIT, ActionPlacement.ROW,
+                (context, said) -> CmsActionResult.refreshWithToast(said)).inlineInRow(false)
+                .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_VOLUME.of("split_keep"),
+                    HohenheimMicrocopy.INSTANCE_VOLUME.of("split_keep_confirm"), ActionStyle.DESTRUCTIVE)).build(),
+            PanelAction.<Row, Void>placesRun(VolumeOperations.UNDO_SPLIT, ActionPlacement.ROW).inlineInRow(false)
+                .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_VOLUME.of("split_undo"),
+                    HohenheimMicrocopy.INSTANCE_VOLUME.of("split_undo_confirm"), ActionStyle.DESTRUCTIVE)).build());
     }
 
     private static PanelAction<Row> destroy() {

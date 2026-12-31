@@ -94,7 +94,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "stack_volumes_purge", "task_run_end", "task_run_pause", "template_database_set", "template_export",
         "template_import", "template_set", "template_variable_set", "template_volume_set", "test", "traffic_read",
         "tv_link_end", "tv_link_set", "undo", "usage_read", "variable_set", "volume_move", "volume_set",
-        "vpn_connection_set", "vpn_connection_test", "vpn_delete", "vpn_read", "vpn_set", "watch_set");
+        "volume_split", "vpn_connection_set", "vpn_connection_test", "vpn_delete", "vpn_read", "vpn_set", "watch_set");
 
     /** What a row renames: a tool, or a kind of the one list; any other value is the tool whose argument it renames. */
     private static final String TOOL = "tool";

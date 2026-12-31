@@ -575,6 +575,57 @@ status 0"
     expect "with the helper's refusal status" "$OUT" "status 77"
     expect "and answers no verb" "$OUT" "$HELPER_SAYS
 status" no
+    # volume-split: a folder inside a volume becomes a volume beside it, its files shared, never copied; on a storage
+    # that shares nothing the probe says so and that is all there is to prove here. In the temp folder itself, as the
+    # memory filesystem shares nothing.
+    SPLIT_WORK="$(mktemp -d -p "${TMPDIR:-/tmp}")"
+    trap 'rm -rf "$WORK" "$SPLIT_WORK"' EXIT
+    SPLIT_ROOT="$SPLIT_WORK/volumes"
+    SPLIT_HELPER="$WORK/hohenheim-helper-split"
+    sed "s|@VOLUME_ROOT@|$SPLIT_ROOT|" "$HELPER" > "$SPLIT_HELPER"
+    chmod +x "$SPLIT_HELPER"
+    split_step() { apart "$SPLIT_HELPER" volume-split "$SPLIT_ROOT/7/data" content/sha256 "$SPLIT_ROOT/7/content" "$@"; }
+    split_files() { (cd "$1" && find . -type f | sort | tr '\n' ' '); }
+    SPLIT_OLD="$SPLIT_ROOT/7/data/content/sha256"
+    mkdir -p "$SPLIT_OLD/aa" "$SPLIT_ROOT/7/content" "$SPLIT_ROOT/8/other" "$SPLIT_ROOT/.snapshots/7"
+    head -c 100000 /dev/urandom > "$SPLIT_OLD/aa/one"
+    echo half > "$SPLIT_OLD/aa/half"
+    chmod 0750 "$SPLIT_OLD"
+    if cp --reflink=always "$SPLIT_OLD/aa/one" "$SPLIT_WORK/shared" 2>/dev/null; then
+        OUT="$(split_step probe)"
+        expect "a storage that shares files says so" "$OUT" "shared
+status 0"
+        expect "and not the other" "$OUT" "unshared" no
+        expect "the probe leaves nothing" "[$(split_files "$SPLIT_ROOT/7/content")]" "[]"
+        cp -a "$SPLIT_ROOT/7/data" "$SPLIT_ROOT/.snapshots/7/data-held"
+        expect "a volume is filled from a held copy" \
+            "$(split_step fill "$SPLIT_ROOT/.snapshots/7/data-held")" "status 0"
+        expect "with the folder's own mode" "$(stat -c %a "$SPLIT_ROOT/7/content")" "750"
+        rm "$SPLIT_OLD/aa/half"
+        echo two > "$SPLIT_OLD/two words"
+        expect "what is new is taken" "$(split_step take mirror)" "status 0"
+        expect "and what went is gone" "[$(split_files "$SPLIT_ROOT/7/content")]" "[./aa/one ./two words ]"
+        echo three > "$SPLIT_ROOT/7/content/three"
+        echo damaged > "$SPLIT_ROOT/7/content/two words"
+        expect "a way back gets what only the volume has" "$(split_step back)" "status 0"
+        expect "and keeps its own files" "$(cat "$SPLIT_OLD/three" "$SPLIT_OLD/two words")" "three
+two"
+        expect "a listing of the folder inside" \
+            "$(apart "$SPLIT_HELPER" volume-fixed "$SPLIT_ROOT/7/data" list content/sha256 | tr '\0' ' ')" "./aa/one"
+        expect "the old folder is emptied" "$(split_step clear)" "status 0"
+        expect "itself staying" "[$(ls -A "$SPLIT_OLD" && echo there)]" "[there]"
+        expect "the volume whole" "[$(split_files "$SPLIT_ROOT/7/content")]" "[./aa/one ./three ./two words ]"
+    else
+        expect "a storage that shares nothing says so" "$(split_step probe)" "unshared"
+    fi
+    expect "never into another app's volume" "$(apart "$SPLIT_HELPER" volume-split "$SPLIT_ROOT/7/data" content/sha256 \
+        "$SPLIT_ROOT/8/other" clear)" "no other volume of the app"
+    expect "nor from outside the volume" "$(apart "$SPLIT_HELPER" volume-split "$SPLIT_ROOT/7/data" ../content \
+        "$SPLIT_ROOT/7/content" clear)" "unsafe component"
+    mkdir -p "$SPLIT_WORK/elsewhere/sha256" && echo kept > "$SPLIT_WORK/elsewhere/sha256/kept"
+    rm -r "$SPLIT_ROOT/7/data/content" && ln -s "$SPLIT_WORK/elsewhere" "$SPLIT_ROOT/7/data/content"
+    expect "nor through a link the app put there" "$(split_step clear)" "is a symlink"
+    expect "whose files stay" "$(cat "$SPLIT_WORK/elsewhere/sha256/kept")" "kept"
     # 2h. The arms that prepare a machine for a card given whole and restart it refuse what is no argument of theirs
     #     in words, before they read or write anything of the machine.
     OUT="$(apart "$HELPER" device-aside add 01:00.0 1002:731f)"

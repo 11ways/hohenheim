@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -255,9 +256,10 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     }
 
     @Override
-    public void listFiles(@NonNull String hostPath, @NonNull OutputStream sink, long maxBytes) {
-        HostShell.Result result = this.shell.runReading(files(hostPath,
-            "find . -xdev -ignore_readdir_race -printf '%y\\t%s\\t%T@\\t%C@\\t%U:%G:%m\\t%p\\0'", "list"),
+    public void listFiles(@NonNull String hostPath, @Nullable String below, @NonNull OutputStream sink, long maxBytes) {
+        String find = "find . -xdev -ignore_readdir_race -printf '%y\\t%s\\t%T@\\t%C@\\t%U:%G:%m\\t%p\\0'";
+        HostShell.Result result = this.shell.runReading(below == null ? files(hostPath, find, "list")
+            : files(hostPath, "cd -P -- " + HostShell.quote("./" + below) + " && " + find, "list", below),
             sink, maxBytes, HostShell.PAYLOAD_TIMEOUT_SECONDS);
         if (!result.ok()) {
             throw failure("volume_files_unread", hostPath, result.text());
@@ -265,9 +267,40 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     }
 
     @Override
+    public boolean sharesInto(@NonNull String hostPath, @NonNull String below, @NonNull String target) {
+        return "shared".equals(this.splitting(hostPath, below, target, "probe").text().strip());
+    }
+
+    @Override
+    public void split(@NonNull SplitStep step, @NonNull String hostPath, @NonNull String below,
+                      @NonNull String target, @Nullable String copy) {
+        this.splitting(hostPath, below, target, switch (step) {
+            case FILL -> new String[] {"fill", Objects.requireNonNull(copy)};
+            case TAKE -> new String[] {"take"};
+            case TAKE_FIRST -> new String[] {"take", "mirror"};
+            case BACK -> new String[] {"back"};
+            case CLEAR -> new String[] {"clear"};
+        });
+    }
+
+    /** The helper's volume-split arm, on every shell: its path checks are part of the step. */
+    private HostShell.@NonNull Result splitting(@NonNull String hostPath, @NonNull String below,
+                                                @NonNull String target, @NonNull String... step) {
+        List<String> all = new ArrayList<>(List.of(hostPath, below, target));
+        all.addAll(List.of(step));
+        HostShell.Result result = this.shell.run(PrivilegedHelper.throughHelper(this.shell,
+            PrivilegedHelper.Verb.VOLUME_SPLIT, all.toArray(new String[0])), HostShell.PAYLOAD_TIMEOUT_SECONDS);
+        if (!result.ok()) {
+            throw failure("volume_split_failed", hostPath + "/" + below, result.text());
+        }
+        return result;
+    }
+
+    @Override
     public void readFiles(@NonNull String hostPath, long changedSince, @NonNull OutputStream sink) {
         HostShell.Result result = this.shell.runReading(files(hostPath, "{ tar --numeric-owner --one-file-system"
-            + " --newer=@" + changedSince + " -cf - . || [ $? -eq 1 ]; }", "read", String.valueOf(changedSince)),
+            + " --hard-dereference --newer=@" + changedSince + " -cf - . || [ $? -eq 1 ]; }", "read",
+            String.valueOf(changedSince)),
             sink, Long.MAX_VALUE, HostShell.PAYLOAD_TIMEOUT_SECONDS);
         if (!result.ok()) {
             throw failure("volume_files_unread", hostPath, result.text());

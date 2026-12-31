@@ -96,6 +96,9 @@ public class InstanceTemplateVolumeModel extends Model {
     /** Whether Hohenheim alone writes each app's folder of it ({@link InstanceVolumeModel#MANAGED}). */
     public static final BooleanField MANAGED = SCHEMA.addField(InstanceVolumeModel.managedField());
 
+    /** Whether the files of each app's folder never change once written. */
+    public static final BooleanField WRITE_ONCE = SCHEMA.addField(InstanceVolumeModel.writeOnceField());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(

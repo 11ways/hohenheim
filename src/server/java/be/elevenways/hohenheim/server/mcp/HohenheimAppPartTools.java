@@ -30,6 +30,9 @@ import java.util.List;
  */
 final class HohenheimAppPartTools {
 
+    private static final String KEEP = "keep";
+    private static final String UNDO = "undo";
+
     private HohenheimAppPartTools() {
     }
 
@@ -56,6 +59,16 @@ final class HohenheimAppPartTools {
             // A folder (VO12) moves onto another storage area of its server, named by its root.
             .route(VolumeOperations.MOVE_AREA, HohenheimMcpAnswers::said)
             .build();
+        // A folder inside a volume becomes a volume of its own; the volume it made is then kept or taken back.
+        McpHostTool volumeSplit = McpCodeTool.builder("volume_split", HohenheimTools.words("mcp_tool_volume_split"),
+                HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_volume_split"))
+            .flag(KEEP, HohenheimTools.words("mcp_split_keep"))
+            .flag(UNDO, HohenheimTools.words("mcp_split_undo"))
+            .route(VolumeOperations.SPLIT, null, KEEP, "false", UNDO, "false")
+            .route(VolumeOperations.KEEP_SPLIT, HohenheimMcpAnswers::said, KEEP, "true", UNDO, "false")
+            .route(VolumeOperations.UNDO_SPLIT, null, KEEP, "false", UNDO, "true")
+            .build();
         // A config file has no code: its owner's code (an app, a template or a stack service) and its path name it.
         McpHostTool configFileSet = McpCodeTool.builder("config_file_set",
                 HohenheimTools.words("mcp_tool_config_file_set"), HohenheimTools.writes())
@@ -78,7 +91,7 @@ final class HohenheimAppPartTools {
             .code(HohenheimTools.words("mcp_code_schedule_run"))
             .route(InstanceScheduleOperations.RUN_SCHEDULE, null)
             .build();
-        return List.of(volumeSet, volumeMove, configFileSet, scheduleSet, scheduleRun);
+        return List.of(volumeSet, volumeMove, volumeSplit, configFileSet, scheduleSet, scheduleRun);
     }
 
     /**

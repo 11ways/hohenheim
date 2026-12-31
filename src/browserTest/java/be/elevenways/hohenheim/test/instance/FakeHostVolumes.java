@@ -30,6 +30,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -41,6 +42,7 @@ import java.util.function.Consumer;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -127,6 +129,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** The folder paths whose make the fake host refuses, as a storage that cannot make a subvolume does. */
     public static final Set<String> CREATE_FAILS = ConcurrentHashMap.newKeySet();
 
+    /** Folders whose storage gives no file's data to another folder. */
+    public static final Set<String> UNSHARED = ConcurrentHashMap.newKeySet();
+
     /** Run with the folder's path at the start of each revert, before anything of it changes: a failure or a death. */
     public static final AtomicReference<Consumer<String>> DURING_REVERT = new AtomicReference<>();
 
@@ -209,6 +214,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         ALTER_NEXT_RESTORE.set(false);
         RESTORE_FAILS.clear();
         CREATE_FAILS.clear();
+        UNSHARED.clear();
         COPIES_UNREAD.clear();
         DURING_REVERT.set(null);
         FOLDER_FILE_GROUPS.clear();
@@ -382,7 +388,8 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
                     if (Files.isDirectory(path)) {
                         Files.createDirectories(copy);
                     } else {
-                        Files.copy(path, copy);
+                        // With its time, as every snapshot keeps it.
+                        Files.copy(path, copy, StandardCopyOption.COPY_ATTRIBUTES);
                     }
                 }
             } catch (IOException e) {
@@ -672,13 +679,37 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         }
 
         @Override
-        public void listFiles(@NonNull String hostPath, @NonNull OutputStream sink, long maxBytes) {
-            in(dir(hostPath), "find . -printf '%y\\t%s\\t%T@\\t%C@\\t%U:%G:%m\\t%p\\0'", null, sink);
+        public boolean sharesInto(@NonNull String hostPath, @NonNull String below, @NonNull String target) {
+            return !UNSHARED.contains(hostPath);
+        }
+
+        /** The helper's volume-split arm, sharing data where the test's own disk can. */
+        @Override
+        public void split(@NonNull SplitStep step, @NonNull String hostPath, @NonNull String below,
+                          @NonNull String target, @Nullable String copy) {
+            SEEN.add("split " + step + " " + hostPath + "/" + below);
+            Path folder = dir(hostPath).resolve(below);
+            String into = "'" + dir(target) + "/'";
+            String take = "cp -a -u --reflink=auto -- . " + into;
+            switch (step) {
+                case FILL -> in(dir(Objects.requireNonNull(copy)).resolve(below), take, null, null);
+                case TAKE -> in(folder, take, null, null);
+                case TAKE_FIRST -> in(folder, take + " && cd " + into + " && find . -mindepth 1 -depth | while read -r f;"
+                    + " do [ -e '" + folder + "'/\"$f\" ] || rm -d -f -- \"$f\"; done", null, null);
+                case BACK -> in(dir(target), "cp -a -n --reflink=auto -- . '" + folder + "/'", null, null);
+                case CLEAR -> in(folder, "find . -mindepth 1 -delete", null, null);
+            }
+        }
+
+        @Override
+        public void listFiles(@NonNull String hostPath, @Nullable String below, @NonNull OutputStream sink,
+                              long maxBytes) {
+            in(below == null ? dir(hostPath) : dir(hostPath).resolve(below), "find . -printf '%y\\t%s\\t%T@\\t%C@\\t%U:%G:%m\\t%p\\0'", null, sink);
         }
 
         @Override
         public void readFiles(@NonNull String hostPath, long changedSince, @NonNull OutputStream sink) {
-            in(dir(hostPath), "tar --numeric-owner --newer=@" + changedSince + " -cf - .", null, sink);
+            in(dir(hostPath), "tar --numeric-owner --hard-dereference --newer=@" + changedSince + " -cf - .", null, sink);
         }
 
         @Override

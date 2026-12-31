@@ -156,10 +156,15 @@ public class InstanceVolumeModel extends Model {
      * no instant snapshot: a backup sends its new files alone, beside the app's archive which names them, and no release
      * copy, app snapshot or roll back holds or changes it.
      */
-    public static final BooleanField WRITE_ONCE = SCHEMA.addField(BooleanField.builder("write_once").defaultValue(false)
-        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_write_once"))
-        .help(HohenheimMicrocopy.HELP.of("volume_write_once"))
-        .build());
+    public static final BooleanField WRITE_ONCE = SCHEMA.addField(writeOnceField());
+
+    /** THE declaration of the never-change-once-written fact, a volume's and a template volume's field alike. */
+    public static @NonNull BooleanField writeOnceField() {
+        return BooleanField.builder("write_once").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_write_once"))
+            .help(HohenheimMicrocopy.HELP.of("volume_write_once"))
+            .build();
+    }
 
     /**
      * THE declaration of the overwritten-in-place fact, a volume's and a template volume's field alike.
