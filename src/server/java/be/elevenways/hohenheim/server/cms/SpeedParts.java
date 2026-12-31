@@ -290,8 +290,8 @@ public final class SpeedParts {
                 .notice(SpeedParts::notice)
                 .footnote(HohenheimMicrocopy.SPEED.of("speed_side_footnote")
                     .withArg("uneven", Percent.of(Math.round(Scoring.UNEVEN * 100))))
-                .belowCompanion(ListCompanion.of(HohenheimTemplateIds.SPEED_PAIR)
-                    .params((scope, request) -> Map.of("pair", pair(request))))
+                .belowCompanion(ListCompanion.of(HohenheimTemplateIds.SPEED_PAIR, SpeedPair.class,
+                    (scope, request) -> pair(request)))
                 .build())
             .reads(ResourceReads.<SpeedRow>typed(SpeedRow::key)
                 .load((key, access) -> load(key))
