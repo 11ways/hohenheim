@@ -612,6 +612,13 @@
         }
     }
 
+    // What can be done about a removal, beside each other under its alert.
+    .hh-computer-presses {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--pl-space-sm);
+    }
+
     // The cards of a place one computer backs up into: size and safety side by side where there is room.
     .hh-computer-backups {
         display: grid;

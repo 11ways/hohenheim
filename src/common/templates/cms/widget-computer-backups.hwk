@@ -12,6 +12,39 @@
     <pl-alert-description>{{ data.silentSince }}</pl-alert-description>
 </pl-alert>
 {% /if %}
+{% let care = data.care %}
+{% if care.damaged != null %}
+<pl-alert variant="destructive" data-computer-damaged>
+    <pl-alert-title>{{ care.damaged }}</pl-alert-title>
+    <pl-alert-description>{{ t("damaged_detail") }}</pl-alert-description>
+</pl-alert>
+{% /if %}
+{% if care.full != null %}
+<pl-alert variant={% care.refuses ? "destructive" : "warning" %} data-computer-full>
+    <pl-alert-title>{{ care.full }}</pl-alert-title>
+    <pl-alert-description>{{ care.refuses ? t("full_full_detail") : t("full_near_detail") }}</pl-alert-description>
+</pl-alert>
+{% /if %}
+{% if care.removed != null %}
+<pl-alert variant="warning" data-computer-removed>
+    <pl-alert-title>{{ care.removed }}</pl-alert-title>
+    <pl-alert-description>{{ care.removedDetail }}</pl-alert-description>
+</pl-alert>
+<div class="hh-computer-presses">
+    {% if care.putBack != null %}<hh-computer-put-back press={% care.putBack %} proof={% data.proof %} copies={% care.copies %} chosen={% care.newest %} primary={% true %}></hh-computer-put-back>{% /if %}
+    {% if data.lost != null %}{% render "zenitcms:action/invoke" var:action=data.lost %}{% /if %}
+    {% if care.leave != null %}{% render "zenitcms:action/invoke" var:action=care.leave %}{% /if %}
+</div>
+<p class="text-muted">{{ t("lost_note") }}</p>
+{% /if %}
+{% if care.putBackNote != null %}
+<pl-alert variant="info" data-computer-put-back-note>
+    <pl-alert-title>{{ care.putBackNote }}</pl-alert-title>
+    <pl-alert-description>
+        {% if care.forget != null %}<pl-code value={% care.forget %} copy={% true %} wrap="wrap" label={% t("copy_lines") %}></pl-code>{% else %}{{ t("put_back_by_itself") }}{% /if %}
+    </pl-alert-description>
+</pl-alert>
+{% /if %}
 {% if data.connect != null %}
 <pl-card data-computer-connect>
     <pl-card-header><pl-card-title>{{ t("connect_named", name: data.name) }}</pl-card-title></pl-card-header>
@@ -75,6 +108,18 @@
     </pl-card-content>
 </pl-card>
 {% /if %}
+{% if data.connect == null && data.connecting != null %}
+<pl-card data-computer-other-line>
+    <pl-card-header><pl-card-title>{{ t("other_computer") }}</pl-card-title></pl-card-header>
+    <pl-card-content>
+        <div class="hh-computer-lines">
+            <p>{{ t("other_line_lead") }}</p>
+            <hh-computer-line part={% data.connecting %}></hh-computer-line>
+            <p>{{ t("other_passphrase", name: data.name) }}</p>
+        </div>
+    </pl-card-content>
+</pl-card>
+{% /if %}
 {% if data.connecting != null %}<hh-computer-steps part={% data.connecting %}></hh-computer-steps>{% /if %}
 {% if !data.fresh %}
 <pl-property-list variant="strip" data-computer-facts>
@@ -87,14 +132,30 @@
             {% if data.usedPercent != null %}
             <pl-progress value={% data.usedPercent %} max={% 100 %} ariaLabel={% t("size") %}></pl-progress>
             {% /if %}
-            <p data-computer-backups-used>{{ data.used }}</p>
+            <div class="hh-computer-lines">
+                <p data-computer-backups-used>{{ data.used }}</p>
+                {% if care.heldBack != null %}<p class="text-muted" data-computer-held-back>{{ care.heldBack }}</p>{% /if %}
+                <p>{{ care.keeps }} {% if care.settings != null %}<a href={% care.settings %} data-computer-keeps>{{ t("change") }}</a>{% /if %}</p>
+            </div>
         </pl-card-content>
+        {% if care.makeRoom != null || (care.full != null && care.settings != null) %}
+        <pl-card-footer>
+            {% if care.full != null && care.settings != null %}<pl-button variant="outline" href={% care.settings %}>{{ t("raise_limit") }}</pl-button>{% /if %}
+            {% if care.makeRoom != null %}{% render "zenitcms:action/invoke" var:action=care.makeRoom %}{% /if %}
+        </pl-card-footer>
+        {% /if %}
     </pl-card>
     <pl-card>
         <pl-card-header><pl-card-title>{{ t("safe") }}</pl-card-title></pl-card-header>
         <pl-card-content>
             <div class="hh-computer-lines">{% each data.safe as sentence %}<p>{{ sentence }}</p>{% /each %}</div>
         </pl-card-content>
+        {% if care.filesLine != null || (care.putBack != null && care.removed == null) %}
+        <pl-card-footer>
+            {% if care.filesLine != null %}<hh-computer-restore name={% data.name %} files={% care.filesLine %} takes={% care.takeOver %} lost={% data.lost %}></hh-computer-restore>{% /if %}
+            {% if care.putBack != null && care.removed == null %}<hh-computer-put-back press={% care.putBack %} proof={% data.proof %} copies={% care.copies %} chosen={% care.newest %} primary={% false %}></hh-computer-put-back>{% /if %}
+        </pl-card-footer>
+        {% /if %}
     </pl-card>
     <pl-card>
         <pl-card-header><pl-card-title>{{ t("backups") }}</pl-card-title></pl-card-header>

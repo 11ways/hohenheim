@@ -1,0 +1,38 @@
+{% default t(scope: "computer_backups") %}
+{% tag HhComputerPutBack {
+    /* Puts a place back as it was: which of its instant copies, and what the computer then does (board FO304, "a
+       computer, or a thief with it, removes most of its backups"). */
+    public required press: InvokeActionState
+    public required proof: SystemCard.Proof
+    public required copies: List<ComputerCareView.Copy>
+    public required chosen: String
+    public primary: Boolean = false
+
+    style {
+        display: contents;
+    }
+
+    template {
+        <pl-dialog>
+            <pl-dialog-trigger><pl-button variant={% primary ? "primary" : "outline" %} data-computer-put-back>{{ t("put_back_ask") }}</pl-button></pl-dialog-trigger>
+            <pl-dialog-content>
+                <pl-dialog-header><pl-dialog-title>{{ t("put_back_ask") }}</pl-dialog-title></pl-dialog-header>
+                <form method="post" action={% press.target %} data-hwk-retry-field={% Cms.invocationField() %}>
+                    {% csrf() %}
+                    <input type="hidden" name={% proof.field %} value={% proof.value %}>
+                    <pl-dialog-body>
+                        <div class="hh-computer-lines">
+                            <pl-radio-group name="copy" value={% chosen %} aria-label={% t("copy") %}>
+                                {% each copies as copy key copy.id %}
+                                <pl-radio-group-item itemValue={% copy.id %} label={% copy.words %}></pl-radio-group-item>
+                                {% /each %}
+                            </pl-radio-group>
+                            <p class="text-muted">{{ t("put_back_confirm") }}</p>
+                        </div>
+                    </pl-dialog-body>
+                    <pl-dialog-footer><pl-button type="submit" variant="primary" data-computer-put-back-now>{{ t("put_back") }}</pl-button></pl-dialog-footer>
+                </form>
+            </pl-dialog-content>
+        </pl-dialog>
+    }
+} %}

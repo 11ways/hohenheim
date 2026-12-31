@@ -259,6 +259,7 @@ public final class AppKindWrites {
             settings));
         if (COMPUTER_BACKUPS == kind) {
             ComputerBackupsKind.requireFolders(settings);
+            ComputerBackupsKind.requireKept(settings);
             ComputerBackups.requireRoom(RawValues.positiveInt(input.get(HOST)), settings);
         }
         Panel panel = ApiConduits.adminPanel();

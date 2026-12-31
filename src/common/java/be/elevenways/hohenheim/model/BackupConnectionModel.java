@@ -77,6 +77,10 @@ public class BackupConnectionModel extends Model {
     public static final LongField TOLD_FILES = SCHEMA.addField(
         LongField.builder().name("told_files").nullable(true).build());
 
+    /** How many old backups it said it removed after this one; null when it did not say. */
+    public static final IntegerField TOLD_REMOVED = SCHEMA.addField(
+        IntegerField.builder().name("told_removed").nullable(true).build());
+
     /** What a computer says became of its backup. */
     public enum Told {
 

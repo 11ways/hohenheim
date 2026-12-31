@@ -33,8 +33,20 @@ final class ComputerReports implements SshProgram {
 
     private static final String COMMAND = "hohenheim-tell ";
 
-    /** May a backup be made now. */
+    /**
+     * May a backup be made now. A yes carries what the computer is to know: how many backups it keeps, and the word
+     * of the last time its place was put back.
+     */
     private static final String ASK = "ask";
+
+    /** May its backups be read now: a full place still gives them back. */
+    private static final String LOOK = "look";
+
+    /** It removed old backups by its keep rules, over the connection before this one. */
+    private static final String THINNED = "thinned";
+
+    /** It read the list of files of its newest backup back. */
+    private static final String OPENED = "opened";
 
     /** Somebody saved the passphrase. */
     private static final String SAVED = "saved";
@@ -42,6 +54,7 @@ final class ComputerReports implements SshProgram {
     /** The answers the program on the computer knows beside 0 (hohenheim-backup.sh). */
     private static final int UNSEEN = 1;
     private static final int LATER = 75;
+    private static final int FULL = 76;
     private static final int ENDED = 77;
 
     /** Far more than the few figures of a report. */
@@ -82,9 +95,26 @@ final class ComputerReports implements SshProgram {
                 figures.put(line.substring(0, equals), line.substring(equals + 1).strip());
             }
         }
-        if (ASK.equals(this.what)) {
-            return this.admission.get() instanceof BorgPlaceServe.Admission.Refused refused
-                ? answer(channel, this.say.apply(refused.words()), LATER) : 0;
+        if (ASK.equals(this.what) || LOOK.equals(this.what)) {
+            if (this.admission.get() instanceof BorgPlaceServe.Admission.Refused refused) {
+                return answer(channel, this.say.apply(refused.words()), LATER);
+            }
+            String[] told = new String[1];
+            boolean[] full = new boolean[1];
+            asSystem(() -> {
+                full[0] = ASK.equals(this.what) && ComputerBackups.refusedAsFull(this.instanceId, this.address);
+                told[0] = ComputerBackups.toldOfPlace(this.instanceId);
+            });
+            return full[0] ? answer(channel, told[0] + "\n" + this.say.apply(ComputerBackups.words("refused_full")), FULL)
+                : answer(channel, told[0], 0);
+        }
+        if (THINNED.equals(this.what)) {
+            asSystem(() -> ComputerBackups.thinned(this.instanceId, RawValues.parsedInt(figures.get("removed"))));
+            return 0;
+        }
+        if (OPENED.equals(this.what)) {
+            asSystem(() -> ComputerBackups.opened(this.instanceId));
+            return 0;
         }
         if (SAVED.equals(this.what)) {
             asSystem(() -> ComputerConnectLinks.saved(this.instanceId));

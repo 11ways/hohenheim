@@ -35,6 +35,7 @@ import java.util.List;
  * @param hostKey     the fingerprint of Hohenheim's own SSH key, null while it has none
  * @param key         the fingerprint of the computer's key, null while no key opens the place
  * @param keyNote     what the key opens, or that none does
+ * @param care        what Hohenheim keeps watch of in it, and what can be done about that
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -50,5 +51,5 @@ public record ComputerBackupsView(@NonNull List<WidgetFact> facts, @Nullable Mic
                                   @NonNull List<Microcopy> safe, @NonNull List<ComputerBackupLine> arrived,
                                   @NonNull String address, @Nullable String overHttps, @Nullable String hostKey,
                                   @Nullable String key,
-                                  @NonNull Microcopy keyNote) {
+                                  @NonNull Microcopy keyNote, @NonNull ComputerCareView care) {
 }

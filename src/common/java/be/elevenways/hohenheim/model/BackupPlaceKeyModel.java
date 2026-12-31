@@ -44,6 +44,10 @@ public class BackupPlaceKeyModel extends Model {
     public static final DateTimeField CREATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("created_at").required().build());
 
+    /** Until when a key opens the place to get files back alone, beside its computer's own; null for that one. */
+    public static final DateTimeField FILES_UNTIL = SCHEMA.addField(
+        DateTimeField.builder().name("files_until").nullable(true).build());
+
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());
 
     private static final Noun NOUN = new Noun(Map.of(

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.backup.borg.BorgPlaceServe;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.zenit.auth.model.SshKeyPrincipal;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -28,6 +29,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -74,8 +76,8 @@ public final class ComputerBackupDoor implements SshService {
     /** What the last key a connection offered comes to. */
     private sealed interface Offered {
 
-        /** It opens a place. */
-        record Opens(int instanceId, @NonNull SshKeyPrincipal login) implements Offered {}
+        /** It opens a place, {@code onlyFiles} beside its own computer and for a while. */
+        record Opens(int instanceId, @NonNull SshKeyPrincipal login, boolean onlyFiles) implements Offered {}
 
         /** It opened one once; {@code why} says why no more. */
         record Closed(int instanceId, @NonNull Microcopy why, @NonNull AtomicBoolean told) implements Offered {
@@ -124,8 +126,12 @@ public final class ComputerBackupDoor implements SshService {
         if (place == null) {
             return new Offered.Unknown(false, false);
         }
+        Instant filesUntil = ComputerBackups.filesUntil(fingerprint);
+        if (filesUntil != null && filesUntil.isBefore(Now.instant())) {
+            return new Offered.Closed(place, ComputerBackups.words("refused_key_ended_on").withArg("at", filesUntil));
+        }
         return switch (login) {
-            case SshKeys.BoundLogin.Open open -> new Offered.Opens(place, open.login());
+            case SshKeys.BoundLogin.Open open -> new Offered.Opens(place, open.login(), filesUntil != null);
             case SshKeys.BoundLogin.Ended ended -> new Offered.Closed(place,
                 ComputerBackups.words("refused_key_ended_on").withArg("at", ended.at()));
             case SshKeys.BoundLogin.AccountDisabled closed -> new Offered.Closed(place,
@@ -200,7 +206,8 @@ public final class ComputerBackupDoor implements SshService {
         if (report) {
             return new ComputerReports(opens.instanceId(), command.line(), admit, words -> say(words, locales), address);
         }
-        return new BorgPlaceServe(opens.instanceId(), admit, words -> say(words, locales), received -> asSystem(() -> ComputerBackups.received(received, address)),
+        return new BorgPlaceServe(opens.instanceId(), admit, words -> say(words, locales),
+            received -> asSystem(() -> ComputerBackups.received(received, address, opens.onlyFiles())),
             () -> asSystem(() -> ComputerBackups.turnedAway(opens.instanceId(), Outcome.REFUSED, address)));
     }
 

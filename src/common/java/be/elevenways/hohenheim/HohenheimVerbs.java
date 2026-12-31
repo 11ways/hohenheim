@@ -173,6 +173,22 @@ public final class HohenheimVerbs {
     public static final OperationVerb MAKE_COMPUTER_LINE = OperationVerb.declare(HohenheimVerbs.class,
         "make_computer_line", Effect.WRITES);
 
+    /** Makes the line for a computer that only gets files back from the subject, a place for backups. */
+    public static final OperationVerb MAKE_FILES_LINE = OperationVerb.declare(HohenheimVerbs.class,
+        "make_files_line", Effect.WRITES);
+
+    /** Puts the subject, a place for backups, back as one of its instant copies holds it. */
+    public static final OperationVerb PUT_PLACE_BACK = OperationVerb.declare(HohenheimVerbs.class,
+        "put_place_back", Effect.WRITES);
+
+    /** Frees what the computer of the subject removed, for good. */
+    public static final OperationVerb MAKE_PLACE_ROOM = OperationVerb.declare(HohenheimVerbs.class,
+        "make_place_room", Effect.DESTROYS);
+
+    /** Leaves a large removal in the subject as it is. */
+    public static final OperationVerb LEAVE_REMOVAL = OperationVerb.declare(HohenheimVerbs.class,
+        "leave_removal", Effect.WRITES);
+
     /** Ends the key of the computer that backs up into the subject; its backups stay. */
     public static final OperationVerb DISCONNECT_COMPUTER = OperationVerb.declare(HohenheimVerbs.class,
         "disconnect_computer", Effect.WRITES);

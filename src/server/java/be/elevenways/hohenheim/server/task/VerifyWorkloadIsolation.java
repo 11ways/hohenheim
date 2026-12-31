@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.backup.borg.BorgAhead;
+import be.elevenways.hohenheim.server.backup.computers.ComputerCare;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
@@ -180,6 +181,7 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
         // The sweep takes a former Hohenheim's Borg away (sweepHelpers); this puts the present one where computers back
         // up, at the boot after an update first, before one of them would wait for it.
         BorgAhead.everywhere();
+        ComputerCare.everywhere();
     }
 
     /**

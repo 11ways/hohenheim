@@ -51,7 +51,8 @@ import java.util.function.Supplier;
  * AIDEV-NOTE: what the client asked to run is never read: whatever its command line says, this runs, over the one
  * folder of the place its key opens. The helper has no network at all and binds that folder alone.
  *
- * AIDEV-NOTE: one connection per place at a time ({@link #OPEN}). The place's lock is broken before Borg starts
+ * AIDEV-NOTE: one connection per place at a time ({@link #OPEN}), Hohenheim's own care of it counted as one
+ * ({@link BorgPlaceKeeper}), which a computer that comes meanwhile waits for. The place's lock is broken before Borg starts
  * (images/borg/hohenheim-borg), which is sound only because nobody else has it open: a helper an earlier process left
  * running is ended first, and where the daemon cannot say, the connection is refused.
  *
@@ -151,12 +152,28 @@ public final class BorgPlaceServe implements SshProgram {
         record Refused(@NonNull Microcopy words) implements Admission {}
     }
 
-    /** One conversation, which can be cut short from outside. */
-    private static final class Serving {
+    /** How long a computer waits for Hohenheim's own care of its place, before it hears that the place is busy. */
+    private static final Duration CARE_WAIT = Duration.ofSeconds(90);
+
+    /** One conversation, or one round of Hohenheim's own care, which can be cut short from outside. */
+    static final class Serving {
 
         private final CountDownLatch over = new CountDownLatch(1);
         private volatile boolean cut;
         private volatile @Nullable ContainerStream borg;
+        /** Whether it is Hohenheim's own care, and not a computer. */
+        private final boolean care;
+        /** Ends the part of the care that a computer goes before, null while it is at none. */
+        volatile @Nullable Runnable makesWay;
+
+        private Serving(boolean care) {
+            this.care = care;
+        }
+
+        /** @return whether somebody asked it to end */
+        boolean isCut() {
+            return this.cut;
+        }
 
         /** Ends Borg's input, which ends Borg once it wrote what it had. */
         void cut() {
@@ -165,7 +182,57 @@ public final class BorgPlaceServe implements SshProgram {
             if (running != null) {
                 running.close();
             }
+            Runnable way = this.makesWay;
+            if (way != null) {
+                way.run();
+            }
         }
+    }
+
+    /** @return the place for Hohenheim's own care, null while a computer or another care has it or it was let go of */
+    static @Nullable Serving takeForCare(int instanceId) {
+        Serving serving = new Serving(true);
+        if (OPEN.putIfAbsent(instanceId, serving) != null) {
+            return null;
+        }
+        if (isLetGo(instanceId)) {
+            giveBack(instanceId, serving);
+            return null;
+        }
+        return serving;
+    }
+
+    /** Ends {@link #takeForCare}. */
+    static void giveBack(int instanceId, @NonNull Serving serving) {
+        OPEN.remove(instanceId, serving);
+        serving.over.countDown();
+    }
+
+    /** @return whether a computer has the place open now */
+    public static boolean isServed(int instanceId) {
+        Serving serving = OPEN.get(instanceId);
+        return serving != null && !serving.care;
+    }
+
+    private static boolean isLetGo(int instanceId) {
+        Instant letGo = LET_GO.get(instanceId);
+        return letGo != null && letGo.isAfter(Now.instant().minus(LET_GO_FOR));
+    }
+
+    /** @return whether the conversation has the place now, the care that had it asked to make way and waited for */
+    private boolean opens(@NonNull Serving serving) {
+        Serving other = OPEN.putIfAbsent(this.instanceId, serving);
+        if (other != null && other.care) {
+            other.cut();
+            try {
+                if (other.over.await(CARE_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+                    other = OPEN.putIfAbsent(this.instanceId, serving);
+                }
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return other == null;
     }
 
     /** Cuts short what a place's computer sends now: its key was ended. */
@@ -257,13 +324,12 @@ public final class BorgPlaceServe implements SshProgram {
 
     @Override
     public int run(@NonNull SshChannel channel) throws IOException {
-        Serving serving = new Serving();
-        if (OPEN.putIfAbsent(this.instanceId, serving) != null) {
+        Serving serving = new Serving(false);
+        if (!this.opens(serving)) {
             return this.turnAway(channel, "refused_busy");
         }
         try {
-            Instant letGo = LET_GO.get(this.instanceId);
-            if (letGo != null && letGo.isAfter(Now.instant().minus(LET_GO_FOR))) {
+            if (isLetGo(this.instanceId)) {
                 return this.turnAway(channel, "refused_stopped");
             }
             return switch (this.admission.get()) {
@@ -285,8 +351,7 @@ public final class BorgPlaceServe implements SshProgram {
         if (server == null) {
             return this.turnAway(channel, "refused_unready");
         }
-        String name = ControllerScope.handle(ControllerScope.KIND_BORG, server.get(HostModel.ID) + "-in"
-            + this.place.instanceId() + "-" + UUID.randomUUID().toString().substring(0, 8));
+        String name = handleOf(server, this.instanceId);
         DockerClient docker;
         String image;
         try {
@@ -334,8 +399,14 @@ public final class BorgPlaceServe implements SshProgram {
         return !received.whole() || received.exitCode() == null ? LATER : received.exitCode();
     }
 
+    /** @return a name for a new helper of the place */
+    static @NonNull String handleOf(@NonNull Row server, int instanceId) {
+        return ControllerScope.handle(ControllerScope.KIND_BORG, server.get(HostModel.ID) + "-in" + instanceId + "-"
+            + UUID.randomUUID().toString().substring(0, 8));
+    }
+
     /** Ends every helper of the place: asked while no conversation of this process has one, so they are an earlier one's. */
-    private static void endLeft(@NonNull DockerClient docker, int instanceId) throws IOException {
+    static void endLeft(@NonNull DockerClient docker, int instanceId) throws IOException {
         for (Object entry : docker.listContainers(true)) {
             if (entry instanceof Map<?, ?> found && found.get("Labels") instanceof Map<?, ?> labels
                     && String.valueOf(instanceId).equals(labels.get(PLACE_LABEL))
@@ -446,13 +517,19 @@ public final class BorgPlaceServe implements SshProgram {
     }
 
     private @NonNull Map<String, Object> spec(@NonNull String image) {
-        long memory = BorgHelper.memoryBytes();
-        Map<String, String> labels = new LinkedHashMap<>(
-            OwnerLabels.of(InstanceModel.MODEL_ID, this.place.instanceId()));
-        labels.put(PLACE_LABEL, String.valueOf(this.place.instanceId()));
         String id = this.place.repositoryId();
+        return spec(image, this.place, List.of("hohenheim-receive", String.valueOf(this.place.limitMb()),
+            id == null ? "new" : id));
+    }
+
+    /** @return the helper that runs one command of the image's script over the folder of a place, and nothing else */
+    static @NonNull Map<String, Object> spec(@NonNull String image, @NonNull Place place,
+                                             @NonNull List<String> command) {
+        long memory = BorgHelper.memoryBytes();
+        Map<String, String> labels = new LinkedHashMap<>(OwnerLabels.of(InstanceModel.MODEL_ID, place.instanceId()));
+        labels.put(PLACE_LABEL, String.valueOf(place.instanceId()));
         return Map.of("Image", image,
-            "Cmd", List.of("hohenheim-receive", String.valueOf(this.place.limitMb()), id == null ? "new" : id),
+            "Cmd", command,
             // A host id of its own per helper, as every one of BorgHelper's has.
             "Env", List.of("BORG_HOST_ID=" + UUID.randomUUID(), "BORG_EXIT_CODES=modern",
                 "BORG_RELOCATED_REPO_ACCESS_IS_OK=yes", "BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes"),
@@ -464,7 +541,7 @@ public final class BorgPlaceServe implements SshProgram {
             "StdinOnce", true,
             "HostConfig", Map.of("NetworkMode", "none", "Memory", memory, "MemorySwap", memory,
                 // A mount, not a bind string: the daemon refuses a folder that is not there instead of making it.
-                "Mounts", List.of(Map.of("Type", "bind", "Source", this.place.folder(), "Target", "/place",
+                "Mounts", List.of(Map.of("Type", "bind", "Source", place.folder(), "Target", "/place",
                     "ReadOnly", false))));
     }
 

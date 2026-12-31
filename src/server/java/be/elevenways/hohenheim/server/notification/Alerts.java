@@ -175,6 +175,21 @@ public final class Alerts {
         }
     }
 
+    /**
+     * Tells chosen people, in their own inbox alone, of something that is theirs and not every administrator's.
+     *
+     * @return the number of deliveries queued, or -1 when queueing itself failed (logged)
+     */
+    public static int tryTell(@NonNull Set<UUID> people, @NonNull NotificationEvents event, @NonNull String about,
+                              @NonNull Microcopy subject, @Nullable Microcopy message) {
+        try {
+            return sendTo(people.stream().map(Alerts::inboxOf).toList(), event, about, subject, message);
+        } catch (RuntimeException failed) {
+            Blast.log("ALERT: could not queue the", event.token(), "notification -", failed.getMessage());
+            return -1;
+        }
+    }
+
     private static @NonNull NotificationRecipient inboxOf(@NonNull UUID person) {
         return new AdHocRecipient().route(DeliveryChannel.INBOX, NotificationInboxOwners.userKey(person));
     }

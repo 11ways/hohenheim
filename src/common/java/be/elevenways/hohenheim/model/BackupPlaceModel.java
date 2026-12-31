@@ -59,6 +59,53 @@ public class BackupPlaceModel extends Model {
     public static final BooleanField TELLS = SCHEMA.addField(
         BooleanField.builder().name("tells").defaultValue(false).build());
 
+    /** When its computer said it had read the newest backup's list of files back; null while it never did. */
+    public static final DateTimeField OPENED_AT = at("opened_at");
+
+    /** Since when Hohenheim owes it care (a copy, then room made free), as something was written; null for nothing. */
+    public static final DateTimeField CARE_DUE_AT = at("care_due_at");
+
+    /** Since when a check of every stored block is under way, a slice at a time; null while none is. */
+    public static final DateTimeField CHECK_SINCE = at("check_since");
+
+    /** When a check of every stored block last ended sound; null while none did. */
+    public static final DateTimeField CHECKED_AT = at("checked_at");
+
+    /** When a check found damage that no later one found gone; null for none. */
+    public static final DateTimeField DAMAGED_AT = at("damaged_at");
+
+    /** When its people were told that its computer is silent; null while it is not. */
+    public static final DateTimeField SILENT_TOLD_AT = at("silent_told_at");
+
+    /** The fullness its people were last told of (ComputerCare.Fullness); null for none. */
+    public static final StringField FULL_TOLD = SCHEMA.addField(
+        StringField.builder().name("full_told").nullable(true).build());
+
+    /** When more than a third of it was found removed, until somebody answered that; null for none. */
+    public static final DateTimeField REMOVED_AT = at("removed_at");
+
+    /** How much that was, of how much, and the address it came from. */
+    public static final LongField REMOVED_BYTES = SCHEMA.addField(
+        LongField.builder().name("removed_bytes").nullable(true).build());
+    public static final LongField REMOVED_OF = SCHEMA.addField(
+        LongField.builder().name("removed_of").nullable(true).build());
+    public static final StringField REMOVED_FROM = SCHEMA.addField(
+        StringField.builder().name("removed_from").nullable(true).build());
+
+    /** The moment it was put back to, until its computer made a backup after it; null for none. */
+    public static final DateTimeField PUT_BACK_TO = at("put_back_to");
+
+    /**
+     * The word its computer is given at each ask since the place was last put back: one it does not know makes it
+     * forget what its Borg remembers of the place, which would refuse the older one for an attack.
+     */
+    public static final StringField FORGET_WORD = SCHEMA.addField(
+        StringField.builder().name("forget_word").nullable(true).build());
+
+    private static @NonNull DateTimeField at(@NonNull String name) {
+        return SCHEMA.addField(DateTimeField.builder().name(name).nullable(true).build());
+    }
+
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());
 
     private static final Noun NOUN = new Noun(Map.of(

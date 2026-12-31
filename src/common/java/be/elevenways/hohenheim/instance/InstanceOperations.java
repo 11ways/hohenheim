@@ -931,6 +931,74 @@ public final class InstanceOperations {
             .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
+    /** Makes the line for a computer that only gets files back, beside the place's own: its key ends by itself. */
+    public static final Operation<Row, Void, String> MAKE_FILES_LINE =
+        Operation.declare(HohenheimIds.id("make_files_line"))
+            .happened(OperationSentences.of("make_files_line"))
+            .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("files_line"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("make_files_line_description"))
+            .icon(Icon.of("terminal"))
+            .one(INSTANCE)
+            .verb(HohenheimVerbs.MAKE_FILES_LINE)
+            .gate(gate(HohenheimCapabilities.BACKUPS))
+            .result(String.class)
+            .command(COMMAND_FACET)
+            .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
+
+    /** The instant copy a place is put back to; none is the one from before the removal its people were told of. */
+    public static final StringField PLACE_COPY = StringField.builder("copy")
+        .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("copy")).help(HohenheimMicrocopy.COMPUTER_BACKUPS.of("copy_help"))
+        .build();
+
+    /** Which copy a place is put back to. */
+    public record PlaceCopyInput(@Nullable String copy) {
+    }
+
+    /** Puts a place for backups back as it was: what its computer, or a thief with it, removed is there again. */
+    public static final Operation<Row, PlaceCopyInput, Void> PUT_PLACE_BACK =
+        Operation.declare(HohenheimIds.id("put_place_back"))
+            .happened(OperationSentences.of("put_place_back"))
+            .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("put_back"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("put_place_back_description"))
+            .icon(Icon.of("clock-rotate-left"))
+            .one(INSTANCE)
+            .verb(HohenheimVerbs.PUT_PLACE_BACK)
+            .gate(gate(HohenheimCapabilities.BACKUPS))
+            .input(OperationInput.of(FormSpec.builder().add(PLACE_COPY).build(), PlaceCopyInput.class,
+                values -> new PlaceCopyInput(values.get(PLACE_COPY))))
+            .command(COMMAND_FACET)
+            .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
+
+    /** Frees what a place's computer removed at once, for good. */
+    public static final Operation<Row, Void, Void> MAKE_PLACE_ROOM =
+        Operation.declare(HohenheimIds.id("make_place_room"))
+            .happened(OperationSentences.of("make_place_room"))
+            .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("make_room"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("make_place_room_description"))
+            .icon(Icon.of("broom"))
+            .one(INSTANCE)
+            .verb(HohenheimVerbs.MAKE_PLACE_ROOM)
+            .gate(gate(HohenheimCapabilities.MANAGE))
+            .command(COMMAND_FACET)
+            .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
+
+    /** Leaves a large removal in a place as it is: its people meant it. */
+    public static final Operation<Row, Void, Void> LEAVE_REMOVAL =
+        Operation.declare(HohenheimIds.id("leave_removal"))
+            .happened(OperationSentences.of("leave_removal"))
+            .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("leave_it"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("leave_removal_description"))
+            .icon(Icon.of("check"))
+            .one(INSTANCE)
+            .verb(HohenheimVerbs.LEAVE_REMOVAL)
+            .gate(gate(HohenheimCapabilities.BACKUPS))
+            .command(COMMAND_FACET)
+            .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .register();
+
     /** Ends a computer's key at once, for one that is lost or stolen; every backup it made stays. */
     public static final Operation<Row, Void, Void> DISCONNECT_COMPUTER =
         Operation.declare(HohenheimIds.id("disconnect_computer"))

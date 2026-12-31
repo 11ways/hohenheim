@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.backup.BackupSchedules;
+import be.elevenways.hohenheim.server.backup.computers.ComputerCare;
 import be.elevenways.hohenheim.server.cms.DatabaseAttention;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
@@ -58,6 +59,8 @@ import java.util.function.Function;
  * An app moving between servers is left as it stands until its move ended. The dashboard's "never backed up" row reads
  * this same mark (InstanceAttention.staleInstanceBackups): the one judgement of a backup due and missing.
  *
+ * Computers that back up into a place here are told of by the same round, by rules of their own (ComputerCare).
+ *
  * @author Jelle De Loecker
  * @since 0.10.0
  */
@@ -98,6 +101,7 @@ public class CheckBackupsDue extends ScheduledTask {
     @Override
     public void executor(TaskContext ctx) {
         Swept swept = sweep(Now.instant());
+        ComputerCare.tellSilence(Now.instant());
         Blast.log("TASK: CheckBackupsDue", swept);
     }
 

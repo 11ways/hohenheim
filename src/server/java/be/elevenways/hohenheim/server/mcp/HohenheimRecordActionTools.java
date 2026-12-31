@@ -38,6 +38,10 @@ final class HohenheimRecordActionTools {
     private static final String REMOVE = "remove";
     private static final String ACT = "act";
     private static final String LOAD = "load";
+    private static final String PUT_BACK = "put_back";
+    private static final String MAKE_ROOM = "make_room";
+    private static final String LEAVE = "leave";
+    private static final String FILES_LINE = "files_line";
     private static final String KEYTAB = "keytab";
 
     private HohenheimRecordActionTools() {
@@ -108,7 +112,19 @@ final class HohenheimRecordActionTools {
             .code(HohenheimTools.words("mcp_code_app_computer_key_set"))
             .route(InstanceOperations.MAKE_COMPUTER_LINE, (context, line) -> McpResponse.create().line(line))
             .build();
-        return List.of(pause, media, webhook, link, deploys, certificate, kerberos, computerKey, computerLine);
+        // What a place's people do about what its computer, or a thief with it, removed.
+        McpHostTool computerPlace = McpCodeTool.builder("app_computer_backups_care",
+                HohenheimTools.words("mcp_tool_app_computer_backups_care"), HohenheimTools.destroys())
+            .code(HohenheimTools.words("mcp_code_app_computer_key_set"))
+            .choice(ACT, HohenheimTools.words("mcp_app_computer_backups_care_act"),
+                List.of(PUT_BACK, MAKE_ROOM, LEAVE, FILES_LINE), null)
+            .route(InstanceOperations.PUT_PLACE_BACK, null, ACT, PUT_BACK)
+            .route(InstanceOperations.MAKE_PLACE_ROOM, null, ACT, MAKE_ROOM)
+            .route(InstanceOperations.LEAVE_REMOVAL, null, ACT, LEAVE)
+            .route(InstanceOperations.MAKE_FILES_LINE, (context, line) -> McpResponse.create().line(line), ACT, FILES_LINE)
+            .build();
+        return List.of(pause, media, webhook, link, deploys, certificate, kerberos, computerKey, computerLine,
+            computerPlace);
     }
 
     /** @return the principals the loaded database holds, and whether the app took the dumped KDC's master key */

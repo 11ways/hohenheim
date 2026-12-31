@@ -191,6 +191,14 @@ public enum NotificationEvents {
     REPOSITORY_DAMAGED("repository_damaged"),
     /** BorgChecks raises this when a check of a repository it told damaged finds it sound again. */
     REPOSITORY_SOUND("repository_sound"),
+    /** ComputerCare tells the people of a place ONCE that its computer made no backup for too long. */
+    COMPUTER_SILENT("computer_silent"),
+    /** ComputerCare tells them when it made one again. */
+    COMPUTER_BACK("computer_back"),
+    /** ComputerCare tells them ONCE that a place is nearly full, and once that it takes no new backup. */
+    COMPUTER_PLACE_FULL("computer_place_full"),
+    /** ComputerCare tells them when more than a third of what a place held was removed. */
+    COMPUTER_BACKUPS_REMOVED("computer_backups_removed"),
     /**
      * WayOutWatch raises this ONCE per outage when nothing leaves through a network's way out while its app runs and
      * no restart Hohenheim may make brings it back, and again, under the same event, when something leaves again.

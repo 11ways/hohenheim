@@ -6,6 +6,7 @@ import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
@@ -73,6 +74,10 @@ public class BackupConnectLinkModel extends Model {
     /** When its computer said that somebody saved the passphrase. */
     public static final DateTimeField SAVED_AT = SCHEMA.addField(
         DateTimeField.builder().name("saved_at").nullable(true).build());
+
+    /** Whether whoever opens it only gets files back, its key ending by itself, or becomes the place's computer. */
+    public static final BooleanField ONLY_FILES = SCHEMA.addField(
+        BooleanField.builder().name("only_files").defaultValue(false).build());
 
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());
 

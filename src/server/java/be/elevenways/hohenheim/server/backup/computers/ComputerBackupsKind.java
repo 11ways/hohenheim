@@ -98,6 +98,30 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
         .help(HohenheimMicrocopy.COMPUTER_BACKUPS.of("folders_help"))
         .build());
 
+    /** How many backups its computer keeps, by the day, the week and the month: the newest of each. */
+    public static final IntegerField KEEP_DAILY = kept("keep_daily", 7);
+    public static final IntegerField KEEP_WEEKLY = kept("keep_weekly", 4);
+    public static final IntegerField KEEP_MONTHLY = kept("keep_monthly", 6);
+
+    private static @NonNull IntegerField kept(@NonNull String name, int proposed) {
+        return SETTINGS_SCHEMA.addField(IntegerField.builder().name(name).validator(Range.of(0, 400))
+            .defaultValue(proposed).label(HohenheimMicrocopy.COMPUTER_BACKUPS.of(name))
+            .help(HohenheimMicrocopy.COMPUTER_BACKUPS.of("keep_help")).build());
+    }
+
+    /** @return how many of one of these its computer keeps */
+    static int kept(@NonNull Map<String, Object> settings, @NonNull IntegerField field) {
+        Integer given = RawValues.parsedInt(settings.get(field.getName()));
+        return given == null || given < 0 ? field.getDefaultValue() : given;
+    }
+
+    /** Refuses keep rules that keep nothing: a computer would then remove every backup it has. */
+    public static void requireKept(@NonNull Map<String, Object> settings) {
+        if (kept(settings, KEEP_DAILY) + kept(settings, KEEP_WEEKLY) + kept(settings, KEEP_MONTHLY) == 0) {
+            throw Violations.ofField(KEEP_DAILY.getName(), 0, HohenheimMicrocopy.VIOLATIONS.of("computer_keeps_nothing"));
+        }
+    }
+
     /** What the list of computers shows of each beside what every app has (board FO304). */
     static final KindListFact LAST_BACKUP = KindListFact.of(DateTimeField.builder().name("last_backup")
         .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("last_backup")).build());

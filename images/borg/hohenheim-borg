@@ -89,6 +89,67 @@ if [ "${1:-}" = "hohenheim-receive" ]; then
     exit "$code"
 fi
 
+# hohenheim-keep ID room|check|size [SECONDS]: what Hohenheim itself does to the place bound at /place while no computer
+# has it open (BorgPlaceKeeper); none of it needs the passphrase. What came of it, "BEFORE AFTER WHOLE", is left in the
+# marks folder. "room" frees what the computer marked as removed. "check" reads the stored blocks for SECONDS, going on
+# where the slice before it ended; WHOLE is "whole" once the last of them was read, "part" before that. "size" measures.
+# Exit 75: others read the drive now, nothing was read. Exit 70 as above.
+if [ "${1:-}" = "hohenheim-keep" ]; then
+    expected="$2"
+    place=/place/backups
+    mkdir -p "$marks"
+    if [ "$(sed -n 's/^id = //p' "$place/config" 2>/dev/null | head -n 1)" != "$expected" ]; then
+        exit 70
+    fi
+    # What was read of the drives of /place since the machine began, in sectors: the kernel's own count, which no
+    # namespace narrows. Empty where the drive is not known (a mapped or a remote one).
+    sectors() {
+        source="$(awk '$5 == "/place" { for (i = 6; i < NF; i++) if ($i == "-") print $(i + 2) }' /proc/self/mountinfo)"
+        name="${source##*/}"
+        for each in /sys/block/dm-*/dm/name; do
+            [ "$(cat "$each" 2>/dev/null)" != "$name" ] || { name="${each#/sys/block/}"; name="${name%%/*}"; }
+        done
+        names="$name"
+        for each in /sys/fs/btrfs/*/devices/"$name"; do
+            [ ! -e "$each" ] || names="$(ls "${each%/*}")"
+        done
+        echo "$names" | awk 'NR == FNR { wanted[$1] = 1; next } $3 in wanted { sum += $6; found = 1 }
+            END { if (found) printf "%.0f", sum }' - /proc/diskstats
+    }
+    size() { du -sb "$place" 2>/dev/null | cut -f1; }
+    if [ "$3" = check ]; then
+        before="$(sectors)"
+        sleep 5
+        after="$(sectors)"
+        # Over 1 MB a second is somebody at it: a film, a copy, another app's backup.
+        if [ -n "$before" ] && [ -n "$after" ] && [ "$((after - before))" -gt 10240 ]; then
+            exit 75
+        fi
+    fi
+    if [ -e "$place/lock.exclusive" ] || [ -e "$place/lock.roster" ]; then
+        /usr/local/bin/borg break-lock "$place" </dev/null >/dev/null 2>&1 || true
+    fi
+    held="$(size)"
+    whole=-
+    code=0
+    set +e
+    case "$3" in
+    room)
+        /usr/local/bin/borg compact "$place" </dev/null
+        code=$?
+        ;;
+    check)
+        nice -n 19 /usr/local/bin/borg check --repository-only --max-duration "$4" "$place" </dev/null
+        code=$?
+        # Borg keeps there where a check in slices goes on, and takes it away at the end of the last.
+        if grep -q '^last_segment_checked' "$place/config"; then whole=part; else whole=whole; fi
+        ;;
+    esac
+    now="$(size)"
+    printf '%s %s %s\n' "${held:--}" "${now:--}" "$whole" > "$marks/kept"
+    exit "$code"
+fi
+
 # hohenheim-once BORG-ARGS...: the one command a waiting helper is given; the helper ends with it. A command that is
 # one of this script's own reads of an archive (hohenheim-list) is run by this script, never handed to Borg.
 if [ "${1:-}" = "hohenheim-once" ]; then

@@ -253,7 +253,14 @@ public final class InstanceOverview {
             page.with(HohenheimParams.CONNECT, "1").toUrl(),
             offered.apply(InstanceOperations.DISCONNECT_COMPUTER.id()),
             access.conduit().getParameter(HohenheimParams.CONNECT) != null,
-            words -> words.resolve(access.conduit().getLocales(), access.conduit().getMessageResolver()));
+            words -> words.resolve(access.conduit().getLocales(), access.conduit().getMessageResolver()),
+            new ComputerBackups.Presses(offered.apply(InstanceOperations.PUT_PLACE_BACK.id()),
+                offered.apply(InstanceOperations.MAKE_PLACE_ROOM.id()),
+                offered.apply(InstanceOperations.LEAVE_REMOVAL.id()),
+                offered.apply(InstanceOperations.MAKE_FILES_LINE.id()),
+                offered.apply(InstanceOperations.MAKE_COMPUTER_LINE.id()),
+                HohenheimAccess.canManageInstance(access, instanceId)
+                    ? CmsRoutes.detail(panelSlug, HohenheimSlugs.INSTANCES, instanceId).toUrl() : null));
     }
 
     /**

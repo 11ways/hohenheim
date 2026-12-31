@@ -4,12 +4,15 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.instance.ComputerConnecting;
 import be.elevenways.hohenheim.model.BackupConnectLinkModel;
 import be.elevenways.hohenheim.model.BackupConnectionModel;
+import be.elevenways.hohenheim.model.BackupPlaceCopyModel;
+import be.elevenways.hohenheim.model.BackupPlaceKeyModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
+import be.elevenways.hohenheim.server.backup.computers.ComputerCare;
 import be.elevenways.hohenheim.server.backup.computers.ComputerConnectLinks;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
@@ -24,6 +27,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.server.setting.ServerSettings;
@@ -42,7 +46,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.LocalTime;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -174,6 +180,86 @@ class ComputerConnectLineLiveTest {
             assertThat(this.on("hohenheim-backup restore 1999-01-01").said()).as("step 5b: none of that day")
                 .contains("There is no backup of 1999-01-01");
 
+            // 5c. After a backup Hohenheim keeps an instant copy and reads every stored block, never in the quiet hours.
+            this.owe();
+            this.tend(LocalTime.of(4, 0));
+            assertThat(this.known(BackupPlaceModel.CHECKED_AT)).as("step 5c: not at night").isNull();
+            assertThat(this.known(BackupPlaceModel.CHECK_SINCE)).as("step 5c: it waits").isNotNull();
+            this.tend(LocalTime.NOON);
+            assertThat(this.known(BackupPlaceModel.CHECKED_AT)).as("step 5c: read whole, sound").isNotNull();
+            assertThat(this.copies()).as("step 5c: one copy").isEqualTo(1);
+            String had = this.on("hohenheim-backup list").said();
+
+            // 5d. A thief removes everything: it is told at once, and all of it comes back; the computer forgets the
+            //     newer place by itself and goes on.
+            Ran thief = this.on("cd /etc/hohenheim-backup && export BORG_BASE_DIR=$PWD BORG_REPO=ssh://hohenheim-backup/./backups"
+                + " BORG_RSH='ssh -F /etc/hohenheim-backup/way-1' BORG_PASSCOMMAND='cat /etc/hohenheim-backup/passphrase'"
+                + " && borg delete --glob-archives '*' && borg compact");
+            assertThat(thief.code()).as("step 5d: " + thief.said()).isZero();
+            assertThat(this.on("hohenheim-backup list").said()).as("step 5d: gone for the computer").isBlank();
+            this.owe();
+            this.tend(LocalTime.NOON);
+            Long removed = this.known(BackupPlaceModel.REMOVED_BYTES);
+            assertThat(removed).as("step 5d: told").isGreaterThan(2_500_000L);
+            assertThat((Long) this.known(BackupPlaceModel.HELD_BYTES)).as("step 5d: freed").isLessThan(1_000_000L);
+            FakeHostVolumes.DURING_REVERT.set(path -> this.open());
+            this.open();
+            ComputerCare.putBack(this.place, null);
+            FakeHostVolumes.DURING_REVERT.set(null);
+            this.ownedByRoot(image);
+            assertThat((Object) this.known(BackupPlaceModel.REMOVED_AT)).as("step 5d: answered").isNull();
+            Ran again = this.on("hohenheim-backup list");
+            assertThat(again.said()).as("step 5d: everything is there").endsWith(had).contains("was put back to an earlier day");
+            assertThat(this.on("hohenheim-backup list").said()).as("step 5d: said once").isEqualTo(had);
+
+            // 5e. It thins its own by the rules set in the panel, and says how many went.
+            app.set(InstanceModel.SETTINGS, with(InstanceModel.settingsOf(app), Map.of("keep_daily", 1,
+                "keep_weekly", 0, "keep_monthly", 0)));
+            Models.get(InstanceModel.class).save(app);
+            assertThat(this.on("hohenheim-backup run").code()).as("step 5e").isZero();
+            assertThat(this.on("hohenheim-backup list").said().lines()).as("step 5e: one a day").hasSize(1);
+            assertThat(this.connections().stream().map(row -> row.get(BackupConnectionModel.TOLD_REMOVED)))
+                .as("step 5e: said beside its backup").anyMatch(count -> count != null && count >= 2);
+
+            // 5f. Another computer only gets files back, beside the place's own, which goes on.
+            String word = this.on("cat /etc/hohenheim-backup/passphrase").said().strip();
+            Ran files = this.paste(ComputerConnectLinks.make(app, owner, true), word);
+            assertThat(files.code()).as("step 5f: " + files.said()).isZero();
+            assertThat(this.on("hohenheim-files list").said().lines()).as("step 5f: the same backups").hasSize(1);
+            assertThat(this.on("hohenheim-files run").code()).as("step 5f: it makes none").isEqualTo(1);
+            assertThat(this.on("hohenheim-backup run").code()).as("step 5f: the computer goes on").isZero();
+            Models.get(BackupPlaceKeyModel.class).find().where(BackupPlaceKeyModel.FILES_UNTIL.isNotNull())
+                .assign(BackupPlaceKeyModel.FILES_UNTIL, Now.instant().minusSeconds(1)).updateAll();
+            assertThat(this.on("hohenheim-files list").said()).as("step 5f: after its days").contains("key was ended");
+
+            // 5g. Full: a new backup is refused in words, what is there is read all the same.
+            Long held = this.known(BackupPlaceModel.HELD_BYTES);
+            this.write(BackupPlaceModel.HELD_BYTES, 985_000_000L);
+            Ran full = this.on("hohenheim-backup run");
+            assertThat(full.code()).as("step 5g: not now").isEqualTo(75);
+            assertThat(full.said()).as("step 5g").contains("is full, so no new one is made");
+            assertThat(this.on("hohenheim-backup list").code()).as("step 5g: read").isZero();
+            this.write(BackupPlaceModel.HELD_BYTES, held);
+
+            // 5h. Silence is told once, and its end once.
+            Instant later = Now.instant().plus(Duration.ofDays(8));
+            ComputerCare.tellSilence(later);
+            Instant told = this.known(BackupPlaceModel.SILENT_TOLD_AT);
+            assertThat(told).as("step 5h: seven days for one that is often off").isNotNull();
+            ComputerCare.tellSilence(later.plusSeconds(60));
+            assertThat((Instant) this.known(BackupPlaceModel.SILENT_TOLD_AT)).as("step 5h: once").isEqualTo(told);
+            this.write(BackupPlaceModel.SILENT_TOLD_AT, Now.instant().minusSeconds(3600));
+            ComputerCare.tellSilence(Now.instant());
+            assertThat((Object) this.known(BackupPlaceModel.SILENT_TOLD_AT)).as("step 5h: back").isNull();
+
+            // 5i. A damaged block is found by the check.
+            this.damage(image);
+            this.write(BackupPlaceModel.CARE_DUE_AT, null);
+            this.write(BackupPlaceModel.CHECK_SINCE, Now.instant());
+            ComputerCare.tend(this.place, LocalTime.NOON);
+            assertThat((Object) this.known(BackupPlaceModel.DAMAGED_AT)).as("step 5i").isNotNull();
+            this.damage(image);
+
             // 6. Another computer takes over with a new line and the passphrase of the backups that are there: a wrong
             //    one opens nothing, and the computer before it is told that its key was ended and stops asking.
             String phrase = this.on("cp -r /etc/hohenheim-backup /old && mv /etc/hohenheim-backup /etc/before"
@@ -198,6 +284,64 @@ class ComputerConnectLineLiveTest {
             run(List.of("docker", "run", "--rm", "--network", "none", "-v", this.work + ":/work", "--entrypoint",
                 "rm", image, "-rf", "/work/places"));
         }
+    }
+
+    private void owe() {
+        this.write(BackupPlaceModel.CARE_DUE_AT, Now.instant());
+    }
+
+    /** Tends the place as a sweep does; the fake storage copies files as this user, so they are opened to it first. */
+    private void tend(@NonNull LocalTime now) {
+        FakeHostVolumes.DURING_SNAPSHOT.set(this::open);
+        ComputerCare.tend(this.place, now);
+        FakeHostVolumes.DURING_SNAPSHOT.set(null);
+    }
+
+    private void open() {
+        try {
+            this.inPlaces(BorgImage.reference(), "chmod -R a+rwX /work/places");
+        } catch (Exception failed) {
+            throw new IllegalStateException(failed);
+        }
+    }
+
+    private void ownedByRoot(@NonNull String image) throws Exception {
+        this.inPlaces(image, "chown -R 0:0 /work/places");
+    }
+
+    /** Turns one byte of the largest segment over, and back the second time. */
+    private void damage(@NonNull String image) throws Exception {
+        this.inPlaces(image, "f=$(find /work/places -path '*/data/0/*' -not -path '*/.snapshots/*' -type f -printf '%s %p\\n' | sort -n"
+            + " | tail -n 1 | cut -d' ' -f2-); b=$(dd if=$f bs=1 skip=5000 count=1 2>/dev/null | od -An -tu1 | tr -d ' ');"
+            + " printf \"\\\\$(printf %03o $((b ^ 255)))\" | dd of=$f bs=1 seek=5000 conv=notrunc");
+    }
+
+    private void inPlaces(@NonNull String image, @NonNull String script) throws Exception {
+        Ran ran = run(List.of("docker", "run", "--rm", "--network", "none", "-v", this.work + ":/work", "--entrypoint",
+            "/bin/bash", image, "-c", script));
+        assertThat(ran.code()).as(ran.said()).isZero();
+    }
+
+    private int copies() {
+        return (int) Models.get(BackupPlaceCopyModel.class).find()
+            .where(BackupPlaceCopyModel.INSTANCE_ID.eq(this.place)).count();
+    }
+
+    private <T> T known(@NonNull Field<T, ?> field) {
+        return Models.get(BackupPlaceModel.class).find().noCache().where(BackupPlaceModel.INSTANCE_ID.eq(this.place)).first()
+            .get(field);
+    }
+
+    private <T> void write(@NonNull Field<T, ?> field, T value) {
+        Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(this.place)).assign(field, value)
+            .updateAll();
+    }
+
+    private static @NonNull Map<String, Object> with(@NonNull Map<String, Object> settings,
+                                                     @NonNull Map<String, Object> more) {
+        Map<String, Object> all = new HashMap<>(settings);
+        all.putAll(more);
+        return all;
     }
 
     private @NonNull ComputerConnecting state() {

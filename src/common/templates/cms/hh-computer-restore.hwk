@@ -1,0 +1,62 @@
+{% default t(scope: "computer_backups") %}
+{% tag HhComputerRestore {
+    /* How somebody gets files back (board FO304, "Get files back"): the commands of the computer itself, or a line for
+       the one that replaces it. Hohenheim can open none of it. */
+    public required name: String
+    public required files: InvokeActionState
+    public takes: InvokeActionState = null
+    public lost: InvokeActionState = null
+    private place: String = "itself"
+
+    style {
+        display: contents;
+
+        .hh-computer-restore {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-md);
+        }
+    }
+
+    template {
+        <pl-dialog>
+            <pl-dialog-trigger><pl-button variant="primary" data-computer-restore>{{ t("get_files_back") }}</pl-button></pl-dialog-trigger>
+            <pl-dialog-content size="lg">
+                <pl-dialog-header><pl-dialog-title>{{ t("get_files_back") }}</pl-dialog-title></pl-dialog-header>
+                <pl-dialog-body>
+                    <div class="hh-computer-restore">
+                        <pl-radio-group state:plumage.radio.value={% place{:} %} aria-label={% t("where_back") %} event:change={% (e) => place = e.detail %}>
+                            <pl-radio-group-item itemValue="itself" label={% t("on_itself", name: name) %}></pl-radio-group-item>
+                            <pl-radio-group-item itemValue="other" label={% t("on_another") %}></pl-radio-group-item>
+                        </pl-radio-group>
+                        {% if place{:} == "itself" %}
+                        <p>{{ t("in_a_terminal", name: name) }}</p>
+                        <pl-code value="hohenheim-backup list" copy={% true %} wrap="wrap" label={% t("does_list") %}></pl-code>
+                        <p class="text-muted">{{ t("does_list") }}</p>
+                        <pl-code value="hohenheim-backup open 2026-12-27" copy={% true %} wrap="wrap" label={% t("does_open") %}></pl-code>
+                        <p class="text-muted">{{ t("does_open") }}</p>
+                        <pl-code value="hohenheim-backup restore 2026-12-27 Documents/tax" copy={% true %} wrap="wrap" label={% t("does_restore") %}></pl-code>
+                        <p class="text-muted">{{ t("does_restore") }}</p>
+                        <p class="text-muted">{{ t("only_it_opens") }}</p>
+                        {% else %}
+                        {% if lost != null %}
+                        <p><strong>{{ t("was_stolen") }}</strong></p>
+                        <p>{{ t("end_its_key") }}</p>
+                        <div>{% render "zenitcms:action/invoke" var:action=lost %}</div>
+                        {% /if %}
+                        <p><strong>{{ t("other_then") }}</strong></p>
+                        <p>{{ t("other_files") }}</p>
+                        <div data-computer-files-line>{% render "zenitcms:action/invoke" var:action=files %}</div>
+                        {% if takes != null %}
+                        <p>{{ t("other_takes", name: name) }}</p>
+                        <div data-computer-take-over>{% render "zenitcms:action/invoke" var:action=takes %}</div>
+                        {% /if %}
+                        <p>{{ t("other_passphrase", name: name) }}</p>
+                        <p class="text-muted">{{ t("whole_computer") }}</p>
+                        {% /if %}
+                    </div>
+                </pl-dialog-body>
+            </pl-dialog-content>
+        </pl-dialog>
+    }
+} %}

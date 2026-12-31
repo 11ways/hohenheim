@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
+import be.elevenways.hohenheim.server.backup.computers.ComputerCare;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.AppImageFollowers;
@@ -2608,6 +2609,9 @@ public final class InstanceService {
         int instanceId = row.get(InstanceModel.ID);
         // A checkout outlives no delete; this also clears one a record trashed by an older controller left behind.
         GitCheckout.discard(InstanceModel.MODEL_ID, instanceId);
+        if (ComputerBackupsKind.isPlace(row)) {
+            ComputerCare.removeCopies(instanceId);
+        }
         List<String> removed = removeData(row);
         // Its variables are its data too: a record deleted with its data keeps none a list could still name.
         InstanceVariables.removeAllOwn(instanceId);

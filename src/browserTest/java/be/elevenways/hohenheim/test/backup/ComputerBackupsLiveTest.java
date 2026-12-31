@@ -514,7 +514,8 @@ class ComputerBackupsLiveTest {
 
     /** @return the place's page as somebody reads it who may press nothing on it */
     private @NonNull ComputerBackupsView page(@NonNull Row app) {
-        return ComputerBackups.view(app, null, () -> null, null, "", null, false, String::valueOf);
+        return ComputerBackups.view(app, null, () -> null, null, "", null, false, String::valueOf,
+            ComputerBackups.Presses.NONE);
     }
 
     /** @return the connections of the place, oldest first */

@@ -15,11 +15,13 @@ import be.elevenways.hohenheim.instance.ComputerPresence;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.ComputerBackupLine;
 import be.elevenways.hohenheim.instance.ComputerBackupsView;
+import be.elevenways.hohenheim.instance.ComputerCareView;
 import be.elevenways.hohenheim.model.BackupConnectionModel;
 import be.elevenways.hohenheim.model.BackupConnectionModel.Outcome;
 import be.elevenways.hohenheim.model.BackupConnectionModel.Told;
 import be.elevenways.hohenheim.instance.ComputerConnecting;
 import be.elevenways.zenit.common.live.Live;
+import be.elevenways.hohenheim.model.BackupPlaceCopyModel;
 import be.elevenways.hohenheim.model.BackupPlaceKeyModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
 import be.elevenways.hohenheim.model.DiskPoolMemberModel;
@@ -101,6 +103,9 @@ public final class ComputerBackups {
     /** Within this a computer turned away again for the same reason, from the same address, is one line. */
     private static final Duration SAME_TRY = Duration.ofHours(1);
 
+    /** How long a computer that only gets files back is let in. */
+    static final Duration FILES_FOR = Duration.ofDays(7);
+
     private ComputerBackups() {
     }
 
@@ -151,6 +156,28 @@ public final class ComputerBackups {
         });
     }
 
+    /** Lets a second computer in to get files back alone, beside the place's own, for {@link #FILES_FOR}. */
+    static void letIn(@NonNull Row place, @NonNull UUID account, @Nullable String publicKey) {
+        int instanceId = place.get(InstanceModel.ID);
+        BackupPlaceKeyModel keys = Models.get(BackupPlaceKeyModel.class);
+        keys.getResolvedDatasource().withTransaction(tx -> {
+            Row key = SshKeys.bindBeside(account, recordOf(instanceId), InstanceModel.nameOf(place), publicKey);
+            Row known = keys.createEmptyRow();
+            known.set(BackupPlaceKeyModel.INSTANCE_ID, instanceId);
+            known.set(BackupPlaceKeyModel.FINGERPRINT, key.get(SshKeyModel.FINGERPRINT));
+            known.set(BackupPlaceKeyModel.CREATED_AT, Now.instant());
+            known.set(BackupPlaceKeyModel.FILES_UNTIL, Now.instant().plus(FILES_FOR));
+            keys.save(known);
+        });
+    }
+
+    /** @return until when a key gets files back alone, null for the key of a place's own computer */
+    static @Nullable Instant filesUntil(@NonNull String fingerprint) {
+        Row known = Models.get(BackupPlaceKeyModel.class).find().noCache()
+            .where(BackupPlaceKeyModel.FINGERPRINT.eq(fingerprint)).first();
+        return known == null ? null : known.get(BackupPlaceKeyModel.FILES_UNTIL);
+    }
+
     /** Ends the key of a place's computer at once, a backup that arrives with it now included. */
     public static void disconnect(int instanceId) {
         SshKeys.endBound(recordOf(instanceId));
@@ -158,10 +185,10 @@ public final class ComputerBackups {
         BorgPlaceServe.cut(instanceId);
     }
 
-    /** @return the key that opens the place now, null for none */
+    /** @return the key of the place's own computer now, null for none; never one that only gets files back */
     public static @Nullable Row keyOf(int instanceId) {
         for (Row key : SshKeys.boundTo(recordOf(instanceId))) {
-            if (key.get(SshKeyModel.ENDED_AT) == null) {
+            if (key.get(SshKeyModel.ENDED_AT) == null && filesUntil(key.get(SshKeyModel.FINGERPRINT)) == null) {
                 return key;
             }
         }
@@ -170,8 +197,13 @@ public final class ComputerBackups {
 
     /** @return whether the key a connection signed in with is still the place's */
     static boolean keyStillOpens(int instanceId, @NonNull SshKeyPrincipal login) {
-        Row key = keyOf(instanceId);
-        return key != null && login.keyId().equals(key.get(SshKeyModel.ID));
+        for (Row key : SshKeys.boundTo(recordOf(instanceId))) {
+            if (login.keyId().equals(key.get(SshKeyModel.ID))) {
+                Instant until = filesUntil(key.get(SshKeyModel.FINGERPRINT));
+                return key.get(SshKeyModel.ENDED_AT) == null && (until == null || until.isAfter(Now.instant()));
+            }
+        }
+        return false;
     }
 
     /** @return the place that once had a key with this fingerprint, null for one nobody ever gave a place */
@@ -232,7 +264,7 @@ public final class ComputerBackups {
         return new BorgPlaceServe.Admission.Refused(HohenheimMicrocopy.COMPUTER_BACKUPS.of(key));
     }
 
-    private static @Nullable Row placeRow(int instanceId) {
+    static @Nullable Row placeRow(int instanceId) {
         return Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(instanceId)).first();
     }
 
@@ -246,7 +278,7 @@ public final class ComputerBackups {
     }
 
     /** @return whether a computer began the place, so its passphrase exists */
-    static boolean begun(int instanceId) {
+    public static boolean begun(int instanceId) {
         Row place = placeRow(instanceId);
         return place != null && place.get(BackupPlaceModel.REPOSITORY_ID) != null;
     }
@@ -263,8 +295,12 @@ public final class ComputerBackups {
         return known;
     }
 
-    /** Records what Hohenheim saw of a connection Borg answered, the place's Borg id at the first that left one. */
-    static void received(BorgPlaceServe.@NonNull Received received, @Nullable String address) {
+    /**
+     * Records what Hohenheim saw of a connection Borg answered, the place's Borg id at the first that left one.
+     *
+     * @param onlyFiles whether that was a computer that gets files back alone: whatever it wrote is no backup
+     */
+    static void received(BorgPlaceServe.@NonNull Received received, @Nullable String address, boolean onlyFiles) {
         if (StoredRows.byId(Models.get(InstanceModel.class), received.instanceId()) == null) {
             return;
         }
@@ -279,15 +315,80 @@ public final class ComputerBackups {
         }
         // A Borg that was killed ends its ssh in order all the same: only its own commit says that it was done.
         Outcome outcome = !received.whole() || received.wrote() == BorgPlaceServe.Wrote.UNFINISHED ? Outcome.CUT_OFF
-            : received.wrote() == BorgPlaceServe.Wrote.NOTHING ? Outcome.LOOKED : Outcome.SERVED;
+            : received.wrote() == BorgPlaceServe.Wrote.NOTHING || onlyFiles ? Outcome.LOOKED : Outcome.SERVED;
         // Of a computer that tells, what arrived is a backup once it said so too (told).
         if (outcome == Outcome.SERVED && received.wrote() == BorgPlaceServe.Wrote.FINISHED
                 && !Boolean.TRUE.equals(place.get(BackupPlaceModel.TELLS))) {
             place.set(BackupPlaceModel.LAST_BACKUP_AT, received.until());
+            place.set(BackupPlaceModel.PUT_BACK_TO, null);
         }
         Models.get(BackupPlaceModel.class).save(place);
         record(received.instanceId(), outcome, address, received.since(), received.until(), received.exitCode(), after,
             received.added());
+        if (received.wrote() == BorgPlaceServe.Wrote.FINISHED) {
+            ComputerCare.owe(received.instanceId());
+        }
+    }
+
+    /** @return the lines a computer reads before it does anything: its keep rules, and the word to forget by */
+    static @NonNull String toldOfPlace(int instanceId) {
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
+        Row place = placeRow(instanceId);
+        Map<String, Object> settings = app == null ? Map.of() : InstanceModel.settingsOf(app);
+        String word = place == null ? null : place.get(BackupPlaceModel.FORGET_WORD);
+        return "keep=" + ComputerBackupsKind.kept(settings, ComputerBackupsKind.KEEP_DAILY) + " "
+            + ComputerBackupsKind.kept(settings, ComputerBackupsKind.KEEP_WEEKLY) + " "
+            + ComputerBackupsKind.kept(settings, ComputerBackupsKind.KEEP_MONTHLY)
+            + (word == null ? "" : "\nforget=" + word);
+    }
+
+    /** @return whether a new backup is refused because the place is full, which is then recorded */
+    static boolean refusedAsFull(int instanceId, @Nullable String address) {
+        Row place = placeRow(instanceId);
+        if (place == null || !ComputerCare.Fullness.FULL.token().equals(fullnessOf(instanceId, place))) {
+            return false;
+        }
+        turnedAway(instanceId, Outcome.REFUSED, address);
+        return true;
+    }
+
+    /** @return how full a place is now, by the limit it has now; null for not worth a word */
+    private static @Nullable String fullnessOf(int instanceId, @NonNull Row place) {
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
+        ComputerCare.Fullness full = app == null ? null : ComputerCare.Fullness.of(place.get(BackupPlaceModel.HELD_BYTES),
+            ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)) * 1_000_000);
+        return full == null ? null : full.token();
+    }
+
+    /** Records that a computer thinned its old backups: the connection it did that over is none that brought one. */
+    static void thinned(int instanceId, @Nullable Integer removed) {
+        BackupConnectionModel connections = Models.get(BackupConnectionModel.class);
+        List<Row> last = connections.find().where(BackupConnectionModel.INSTANCE_ID.eq(instanceId))
+            .orderBy(BackupConnectionModel.ID, SortOrder.DESC).limit(5).all();
+        for (Row row : last) {
+            if (row.get(BackupConnectionModel.TOLD) != null) {
+                row.set(BackupConnectionModel.TOLD_REMOVED, removed);
+                connections.save(row);
+                return;
+            }
+            if (Outcome.SERVED.token().equals(row.get(BackupConnectionModel.OUTCOME))) {
+                row.set(BackupConnectionModel.OUTCOME, Outcome.LOOKED.token());
+                connections.save(row);
+            }
+        }
+    }
+
+    /** Records that a computer read the list of files of its newest backup back. */
+    static void opened(int instanceId) {
+        Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(instanceId))
+            .assign(BackupPlaceModel.OPENED_AT, Now.instant()).updateAll();
+    }
+
+    /** @return whether the pool knows the drive of a place to be away */
+    static boolean driveIsAway(@NonNull Row app) {
+        StorageAreas.Drive drive = driveOf(app.get(InstanceModel.ID),
+            Models.get(HostModel.class).findById(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID))));
+        return drive != null && awaySince(drive) != null;
     }
 
     /**
@@ -329,6 +430,8 @@ public final class ComputerBackups {
         }
         Row place = placeRowOrNew(instanceId);
         place.set(BackupPlaceModel.LAST_BACKUP_AT, last.get(BackupConnectionModel.ENDED_AT));
+        // Its Borg went on after the place was put back: nobody has to do anything any more.
+        place.set(BackupPlaceModel.PUT_BACK_TO, null);
         Models.get(BackupPlaceModel.class).save(place);
         return true;
     }
@@ -340,11 +443,14 @@ public final class ComputerBackups {
     static @Nullable Microcopy saidOf(@NonNull Row connection) {
         Told told = Told.ofToken(connection.get(BackupConnectionModel.TOLD));
         Long files = connection.get(BackupConnectionModel.TOLD_FILES);
-        return told == null ? null : switch (told) {
+        Integer removed = connection.get(BackupConnectionModel.TOLD_REMOVED);
+        Microcopy said = told == null ? null : switch (told) {
             case FINISHED -> files == null ? words("said_finished_only") : words("said_finished").withArg("files", files);
             case UNREAD -> files == null ? words("said_unread_only") : words("said_unread").withArg("files", files);
             case FAILED -> words("said_failed");
         };
+        return said == null || removed == null || removed <= 0 ? said
+            : words("said_and_removed").withArg("said", said).withArg("count", removed);
     }
 
     /** Records a connection that was turned away. */
@@ -549,13 +655,15 @@ public final class ComputerBackups {
      * @param lost    ends its key, null for a reader who may not
      * @param asks    whether the page asks a new key though the place has one
      * @param reader  resolves the facts' words
+     * @param presses what else this reader may press on it
      * @return the page of one place
      */
     public static @NonNull ComputerBackupsView view(@NonNull Row app, @Nullable InvokeActionState line,
                                                     @NonNull Supplier<@Nullable Live<ComputerConnecting>> connecting,
                                                     @Nullable InvokeActionState connect,
                                                     @NonNull String replace, @Nullable InvokeActionState lost,
-                                                    boolean asks, @NonNull Function<Microcopy, String> reader) {
+                                                    boolean asks, @NonNull Function<Microcopy, String> reader,
+                                                    @NonNull Presses presses) {
         int instanceId = app.get(InstanceModel.ID);
         long limit = ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)) * 1_000_000;
         Row place = placeRow(instanceId);
@@ -565,8 +673,17 @@ public final class ComputerBackups {
         String serverName = server == null ? "" : HostModel.labelOf(server.get(HostModel.ID));
         StorageAreas.Drive drive = driveOf(instanceId, server);
         Instant driveAway = drive == null ? null : awaySince(drive);
-        List<Microcopy> safe = List.of(words("safe_adds"), words("safe_removed"),
-            drive == null ? words("safe_one_copy").withArg("server", serverName) : words("safe_one_drive"));
+        boolean copies = server == null || keepsCopies(instanceId, server);
+        List<Microcopy> safe = new ArrayList<>(List.of(words("safe_adds"),
+            words(copies ? "safe_removed" : "safe_removed_stays")));
+        Instant checked = place == null ? null : place.get(BackupPlaceModel.CHECKED_AT);
+        if (checked != null) {
+            safe.add(words("safe_checked").withArg("at", checked));
+        }
+        if (place != null && place.get(BackupPlaceModel.OPENED_AT) != null) {
+            safe.add(words("safe_opened").withArg("at", place.get(BackupPlaceModel.OPENED_AT)));
+        }
+        safe.add(drive == null ? words("safe_one_copy").withArg("server", serverName) : words("safe_one_drive"));
 
         List<ComputerBackupLine> arrived = new ArrayList<>();
         for (Row row : Models.get(BackupConnectionModel.class).find()
@@ -582,6 +699,10 @@ public final class ComputerBackups {
         if (lastAt != null) {
             facts.add(WidgetFact.of(reader.apply(words("last_backup")),
                 reader.apply(words("when").withArg("at", lastAt))));
+        }
+        if (key != null && place != null && Boolean.TRUE.equals(place.get(BackupPlaceModel.TELLS))) {
+            facts.add(WidgetFact.of(reader.apply(words("next_one")), reader.apply(words("next_value")
+                .withArg("time", ComputerScript.DAILY_AT.toString()))));
         }
         facts.add(WidgetFact.of(reader.apply(words("warns_after")),
             reader.apply(words("days_without").withArg("days", presence.silentDays()))));
@@ -600,12 +721,14 @@ public final class ComputerBackups {
                 .withArg("name", person == null ? "?" : UserModel.personName(person))
                 .withArg("at", key.get(SshKeyModel.CREATED_AT)))));
         }
-        long days = lastAt == null ? 0 : Duration.between(lastAt, Now.instant()).toDays();
-        boolean silent = days >= presence.silentDays();
+        Instant quiet = place == null ? null : ComputerCare.silentSince(app, place);
+        long days = quiet == null ? 0 : ComputerCare.daysOf(quiet, Now.instant());
+        boolean silent = quiet != null && days >= presence.silentDays();
         Microcopy trouble = driveAway != null ? words("drive_away")
             : silent ? words("silent_for").withArg("days", days) : null;
         Microcopy troubleSince = driveAway != null ? words("drive_away_since").withArg("at", driveAway)
-            : silent ? words("silent_since").withArg("at", lastAt) : null;
+            : !silent ? null : lastAt == null ? words("silent_never").withArg("at", quiet)
+            : words("silent_since").withArg("at", lastAt);
         boolean runs = connect != null && ComputerConnectLinks.runs(instanceId);
         return new ComputerBackupsView(facts, trouble, troubleSince, key == null || asks ? connect : null, line,
             runs ? connecting.get() : null, ComputerConnectLinks.isPossible(),
@@ -615,12 +738,81 @@ public final class ComputerBackups {
             InstanceModel.nameOf(app), held == null ? null : (int) Math.min(100, held * 100 / limit), used, safe,
             arrived, addressOf(), overHttps(), SftpHostKeys.fingerprint(),
             key == null ? null : key.get(SshKeyModel.FINGERPRINT),
-            words(key == null ? "key_none" : "key_opens"));
+            words(key == null ? "key_none" : "key_opens"), careOf(app, place, held, limit, presses));
+    }
+
+    /**
+     * What a reader may press on the page of a place beside connecting its computer, each null where he may not.
+     *
+     * @param settings where its limit and what it keeps are changed
+     */
+    public record Presses(@Nullable InvokeActionState putBack, @Nullable InvokeActionState makeRoom,
+                          @Nullable InvokeActionState leave, @Nullable InvokeActionState filesLine,
+                          @Nullable InvokeActionState takeOver, @Nullable String settings) {
+
+        /** Nothing to press: a read in words. */
+        public static final Presses NONE = new Presses(null, null, null, null, null, null);
+    }
+
+    /** @return whether the storage of a place keeps instant copies, so what is removed can be put back */
+    private static boolean keepsCopies(int instanceId, @NonNull Row server) {
+        List<Row> folders = InstanceVolumes.declaredFor(instanceId);
+        return folders.size() != 1 || StorageAreas.ofVolume(folders.getFirst(), server).kind().supportsSnapshot();
+    }
+
+    /** @return what Hohenheim keeps watch of in a place, and what its people can do about it */
+    private static @NonNull ComputerCareView careOf(@NonNull Row app, @Nullable Row place, @Nullable Long held,
+                                                    long limit, @NonNull Presses presses) {
+        int instanceId = app.get(InstanceModel.ID);
+        Map<String, Object> settings = InstanceModel.settingsOf(app);
+        List<Row> copies = ComputerCare.copiesOf(instanceId);
+        Instant removedAt = place == null ? null : place.get(BackupPlaceModel.REMOVED_AT);
+        long freed = 0;
+        Instant until = null;
+        List<ComputerCareView.Copy> goes = new ArrayList<>();
+        for (Row copy : copies) {
+            Instant taken = copy.get(BackupPlaceCopyModel.TAKEN_AT);
+            Long its = copy.get(BackupPlaceCopyModel.FREED_BYTES);
+            if (its != null && its > 0) {
+                freed += its;
+                until = until == null ? taken.plus(ComputerCare.COPIES_FOR) : until;
+            }
+            Long size = copy.get(BackupPlaceCopyModel.HELD_BYTES);
+            if (ComputerCare.isBeforeRemoval(copy, place)) {
+                goes.add(new ComputerCareView.Copy(String.valueOf((Object) copy.get(BackupPlaceCopyModel.ID)),
+                    words(size == null ? "when" : "copy_of").withArg("at", taken)
+                        .withArg("bytes", size == null ? 0L : size)));
+            }
+        }
+        ComputerCare.Fullness full = ComputerCare.Fullness.of(held, limit);
+        Instant putBack = place == null ? null : place.get(BackupPlaceModel.PUT_BACK_TO);
+        String repository = place == null ? null : place.get(BackupPlaceModel.REPOSITORY_ID);
+        boolean tells = place != null && Boolean.TRUE.equals(place.get(BackupPlaceModel.TELLS));
+        Instant damaged = place == null ? null : place.get(BackupPlaceModel.DAMAGED_AT);
+        return new ComputerCareView(words("keeps").withArg("daily", ComputerBackupsKind.kept(settings,
+                ComputerBackupsKind.KEEP_DAILY)).withArg("weekly", ComputerBackupsKind.kept(settings,
+                ComputerBackupsKind.KEEP_WEEKLY)).withArg("monthly", ComputerBackupsKind.kept(settings,
+                ComputerBackupsKind.KEEP_MONTHLY)),
+            until == null ? null : words("held_back").withArg("bytes", freed).withArg("until", until),
+            full == null ? null : words("full_" + full.token()), full == ComputerCare.Fullness.FULL,
+            removedAt == null ? null : words("removed_title").withArg("name", InstanceModel.nameOf(app))
+                .withArg("removed", place.get(BackupPlaceModel.REMOVED_BYTES))
+                .withArg("of", place.get(BackupPlaceModel.REMOVED_OF)),
+            removedAt == null ? null : ComputerCare.removedDetail(removedAt, place.get(BackupPlaceModel.REMOVED_FROM),
+                goes.isEmpty() ? null : removedAt.plus(ComputerCare.COPIES_FOR)),
+            damaged == null ? null : words("damaged_title").withArg("at", damaged),
+            putBack == null ? null : words(tells ? "put_back_note" : "put_back_own").withArg("at", putBack),
+            putBack == null || tells || repository == null ? null : "rm -rf ~/.cache/borg/" + repository
+                + "\nrm -rf ~/.config/borg/security/" + repository,
+            goes, goes.isEmpty() ? "" : goes.getFirst().id(), goes.isEmpty() ? null : presses.putBack(), full == null && until == null ? null : presses.makeRoom(),
+            removedAt == null ? null : presses.leave(), presses.settings(),
+            begun(instanceId) ? presses.filesLine() : null, begun(instanceId) ? presses.takeOver() : null);
     }
 
     /** @return what a read tells an assistant of a place: what its page shows, the newest connections alone */
     static @NonNull List<RecordReadLines.Line> readLines(@NonNull Row place, @NonNull AccessContext access) {
-        ComputerBackupsView view = view(place, null, () -> null, null, "", null, false, access::text);
+        ComputerBackupsView view = view(place, null, () -> null, null, "", null, false, access::text,
+            Presses.NONE);
         List<RecordReadLines.Line> lines = new ArrayList<>();
         view.facts().forEach(fact -> lines.add(new RecordReadLines.Line(fact.label(), fact.value())));
         lines.add(new RecordReadLines.Line("size", access.text(view.used())));
@@ -628,6 +820,15 @@ public final class ComputerBackups {
             lines.add(new RecordReadLines.Line("trouble", access.text(view.silent()) + " "
                 + access.text(view.silentSince())));
         }
+        ComputerCareView care = view.care();
+        for (Microcopy said : new Microcopy[] {care.damaged(), care.full(), care.removed(), care.removedDetail(),
+                care.heldBack(), care.keeps(), care.putBackNote()}) {
+            if (said != null) {
+                lines.add(new RecordReadLines.Line("state", access.text(said)));
+            }
+        }
+        care.copies().forEach(copy -> lines.add(new RecordReadLines.Line("can be put back to copy " + copy.id(),
+            access.text(copy.words()))));
         view.arrived().stream().limit(READ).forEach(line -> lines.add(new RecordReadLines.Line("connection",
             access.text(line.when()) + ": " + access.text(line.arrived())
                 + (line.said() == null ? "" : ". The computer says: " + access.text(line.said())))));

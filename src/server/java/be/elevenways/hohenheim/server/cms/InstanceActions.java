@@ -86,6 +86,7 @@ final class InstanceActions {
             rollbackAction(),
             dropKeptReleaseAction(), installAction(), reinstallAction(), captureTemplateAction(), connectComputerAction(),
             makeComputerLineAction(),
+            filesLineAction(), putPlaceBackAction(), makePlaceRoomAction(), leaveRemovalAction(),
             disconnectComputerAction(), moveVolumesAction(),
             migrateAction(), heldMigrateAction(), destroyWithDataAction(), checkHostAction(), dropOldVolumesAction());
     }
@@ -422,6 +423,58 @@ final class InstanceActions {
                 (request, line) -> CmsActionResult.refreshWithToast(
                     HohenheimMicrocopy.COMPUTER_BACKUPS.of("line_made_toast")))
             // On its page the place's own card holds it (board FO304).
+            .style(ActionStyle.OUTLINE)
+            .inlineOnRecord(false)
+            .inlineInRow(false)
+            .build();
+    }
+
+    /** Make the line for a computer that only gets files back. */
+    private static @NonNull PanelAction<Row> filesLineAction() {
+        return PanelAction.<Row, String>places(InstanceOperations.MAKE_FILES_LINE, ActionPlacement.ROW,
+                (request, done) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.COMPUTER_BACKUPS.of("line_made_toast")))
+            // On its page the place's own cards hold it (board FO304).
+            .style(ActionStyle.OUTLINE)
+            .inlineOnRecord(false)
+            .inlineInRow(false)
+            .build();
+    }
+
+    /** Put a place for backups back as it was. */
+    private static @NonNull PanelAction<Row> putPlaceBackAction() {
+        return PanelAction.<Row, Void>places(InstanceOperations.PUT_PLACE_BACK, ActionPlacement.ROW,
+                (request, done) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.COMPUTER_BACKUPS.of("put_back_toast")))
+            // On its page the place's own cards hold it (board FO304).
+            .style(ActionStyle.OUTLINE)
+            .inlineOnRecord(false)
+            .inlineInRow(false)
+            .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.COMPUTER_BACKUPS.of("put_back"),
+                HohenheimMicrocopy.COMPUTER_BACKUPS.of("put_back_confirm"), ActionStyle.DEFAULT))
+            .build();
+    }
+
+    /** Free what the computer removed, for good. */
+    private static @NonNull PanelAction<Row> makePlaceRoomAction() {
+        return PanelAction.<Row, Void>places(InstanceOperations.MAKE_PLACE_ROOM, ActionPlacement.ROW,
+                (request, done) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.COMPUTER_BACKUPS.of("make_room_toast")))
+            // On its page the place's own cards hold it (board FO304).
+            .style(ActionStyle.OUTLINE)
+            .inlineOnRecord(false)
+            .inlineInRow(false)
+            .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.COMPUTER_BACKUPS.of("make_room"),
+                HohenheimMicrocopy.COMPUTER_BACKUPS.of("make_room_confirm"), ActionStyle.DESTRUCTIVE))
+            .build();
+    }
+
+    /** Leave a large removal as it is. */
+    private static @NonNull PanelAction<Row> leaveRemovalAction() {
+        return PanelAction.<Row, Void>places(InstanceOperations.LEAVE_REMOVAL, ActionPlacement.ROW,
+                (request, done) -> CmsActionResult.refreshWithToast(
+                    HohenheimMicrocopy.COMPUTER_BACKUPS.of("left_toast")))
+            // On its page the place's own cards hold it (board FO304).
             .style(ActionStyle.OUTLINE)
             .inlineOnRecord(false)
             .inlineInRow(false)

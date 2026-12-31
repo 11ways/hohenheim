@@ -11,19 +11,22 @@
 set -u
 umask 077
 
-PROGRAM=hohenheim-backup
+# hohenheim-files is this same program on a computer that only gets files back of another one's place: settings of its
+# own, no timer, no backup.
+PROGRAM=${0##*/}
 # What `hohenheim-tell` answers with, beside 0 (ComputerReports).
 LATER=75
+FULL=76
 ENDED=77
 
 if [ "$(id -u)" -eq 0 ]; then
-    CONF=/etc/hohenheim-backup
+    CONF=/etc/$PROGRAM
     BIN=/usr/local/bin
 else
-    CONF="$HOME/.config/hohenheim-backup"
+    CONF="$HOME/.config/$PROGRAM"
     BIN="$HOME/.local/bin"
     # Set up for the whole computer: only its administrator reads those settings.
-    if [ ! -f "$CONF/settings" ] && [ -d /etc/hohenheim-backup ] && [ "${1:-}" != setup ]; then
+    if [ ! -f "$CONF/settings" ] && [ -d "/etc/$PROGRAM" ] && [ "${1:-}" != setup ]; then
         exec sudo "$0" "$@"
     fi
 fi
@@ -181,18 +184,39 @@ tell() {
     done | ssh -F "$WAY" hohenheim-backup "hohenheim-tell $what" 2>"$WORK/ssh"
 }
 
-# reach: takes the first way that answers, and returns whether this computer may back up now
+# heed: does what Hohenheim said with its yes: how many backups are kept, and to forget the place where it was put back
+# since. Borg would refuse the older one for an attack, by what it remembers of the newer.
+heed() {
+    KEEP=$(sed -n 's/^keep=\([0-9]* [0-9]* [0-9]*\)$/\1/p' "$WORK/heard" | head -n 1)
+    word=$(sed -n 's/^forget=\([0-9a-f]*\)$/\1/p' "$WORK/heard" | head -n 1)
+    if [ -n "$word" ] && [ "$word" != "$(cat "$CONF/forgot" 2>/dev/null)" ]; then
+        if [ -s "$CONF/passphrase" ] && [ -d "$CONF/.config/borg/security" ]; then
+            say "$SAY_PUT_BACK"
+        fi
+        rm -rf "$CONF/.cache/borg" "$CONF/.config/borg/security"
+        echo "$word" >"$CONF/forgot"
+    fi
+}
+
+# reach ask|look: takes the first way that answers, and returns whether this computer may back up, or read, now
 reach() {
     for WAY in "$CONF/way-1" "$CONF/way-2"; do
         [ -f "$WAY" ] || continue
-        tell ask
+        tell "$1" >"$WORK/heard"
         status=$?
         case $status in
             0)
                 # Borg reads this as a shell would.
                 export BORG_RSH="ssh -F '$WAY'"
+                heed
                 return 0 ;;
+            "$FULL")
+                export BORG_RSH="ssh -F '$WAY'"
+                heed
+                grep -v '^keep=\|^forget=' "$WORK/heard" >&2
+                return "$FULL" ;;
             "$ENDED")
+                cat "$WORK/heard" >&2
                 ended
                 return "$ENDED" ;;
             255)
@@ -203,6 +227,7 @@ reach() {
                     return "$ENDED"
                 fi ;;
             *)
+                cat "$WORK/heard" >&2
                 return "$LATER" ;;
         esac
     done
@@ -306,7 +331,14 @@ lock() {
 back_up() {
     lock || { say "$SAY_BUSY" >&2; return "$LATER"; }
     borg_ready
-    reach || return
+    reach ask
+    status=$?
+    if [ "$status" -eq "$FULL" ]; then
+        # Whoever chose to keep fewer in the panel makes room this way; the next hour asks again.
+        thin
+        return "$LATER"
+    fi
+    [ "$status" -eq 0 ] || return "$status"
     began=$(date +%s)
     run_borg
     status=$?
@@ -338,6 +370,30 @@ back_up() {
         say "$SAY_UNREAD" "$files"
     else
         say "$SAY_FINISHED" "$files"
+    fi
+    thin
+    look_back
+    return 0
+}
+
+# thin: marks the old backups its keep rules let go of as removed. It frees nothing: Hohenheim does, days later.
+thin() {
+    [ -n "$KEEP" ] && [ "$KEEP" != "0 0 0" ] || return 0
+    # shellcheck disable=SC2086 # three numbers
+    set -- $KEEP
+    "$BORG" prune --list --glob-archives '[0-9][0-9][0-9][0-9]-[0-9][0-9]-*' --keep-daily "$1" --keep-weekly "$2" \
+        --keep-monthly "$3" 2>"$WORK/thinned" || { cat "$WORK/thinned" >&2; return 1; }
+    tell thinned "removed=$(grep -c '^Pruning archive' "$WORK/thinned")"
+}
+
+# look_back: once a month, whether the newest backup still opens: its whole list of files is read
+look_back() {
+    at=$(cat "$CONF/looked" 2>/dev/null)
+    [ $(($(date +%s) - ${at:-0})) -ge 2592000 ] || return 0
+    newest=$("$BORG" list --short --last 1 2>/dev/null) || return 0
+    if [ -n "$newest" ] && "$BORG" list "::$newest" >/dev/null 2>&1; then
+        date +%s >"$CONF/looked"
+        tell opened </dev/null
     fi
 }
 
@@ -442,13 +498,13 @@ setup() {
     . "$given"
     say "$SAY_HELLO" "$NAME"
     programs
-    if [ "$SCOPE" = whole ] && [ "$(id -u)" -ne 0 ]; then
+    if [ "$ONLY_FILES" -eq 0 ] && [ "$SCOPE" = whole ] && [ "$(id -u)" -ne 0 ]; then
         have sudo || stop "$SAY_NEEDS_ROOT" "sh"
         say "$SAY_ASKS_ROOT"
         sudo sh "$0" setup "$given"
         exit
     fi
-    if [ "$SCOPE" = folders ]; then
+    if [ "$ONLY_FILES" -eq 0 ] && [ "$SCOPE" = folders ]; then
         old=$IFS
         IFS='
 '
@@ -486,7 +542,7 @@ setup() {
     cp "$0" "$BIN/$PROGRAM" && chmod 755 "$BIN/$PROGRAM" || exit 1
     ways
     borg_ready
-    reach || exit
+    reach look || exit
     say "$SAY_KEY_GIVEN"
 
     if [ "$BEGUN" -eq 1 ]; then
@@ -497,6 +553,11 @@ setup() {
         "$BORG" init --encryption=repokey 2>"$WORK/init" || { cat "$WORK/init" >&2; exit 1; }
     fi
     tell saved || exit 1
+    if [ "$ONLY_FILES" -eq 1 ]; then
+        say "$SAY_FILES_READY"
+        say "$SAY_HELP_BACK" "$(called)" "$(called)"
+        return
+    fi
 
     timer
     say "$SAY_FIRST"
@@ -505,13 +566,16 @@ setup() {
     [ -t 2 ] && echo >&2
     [ "$status" -eq 0 ] || stop "$SAY_FIRST_FAILED"
     say "$SAY_DONE"
-    linked=$BIN/$PROGRAM
+    say "$SAY_COMMANDS" "$(called)"
+}
+
+# called: what a person types to run this, from now on
+called() {
     # Where Homebrew lies on the path, a person's own programs often do not.
     if ! have "$PROGRAM" && have brew && [ -w "$(brew --prefix)/bin" ]; then
         ln -sf "$BIN/$PROGRAM" "$(brew --prefix)/bin/$PROGRAM"
     fi
-    have "$PROGRAM" && linked=$PROGRAM
-    say "$SAY_COMMANDS" "$linked"
+    if have "$PROGRAM"; then echo "$PROGRAM"; else echo "$BIN/$PROGRAM"; fi
 }
 
 # 25 letters of 31, none that is taken for another: 123 bits, made here and known to nobody else.
@@ -625,6 +689,7 @@ status_now() {
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/hohenheim-backup.XXXXXX") || exit 1
 LOCKED=
+KEEP=
 leave() {
     rm -rf "$WORK"
     [ -z "$LOCKED" ] || rm -rf "$CONF/running"
@@ -636,24 +701,28 @@ trap 'exit 143' TERM HUP
 case ${1:-help} in
     setup)
         setup "$2" ;;
-    run)
+    run | due)
         settings
+        if [ "$ONLY_FILES" -eq 1 ]; then
+            say "$SAY_HELP_BACK" "$PROGRAM" "$PROGRAM"
+            exit 1
+        fi
+        if [ "$1" = due ]; then
+            due || exit 0
+            back_up
+            status=$?
+            # Not now is no failure of this computer's: the next hour asks again.
+            [ "$status" -ne "$LATER" ] || exit 0
+            exit "$status"
+        fi
         back_up ;;
-    due)
-        settings
-        due || exit 0
-        back_up
-        status=$?
-        # Not now is no failure of this computer's: the next hour asks again.
-        [ "$status" -ne "$LATER" ] || exit 0
-        exit "$status" ;;
     status)
         settings
         status_now ;;
     list | open | restore)
         settings
         borg_ready
-        reach || exit
+        reach look || exit
         what=$1
         shift
         case $what in
@@ -663,6 +732,6 @@ case ${1:-help} in
         esac ;;
     *)
         settings
-        say "$SAY_HELP" "$PROGRAM" "$PROGRAM"
+        [ "$ONLY_FILES" -eq 1 ] || say "$SAY_HELP" "$PROGRAM" "$PROGRAM"
         say "$SAY_HELP_BACK" "$PROGRAM" "$PROGRAM" ;;
 esac

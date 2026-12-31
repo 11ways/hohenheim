@@ -40,13 +40,35 @@ public final class M035_BackupPlaces extends HohenheimMigration {
             table.addColumn("held_bytes", ColumnType.LONG, column -> column.nullable(true));
             table.addColumn("last_backup_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("tells", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.addColumn("opened_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("care_due_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("check_since", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("checked_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("damaged_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("silent_told_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("full_told", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
+            table.addColumn("removed_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("removed_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("removed_of", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("removed_from", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("put_back_to", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("forget_word", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
             table.unique("backup_places_instance_unique", List.of("instance_id"));
+        });
+        builder.createTable("backup_place_copies", table -> {
+            table.id();
+            table.addColumn("instance_id", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("taken_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("held_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("freed_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addIndex("backup_place_copies_instance_index", List.of("instance_id"));
         });
         builder.createTable("backup_place_keys", table -> {
             table.id();
             table.addColumn("instance_id", ColumnType.INTEGER, column -> column.nullable(false));
             table.addColumn("fingerprint", ColumnType.STRING, column -> column.nullable(false).maxLength(128));
             table.addColumn("created_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("files_until", ColumnType.DATETIME, column -> column.nullable(true));
             table.unique("backup_place_keys_fingerprint_unique", List.of("fingerprint"));
         });
         builder.createTable("backup_connections", table -> {
@@ -61,6 +83,7 @@ public final class M035_BackupPlaces extends HohenheimMigration {
             table.addColumn("added_bytes", ColumnType.LONG, column -> column.nullable(true));
             table.addColumn("told", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
             table.addColumn("told_files", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("told_removed", ColumnType.INTEGER, column -> column.nullable(true));
             table.addIndex("backup_connections_instance_index", List.of("instance_id", "began_at"));
         });
         builder.createTable("backup_connect_links", table -> {
@@ -76,6 +99,7 @@ public final class M035_BackupPlaces extends HohenheimMigration {
             table.addColumn("opened_from", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
             table.addColumn("key_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("saved_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("only_files", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
             table.addIndex("backup_connect_links_instance_index", List.of("instance_id"));
             table.unique("backup_connect_links_code_unique", List.of("code_hash"));
         });
@@ -87,6 +111,7 @@ public final class M035_BackupPlaces extends HohenheimMigration {
         builder.dropTable("backup_connect_links");
         builder.dropTable("backup_connections");
         builder.dropTable("backup_place_keys");
+        builder.dropTable("backup_place_copies");
         builder.dropTable("backup_places");
         builder.alterTable("instance_volumes", table -> table.dropColumn("pool_member_id"));
         builder.alterTable("servers", table -> {

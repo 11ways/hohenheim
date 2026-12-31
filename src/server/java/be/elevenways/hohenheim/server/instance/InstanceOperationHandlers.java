@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.backup.computers.ComputerConnectLinks;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimIds;
@@ -27,6 +28,7 @@ import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
+import be.elevenways.hohenheim.server.backup.computers.ComputerCare;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -336,6 +338,35 @@ public final class InstanceOperationHandlers {
                     throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computer_key_needs_account"));
                 }
                 return ComputerConnectLinks.make(call.subject(), account);
+            });
+        OperationHandlers.attach(InstanceOperations.MAKE_FILES_LINE).source(SUBJECTS)
+            .applies(place -> ComputerBackupsKind.isPlace(place) && ComputerBackups.begun(place.get(InstanceModel.ID)))
+            .handle(call -> {
+                UUID account = call.access() == null ? null : call.access().accountId();
+                if (account == null) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computer_key_needs_account"));
+                }
+                return ComputerConnectLinks.make(call.subject(), account, true);
+            });
+        OperationHandlers.attach(InstanceOperations.PUT_PLACE_BACK).source(SUBJECTS)
+            .applies(place -> ComputerBackupsKind.isPlace(place)
+                && ComputerCare.hasCopies(place.get(InstanceModel.ID)))
+            .handle(call -> {
+                ComputerCare.putBack(instanceId(call), RawValues.parsedInt(call.input().copy()));
+                return null;
+            });
+        OperationHandlers.attach(InstanceOperations.MAKE_PLACE_ROOM).source(SUBJECTS)
+            .applies(place -> ComputerBackupsKind.isPlace(place) && ComputerBackups.begun(place.get(InstanceModel.ID)))
+            .handle(call -> {
+                ComputerCare.makeRoom(instanceId(call));
+                return null;
+            });
+        OperationHandlers.attach(InstanceOperations.LEAVE_REMOVAL).source(SUBJECTS)
+            .applies(place -> ComputerBackupsKind.isPlace(place)
+                && ComputerCare.toldOfRemoval(place.get(InstanceModel.ID)))
+            .handle(call -> {
+                ComputerCare.leave(instanceId(call));
+                return null;
             });
         OperationHandlers.attach(InstanceOperations.DISCONNECT_COMPUTER).source(SUBJECTS)
             .applies(place -> ComputerBackupsKind.isPlace(place)

@@ -57,10 +57,11 @@ final class ComputerScript {
      * @param claim   what the computer hands its key over with
      * @param panel   where Hohenheim is known
      * @param begun   whether the place holds backups already, so its passphrase is asked instead of made
+     * @param onlyFiles whether it only gets files back, beside whatever the computer has of its own
      * @param locales the language of whoever made the line
      */
     static @NonNull String of(@NonNull Row place, @NonNull String claim, @NonNull String panel, boolean begun,
-                              @NonNull LocaleChain locales) {
+                              boolean onlyFiles, @NonNull LocaleChain locales) {
         Map<String, Object> settings = InstanceModel.settingsOf(place);
         URI address = URI.create(panel);
         boolean https = "https".equals(address.getScheme());
@@ -73,6 +74,7 @@ final class ComputerScript {
         values.put("PANEL", panel);
         values.put("CLAIM", claim);
         values.put("BEGUN", begun ? "1" : "0");
+        values.put("ONLY_FILES", onlyFiles ? "1" : "0");
         values.put("DIRECT_HOST", direct == null ? "" : direct.substring(0, colon));
         values.put("DIRECT_PORT", direct == null ? "" : direct.substring(colon + 1));
         values.put("HTTPS_HOST", https ? address.getHost() : "");
@@ -89,6 +91,7 @@ final class ComputerScript {
         StringBuilder lines = new StringBuilder();
         values.forEach((name, value) -> lines.append(name).append('=').append(quoted(value)).append('\n'));
 
+        String name = onlyFiles ? "hohenheim-files" : "hohenheim-backup";
         String end = "END_" + SecureTokens.randomHex(16);
         return """
             #!/bin/sh
@@ -102,15 +105,15 @@ final class ComputerScript {
                 dir=$(mktemp -d "${TMPDIR:-/tmp}/hohenheim-connect.XXXXXX") || exit 1
                 trap 'rm -rf "$dir"' EXIT
                 trap 'exit 130' INT TERM HUP
-                cat >"$dir/hohenheim-backup" <<'%s'
+                cat >"$dir/%s" <<'%s'
             %s%s
                 cat >"$dir/settings" <<'%s'
             %s%s
-                sh "$dir/hohenheim-backup" setup "$dir/settings" </dev/tty
+                sh "$dir/%s" setup "$dir/settings" </dev/tty
             }
             main
-            """.formatted(quoted(words("no_terminal").resolve(locales, Zenit.getMessageResolver())), end, PROGRAM, end,
-                end, lines, end);
+            """.formatted(quoted(words("no_terminal").resolve(locales, Zenit.getMessageResolver())), name, end, PROGRAM,
+                end, end, lines, end, name);
     }
 
     /** @return a script that says why the line does nothing, and does nothing */

@@ -93,6 +93,14 @@ public final class ComputerConnectLinks {
      * @return what to paste
      */
     public static @NonNull String make(@NonNull Row place, @NonNull UUID account) {
+        return make(place, account, false);
+    }
+
+    /**
+     * @param onlyFiles whether the computer it is pasted on only gets files back, for {@link ComputerBackups#FILES_FOR},
+     *                  beside the place's own computer, or becomes that one
+     */
+    public static @NonNull String make(@NonNull Row place, @NonNull UUID account, boolean onlyFiles) {
         if (!isPossible()) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computer_line_no_address"));
         }
@@ -109,6 +117,7 @@ public final class ComputerConnectLinks {
             link.set(BackupConnectLinkModel.CODE, code);
             link.set(BackupConnectLinkModel.CODE_HASH, SecureTokens.sha256Hex(code));
             link.set(BackupConnectLinkModel.MADE_BY, account);
+            link.set(BackupConnectLinkModel.ONLY_FILES, onlyFiles);
             link.set(BackupConnectLinkModel.MADE_AT, now);
             link.set(BackupConnectLinkModel.EXPIRES_AT, now.plus(WORKS_FOR));
             links.save(link);
@@ -151,7 +160,8 @@ public final class ComputerConnectLinks {
         if (opened != 1) {
             return ComputerScript.refusal(ComputerBackups.words("line_dead"), locales);
         }
-        return ComputerScript.of(place, claim, panel, ComputerBackups.begun(place.get(InstanceModel.ID)), locales);
+        return ComputerScript.of(place, claim, panel, ComputerBackups.begun(place.get(InstanceModel.ID)),
+            onlyFiles(link), locales);
     }
 
     /** Spends a claim. @return whether the place has the key now */
@@ -173,7 +183,11 @@ public final class ComputerConnectLinks {
                         .where(BackupConnectLinkModel.CLAIM_HASH.isNotNull())
                         .assign(BackupConnectLinkModel.CLAIM_HASH, null)
                         .assign(BackupConnectLinkModel.KEY_AT, Now.instant()).updateAll() == 1) {
-                    ComputerBackups.connect(place, link.get(BackupConnectLinkModel.MADE_BY), publicKey, true);
+                    if (onlyFiles(link)) {
+                        ComputerBackups.letIn(place, link.get(BackupConnectLinkModel.MADE_BY), publicKey);
+                    } else {
+                        ComputerBackups.connect(place, link.get(BackupConnectLinkModel.MADE_BY), publicKey, true);
+                    }
                     taken.set(true);
                 }
             });
@@ -198,6 +212,10 @@ public final class ComputerConnectLinks {
         Models.get(BackupConnectLinkModel.class).find().where(BackupConnectLinkModel.INSTANCE_ID.eq(instanceId)).delete();
     }
 
+    private static boolean onlyFiles(@NonNull Row link) {
+        return Boolean.TRUE.equals(link.get(BackupConnectLinkModel.ONLY_FILES));
+    }
+
     private static @Nullable Row latestOf(int instanceId) {
         return Models.get(BackupConnectLinkModel.class).find()
             .where(BackupConnectLinkModel.INSTANCE_ID.eq(instanceId))
@@ -218,7 +236,8 @@ public final class ComputerConnectLinks {
     static boolean runs(int instanceId) {
         Row link = latestOf(instanceId);
         Instant keyAt = link == null ? null : link.get(BackupConnectLinkModel.KEY_AT);
-        return link != null && (keyAt == null ? !over(link) : firstSince(instanceId, keyAt) == null);
+        return link != null && (keyAt == null ? !over(link) : onlyFiles(link)
+            ? link.get(BackupConnectLinkModel.SAVED_AT) == null : firstSince(instanceId, keyAt) == null);
     }
 
     /** @return whether nothing more can come of a line whose key never came */
@@ -261,10 +280,21 @@ public final class ComputerConnectLinks {
                 over ? null : ComputerBackups.words("waits_key"), over ? null : ComputerBackups.words("waits_terminal"),
                 false, null);
         }
+        Instant savedAt = link.get(BackupConnectLinkModel.SAVED_AT);
+        if (onlyFiles(link)) {
+            Microcopy until = ComputerBackups.words("files_until")
+                .withArg("at", keyAt.plus(ComputerBackups.FILES_FOR));
+            steps.add(step("files_key_received", until));
+            if (savedAt != null) {
+                steps.add(step("files_opened", ComputerBackups.words("at_only").withArg("at", savedAt)));
+            }
+            return new ComputerConnecting(null, spent, steps, savedAt == null ? ComputerBackups.words("waits_passphrase")
+                : null, savedAt == null ? ComputerBackups.words("waits_terminal") : null, savedAt != null,
+                savedAt == null ? null : until);
+        }
         Row key = ComputerBackups.keyOf(instanceId);
         steps.add(step("key_received", ComputerBackups.words("at_key").withArg("at", keyAt)
             .withArg("key", key == null ? "?" : key.get(SshKeyModel.FINGERPRINT))));
-        Instant savedAt = link.get(BackupConnectLinkModel.SAVED_AT);
         if (savedAt == null) {
             return new ComputerConnecting(null, spent, steps, ComputerBackups.words("waits_saved"),
                 ComputerBackups.words("waits_terminal"), false, null);
