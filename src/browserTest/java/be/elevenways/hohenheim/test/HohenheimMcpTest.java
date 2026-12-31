@@ -177,7 +177,9 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "source hohenheim:reconcile_finding@admin",
         "source hohenheim:release_operation", "source hohenheim:release_operation@admin",
         "source hohenheim:release_operation@admin_picker", "source hohenheim:released_claim@admin",
-        "source hohenheim:spamservice_system_users"};
+        "source hohenheim:spamservice_system_users",
+        // AIDEV-TODO: a sign-in over SSH has no code to be named by; its own reading tool comes with the judging of them.
+        "source hohenheim:ssh_program@admin", "source hohenheim:ssh_sign_in@admin"};
 
     @AfterAll
     static void cleanUp() {
