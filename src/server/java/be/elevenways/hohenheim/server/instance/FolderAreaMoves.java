@@ -174,17 +174,8 @@ public final class FolderAreaMoves {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_area_use_unknown")
                 .withArg("name", name).withArg("area", from.area().words()));
         }
-        long needed = (long) (used * RestoreCapacity.HEADROOM_FACTOR);
+        long needed = requireRoom(name, to, destination, used);
         long free = destination.availableBytes(to.root());
-        if (free < 0) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_area_room_unknown")
-                .withArg("name", name).withArg("area", to.words()));
-        }
-        if (free < needed) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_area_room")
-                .withArg("name", name).withArg("area", to.words()).withArg("needed", needed)
-                .withArg("available", free));
-        }
         Path stagingRoot = InstanceBackups.stagingRoot();
         long staged = RestoreCapacity.roomIn(stagingRoot);
         if (staged < 2 * needed) {
@@ -398,6 +389,26 @@ public final class FolderAreaMoves {
         }
         Blast.log("VOLUMES: settled the interrupted folder move of", name, "->", settled);
         return true;
+    }
+
+    /**
+     * @return the room a copy of this many bytes is asked to have free on the area, headroom included
+     * @throws Violations {@code volume_area_room} or {@code volume_area_room_unknown}, naming the folder and the area
+     */
+    static long requireRoom(@NonNull String name, StorageAreas.@NonNull Area to, @NonNull VolumeOperations on,
+                            long bytes) {
+        long needed = (long) (bytes * RestoreCapacity.HEADROOM_FACTOR);
+        long free = on.availableBytes(to.root());
+        if (free < 0) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_area_room_unknown")
+                .withArg("name", name).withArg("area", to.words()));
+        }
+        if (free < needed) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_area_room")
+                .withArg("name", name).withArg("area", to.words()).withArg("needed", needed)
+                .withArg("available", free));
+        }
+        return needed;
     }
 
     /**

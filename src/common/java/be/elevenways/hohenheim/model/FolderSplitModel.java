@@ -49,6 +49,9 @@ public class FolderSplitModel extends Model {
     /** Where the folder lies in that volume. */
     public static final StringField BELOW = SCHEMA.addField(StringField.builder().name("below").nullable(false).build());
 
+    /** The mount point of the storage area the new volume lies on, null for the one the folder lies on. */
+    public static final StringField AREA_ROOT = SCHEMA.addField(StringField.builder().name("area_root").build());
+
     /** Whether the new volume may hold files the folder lacks, as a release was started on it: nothing goes from it. */
     public static final BooleanField USED = SCHEMA.addField(BooleanField.builder("used").defaultValue(false).build());
 

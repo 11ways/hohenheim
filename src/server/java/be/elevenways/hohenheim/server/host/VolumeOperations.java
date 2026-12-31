@@ -394,9 +394,15 @@ public interface VolumeOperations {
         TAKE,
         /** {@link #TAKE}, and what the folder no longer holds goes from the volume, which no app has used yet. */
         TAKE_FIRST,
-        /** What only the volume holds, back into the folder while the app stands stopped, never over a file there. */
+        /**
+         * What only the volume holds, back into the folder while the app stands stopped, each file whole and never over
+         * one there.
+         */
         BACK,
-        /** The folder is emptied, itself kept as the place the volume is mounted at. */
+        /**
+         * The folder is emptied, itself kept as the place the volume is mounted at; on two areas only once every byte
+         * was compared.
+         */
         CLEAR
     }
 
@@ -407,8 +413,10 @@ public interface VolumeOperations {
     boolean sharesInto(@NonNull String hostPath, @NonNull String below, @NonNull String target);
 
     /**
-     * Runs one step of making the folder {@code below} a volume the volume {@code target}: data is shared between both
-     * or the step fails, never copied.
+     * Runs one step of making the folder {@code below} a volume the volume {@code target}. On one area data is shared
+     * between both or the step fails, never copied; a target on another area of the server is a copy. A step cut off
+     * is repaired by asking it again.
+     *
      *
      * @param copy the held copy {@link SplitStep#FILL} reads, null for the other steps
      * @throws Violations {@code volume_split_failed} in the server's own words

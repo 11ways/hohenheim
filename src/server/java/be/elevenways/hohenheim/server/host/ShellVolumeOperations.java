@@ -259,7 +259,8 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     public void listFiles(@NonNull String hostPath, @Nullable String below, @NonNull OutputStream sink, long maxBytes) {
         String find = "find . -xdev -ignore_readdir_race -printf '%y\\t%s\\t%T@\\t%C@\\t%U:%G:%m\\t%p\\0'";
         HostShell.Result result = this.shell.runReading(below == null ? files(hostPath, find, "list")
-            : files(hostPath, "cd -P -- " + HostShell.quote("./" + below) + " && " + find, "list", below),
+            : files(hostPath, "at=\"$(pwd -P)\" && cd -P -- " + HostShell.quote("./" + below)
+                + " && [ \"$(pwd -P)\" = \"$at\"/" + HostShell.quote(below) + " ] && " + find, "list", below),
             sink, maxBytes, HostShell.PAYLOAD_TIMEOUT_SECONDS);
         if (!result.ok()) {
             throw failure("volume_files_unread", hostPath, result.text());

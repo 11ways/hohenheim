@@ -4884,6 +4884,24 @@ pick_root() {
     done <<< "$(pool_roots)"
 }
 
+# Removes from the volume $2 of area $1 what the folder stood in does not hold the same, by kind, size and time: what
+# went from it, and a file a copy was cut off in, which its own newer time would keep. Stands in that folder again after.
+split_mirror() {
+    local from entry
+    from="$(pwd -P)"
+    enter "$1" "$2"
+    # Reversed, a folder comes after what it held.
+    comm -z -13 <(split_entries "$from" | sort -z) <(split_entries "$(pwd -P)" | sort -z) | sort -rz \
+        | while IFS= read -r -d '' entry; do rm -d -f -- "./${entry#*/*/*/}"; done
+    cd -P -- "$from"
+}
+
+# Every entry of the folder $1 as <kind>/<size>/<time>/<path>, a folder's size and time left out: storages count them
+# differently.
+split_entries() {
+    find "$1" -xdev -mindepth 1 \( -type d -printf 'd/0/0/%P\0' \) -o -printf '%y/%s/%T@/%P\0'
+}
+
 # Holds the lock of the ledger of shared groups on fd 6 until the helper ends and reads the ledger; sets GROUP_OF to
 # the group the folder $1 holds there, empty for none.
 shared_ledger() {
@@ -7957,21 +7975,33 @@ case "$verb" in
         esac
         ;;
     volume-split)
-        # (since 87) A folder inside a volume becomes a volume of its own beside it: <volume> <below> <target> and what
-        # to do. probe: whether the storage shares a file's data between both. fill <copy>: from a held copy of the
-        # volume, which no app writes, so nothing can lead the copying elsewhere. take [mirror], back and clear touch
-        # what the app writes: the first two run while it is stopped. Never a second copy of the data: a storage that
-        # cannot share fails the copy.
+        # (since 87) A folder inside a volume becomes a volume of its own beside it or on another area: <volume> <below>
+        # <target> and what to do. probe: whether the storage shares a file's data between both. fill <copy>: from a held
+        # copy of the volume, which no app writes, so nothing can lead the copying elsewhere. take [mirror], back and
+        # clear touch what the app writes: the first two run while it is stopped. On one area never a second copy of the
+        # data: a storage that cannot share fails the copy. A copy cut off at any point is repaired by the same step
+        # asked again (split_mirror, and back's links, which appear whole or not at all).
         [ $# -ge 4 ] || usage
         volume "$1"
         split_volume="$BELOW"
+        split_root="$VOLUME_ROOT"
+        pick_root "$3"
+        split_to_root="$VOLUME_ROOT"
         volume "$3"
         split_target="$BELOW"
-        [ "$split_volume" != "$split_target" ] && [ "${split_volume%%/*}" = "${split_target%%/*}" ] \
+        VOLUME_ROOT="$split_root"
+        [ "$split_root/$split_volume" != "$split_to_root/$split_target" ] \
+            && [ "${split_volume%%/*}" = "${split_target%%/*}" ] \
             || refuse "'$3' is no other volume of the app of '$1'"
+        split_link=always
+        if [ "$split_root" != "$split_to_root" ]; then
+            split_link=auto
+            [ "$split_to_root" = "$VOLUME_ROOT_FIRST" ] || mountpoint -q -- "$split_to_root" \
+                || refuse "$split_to_root is not mounted: its drive is away"
+        fi
         below "$VOLUME_ROOT/$split_volume" "$VOLUME_ROOT/$split_volume/$2" 1 16
         split_below="$BELOW"
-        enter "$VOLUME_ROOT" "$split_target"
+        enter "$split_to_root" "$split_target"
         split_to="$(pwd -P)"
         case "$4" in
             probe)
@@ -7987,33 +8017,52 @@ case "$verb" in
                 [ $# -eq 5 ] || usage
                 below "$VOLUME_ROOT/.snapshots" "$5" 2 2
                 enter "$VOLUME_ROOT" ".snapshots/$BELOW/$split_below"
-                cp -a -u --reflink=always -- . "$split_to/"
+                split_mirror "$split_to_root" "$split_target"
+                cp -a -u --reflink="$split_link" -- . "$split_to/"
                 ;;
             take)
                 [ $# -eq 4 ] || { [ $# -eq 5 ] && [ "$5" = mirror ]; } || usage
                 enter "$VOLUME_ROOT" "$split_volume/$split_below"
-                split_from="$(pwd -P)"
-                cp -a -u --reflink=always -- . "$split_to/"
-                if [ $# -eq 5 ]; then
-                    # What went while the first copy was made, a half-written file mostly.
-                    enter "$VOLUME_ROOT" "$split_target"
-                    find . -xdev -mindepth 1 -depth -print0 | while IFS= read -r -d '' split_file; do
-                        [ -e "$split_from/$split_file" ] || [ -L "$split_from/$split_file" ] \
-                            || rm -d -f -- "$split_file"
-                    done
-                fi
+                [ $# -eq 4 ] || split_mirror "$split_to_root" "$split_target"
+                cp -a -u --reflink="$split_link" -- . "$split_to/"
                 ;;
             back)
                 [ $# -eq 4 ] || usage
                 enter "$VOLUME_ROOT" "$split_volume/$split_below"
                 split_from="$(pwd -P)"
-                enter "$VOLUME_ROOT" "$split_target"
-                # Never over a file that stands there.
-                cp -a -n --reflink=always -- . "$split_from/"
+                # Copied beside the folder first and linked into it whole, never over a file that stands there.
+                enter "$VOLUME_ROOT" "$split_volume"
+                split_aside="$(pwd -P)/.hohenheim-split"
+                rm -rf -- "$split_aside"
+                mkdir -m 0700 -- "$split_aside"
+                enter "$split_to_root" "$split_target"
+                find . -xdev -mindepth 1 -type f -print0 | while IFS= read -r -d '' split_file; do
+                    if [ ! -e "$split_from/$split_file" ] && [ ! -L "$split_from/$split_file" ]; then
+                        printf '%s\0' "$split_file"
+                    fi
+                done | xargs -0 -r cp -a --parents --reflink="$split_link" -t "$split_aside" --
+                enter "$VOLUME_ROOT" "$split_volume/.hohenheim-split"
+                chown --reference="$split_from" .
+                chmod --reference="$split_from" .
+                cp -a -n -l -- . "$split_from/"
+                enter "$VOLUME_ROOT" "$split_volume"
+                rm -rf -- .hohenheim-split
                 ;;
             clear)
                 [ $# -eq 4 ] || usage
+                sync -f -- "$split_to"
                 enter "$VOLUME_ROOT" "$split_volume/$split_below"
+                if [ "$split_link" = auto ]; then
+                    # The volume's files are a copy on another disk: every byte is read before the first ones go. What
+                    # only one side holds is the caller's to judge, by its listing.
+                    split_said="$(diff -rq --no-dereference -- . "$split_to" 2>&1)" || [ $? -eq 1 ] \
+                        || refuse "both sides could not be read whole: ${split_said##*$'\n'}; nothing was removed"
+                    case $'\n'"$split_said" in
+                        *$'\nFile'*)
+                            split_said="$(grep -m 1 '^File' <<< "$split_said")"
+                            refuse "the volume holds another content: $split_said; nothing was removed" ;;
+                    esac
+                fi
                 find . -xdev -mindepth 1 -delete
                 ;;
             *) usage ;;

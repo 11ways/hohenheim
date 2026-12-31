@@ -7,8 +7,10 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.ReleaseOperationModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.FolderSplits;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -53,8 +55,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * A folder inside an app's volume that becomes a volume of its own: what refuses it before anything is made, the new
- * release that serves from it with every file written meanwhile, a refused release and a roll back that lose none, and
- * the two ways it ends.
+ * release that serves from it with every file written meanwhile, a refused release, a roll back and a death of Hohenheim
+ * that lose none, the way to another storage area, and the two ways it ends.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -62,6 +64,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 class FolderSplitJourneyTest extends HohenheimHttpTestBase {
 
     private static final String BELOW = "content/sha256";
+    private static final String FIXED_AREA = "/srv/fixed";
 
     @Test
     void aFolderBecomesAVolumeAndNoFileIsLostEitherWayJourney() throws Exception {
@@ -71,6 +74,7 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
         daemon.install();
         FakeHostVolumes volumes = FakeHostVolumes.install();
         int appId = 0;
+        Integer fixedArea = null;
         try {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.DRAIN_SECONDS, 0);
             HostFixtures.admitLocal();
@@ -90,11 +94,11 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
 
             // 1. Refused before anything is made: storage that shares no files, naming the room; a link in the folder.
             FakeHostVolumes.UNSHARED.add(data.get(InstanceVolumeModel.HOST_PATH));
-            assertThat(refusal(() -> FolderSplits.split(data, BELOW, "content", DeployTrigger.MANUAL)))
+            assertThat(refusal(() -> FolderSplits.split(data, BELOW, "content", null, DeployTrigger.MANUAL)))
                 .as("step 1: the storage cannot share").contains("second copy of").contains("Nothing was changed");
             FakeHostVolumes.UNSHARED.clear();
             Files.createSymbolicLink(old.resolve("link"), Path.of("/etc/passwd"));
-            assertThat(refusal(() -> FolderSplits.split(data, BELOW, "content", DeployTrigger.MANUAL)))
+            assertThat(refusal(() -> FolderSplits.split(data, BELOW, "content", null, DeployTrigger.MANUAL)))
                 .as("step 1: a link is named").contains("link is a link or a device");
             Files.delete(old.resolve("link"));
             assertThat(List.of(serving(app), InstanceVolumes.declaredFor(app).size(), FolderSplits.anyOpen(app)))
@@ -102,7 +106,7 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
 
             // 2. A new release that is refused hands the app back on its folder; the split stays to go on from.
             daemon.failNextCreate(new IOException("no space for a container"));
-            assertThat(catchThrowable(() -> FolderSplits.split(data, BELOW, "content", DeployTrigger.MANUAL)))
+            assertThat(catchThrowable(() -> FolderSplits.split(data, BELOW, "content", null, DeployTrigger.MANUAL)))
                 .as("step 2: told").isNotNull();
             assertThat(List.of(serving(app), daemon.isRunning(FakeDockerDaemon.handleOf(first)),
                 FolderSplits.anyOpen(app))).as("step 2: v1 serves again").containsExactly(first, true, true);
@@ -151,8 +155,8 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             assertThat(refusal(() -> FolderSplits.keep(volume(app), false))).as("step 4: nothing to keep now")
                 .contains("does not serve from volume");
 
-            // 5. The next deploy goes to the volume again, only once every file is the same.
-            Files.setLastModifiedTime(split.resolve("aa/one"), FileTime.fromMillis(0));
+            // 5. The next deploy goes to the volume again, only once every file is the same: the one changed there since
+            //    is the folder's again.
             setSettings(app, "v2");
             ApplicationReleases.converge(app, Map.of());
             int third = serving(app);
@@ -173,27 +177,72 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             assertThat(ReleaseEngine.newestRetired(app)).as("step 6: no release reads the old folder").isNull();
             assertThat(serving(app)).as("step 6: the app ran on").isEqualTo(third);
 
-            // 7. Another folder split and taken back: the app reads the folder with every file, the volume is gone.
+            // 7. Another folder, to another storage area: without the room there nothing is made. A death of Hohenheim
+            //    while it is filled leaves the app as it was, and what a volume's page says of it; one while the app
+            //    stands stopped brings the app back on its folder at the next start. Asked again it goes on, a file
+            //    the copying was cut off in made whole.
+            fixedArea = HostFixtures.plantArea(HostModel.localHostId(), "Fixed", FIXED_AREA, HostFixtures.xfs());
             Path films = dataFolder.resolve("films");
-            write(films.resolve("a"), "a");
-            FolderSplits.split(data, "films", "films", DeployTrigger.MANUAL);
+            write(films.resolve("a"), "a film");
+            FakeHostVolumes.FREE_UNDER.put(FIXED_AREA, 1L);
+            assertThat(refusal(() -> FolderSplits.split(data, "films", "films", "Fixed", DeployTrigger.MANUAL)))
+                .as("step 7: no room there").contains("needs").contains("nothing was stopped or changed");
+            assertThat(FolderSplits.anyOpen(app)).as("step 7: nothing made").isFalse();
+            FakeHostVolumes.FREE_UNDER.remove(FIXED_AREA);
+            dieAt(VolumeOperations.SplitStep.FILL);
+            assertThat(catchThrowable(() -> FolderSplits.split(data, "films", "films", "Fixed", DeployTrigger.MANUAL)))
+                .as("step 7: died filling").isInstanceOf(KilledController.Killed.class);
+            assertThat(say(Objects.requireNonNull(FolderSplits.standing(data)))).as("step 7: said on the volume")
+                .contains("was cut off");
+            Path madeAt = volumes.directoryOf(server, FIXED_AREA + "/" + app + "/films");
+            write(madeAt.resolve("a"), "a f");
+            dieAt(VolumeOperations.SplitStep.TAKE_FIRST);
+            assertThat(catchThrowable(() -> FolderSplits.split(data, "films", "films", null, DeployTrigger.MANUAL)))
+                .as("step 7: died while the app stood stopped").isInstanceOf(KilledController.Killed.class);
+            assertThat(daemon.isRunning(FakeDockerDaemon.handleOf(third))).as("step 7: stopped").isFalse();
+            FakeHostVolumes.DURING_SPLIT.set(null);
+            ReleaseEngine.recoverInterrupted();
+            assertThat(List.of(serving(app), daemon.isRunning(FakeDockerDaemon.handleOf(third)), files(films).size()))
+                .as("step 7: THE ASSERTION, the app is back on its folder").containsExactly(third, true, 1);
+            FolderSplits.split(data, "films", "films", null, DeployTrigger.MANUAL);
             drained();
+            assertThat(Files.readString(madeAt.resolve("a"))).as("step 7: whole, on the other area")
+                .isEqualTo("a film");
+            assertThat(mounts(serving(app))).as("step 7: mounted from there").contains("/data/films");
+
+            // 8. Taken back: a file the app changed there is named before anything stops, then goes when that is said;
+            //    the app reads the folder with every file, the volume is gone.
             Row made = InstanceVolumes.declaredFor(app).stream().filter(v -> "films".equals(v.get(
                 InstanceVolumeModel.NAME))).findFirst().orElseThrow();
-            Path madeAt = volumes.directoryOf(server, made.get(InstanceVolumeModel.HOST_PATH));
+            int fourth = serving(app);
             write(madeAt.resolve("b"), "b");
-            FolderSplits.undo(made, DeployTrigger.MANUAL);
-            assertThat(files(films)).as("step 7: every file back").containsExactly("a", "b");
+            write(madeAt.resolve("a"), "a film, cut anew");
+            assertThat(refusal(() -> FolderSplits.undo(made, false, DeployTrigger.MANUAL)))
+                .as("step 8: the changed file is named").contains("were changed in volume films since: a");
+            assertThat(serving(app)).as("step 8: nothing stopped").isEqualTo(fourth);
+            FolderSplits.undo(made, true, DeployTrigger.MANUAL);
+            assertThat(files(films)).as("step 8: every file back").containsExactly("a", "b");
+            assertThat(Files.readString(films.resolve("a"))).as("step 8: as it was").isEqualTo("a film");
             assertThat(List.of(Files.exists(madeAt), FolderSplits.anyOpen(app), mounts(serving(app)).size()))
-                .as("step 7: the volume is gone").containsExactly(false, false, 2);
+                .as("step 8: the volume is gone").containsExactly(false, false, 2);
         } finally {
             if (appId != 0) ApplicationReleases.destroyFor(appId);
+            if (fixedArea != null) {
+                Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(fixedArea)).delete();
+            }
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.DRAIN_SECONDS, drain);
             FakeHostVolumes.uninstall();
             FakeDockerDaemon.restore();
             daemon.close();
             local.restore();
         }
+    }
+
+    /** Hohenheim dies at the start of that step of the next split. */
+    private static void dieAt(VolumeOperations.SplitStep step) {
+        FakeHostVolumes.DURING_SPLIT.set(at -> {
+            if (at == step) throw new KilledController.Killed(step.name());
+        });
     }
 
     /** Waits until the superseded release was stopped and let go of the app. */

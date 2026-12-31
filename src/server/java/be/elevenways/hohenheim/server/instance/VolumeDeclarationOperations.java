@@ -133,7 +133,7 @@ public final class VolumeDeclarationOperations {
                 Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(
                     call.subject().get(InstanceVolumeModel.INSTANCE_ID)));
                 DeployFailure.inRun(call, app, () -> call.reportStepDone(FolderSplits.split(call.subject(),
-                    Objects.requireNonNull(choice.folder()), Objects.requireNonNull(choice.name()),
+                    Objects.requireNonNull(choice.folder()), Objects.requireNonNull(choice.name()), choice.area(),
                     InstanceOperationHandlers.triggerOf(call.surface()))));
                 return null;
             });
@@ -141,7 +141,13 @@ public final class VolumeDeclarationOperations {
             .authorize((row, input, access) -> ownerRefusal(access, row.get(InstanceVolumeModel.INSTANCE_ID),
                 OWNER_CAPABILITY))
             .applies(row -> FolderSplits.openFor(row) != null)
-            .handle(call -> FolderSplits.keep(call.subject(), Objects.requireNonNull(call.input()).drop_missing()));
+            .handle(call -> {
+                Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(
+                    call.subject().get(InstanceVolumeModel.INSTANCE_ID)));
+                DeployFailure.inRun(call, app, () -> call.reportStepDone(FolderSplits.keep(call.subject(),
+                    Objects.requireNonNull(call.input()).drop_missing())));
+                return null;
+            });
         OperationHandlers.attach(VolumeOperations.UNDO_SPLIT)
             .authorize((row, input, access) -> ownerRefusal(access, row.get(InstanceVolumeModel.INSTANCE_ID),
                 OWNER_CAPABILITY))
@@ -150,6 +156,7 @@ public final class VolumeDeclarationOperations {
                 Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(
                     call.subject().get(InstanceVolumeModel.INSTANCE_ID)));
                 DeployFailure.inRun(call, app, () -> call.reportStepDone(FolderSplits.undo(call.subject(),
+                    Objects.requireNonNull(call.input()).drop_changed(),
                     InstanceOperationHandlers.triggerOf(call.surface()))));
                 return null;
             });

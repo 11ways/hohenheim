@@ -132,6 +132,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** Folders whose storage gives no file's data to another folder. */
     public static final Set<String> UNSHARED = ConcurrentHashMap.newKeySet();
 
+    /** Run at the start of each step of a split, before anything of it: a failure, a death, or what an app does then. */
+    public static final AtomicReference<Consumer<VolumeOperations.SplitStep>> DURING_SPLIT = new AtomicReference<>();
+
     /** Run with the folder's path at the start of each revert, before anything of it changes: a failure or a death. */
     public static final AtomicReference<Consumer<String>> DURING_REVERT = new AtomicReference<>();
 
@@ -215,6 +218,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         RESTORE_FAILS.clear();
         CREATE_FAILS.clear();
         UNSHARED.clear();
+        DURING_SPLIT.set(null);
         COPIES_UNREAD.clear();
         DURING_REVERT.set(null);
         FOLDER_FILE_GROUPS.clear();
@@ -688,14 +692,19 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         public void split(@NonNull SplitStep step, @NonNull String hostPath, @NonNull String below,
                           @NonNull String target, @Nullable String copy) {
             SEEN.add("split " + step + " " + hostPath + "/" + below);
+            Consumer<SplitStep> during = DURING_SPLIT.get();
+            if (during != null) during.accept(step);
             Path folder = dir(hostPath).resolve(below);
             String into = "'" + dir(target) + "/'";
             String take = "cp -a -u --reflink=auto -- . " + into;
+            // What the folder does not hold the same goes from the volume first, as the helper's split_mirror.
+            String mirror = "from=\"$PWD\"; (cd " + into + " && find . -mindepth 1 -depth | while read -r f; do"
+                + " [ -d \"$from/$f\" ] || [ \"$(stat -c '%s %y' \"$from/$f\" 2>/dev/null)\" = \"$(stat -c '%s %y'"
+                + " \"$f\")\" ] || rm -d -f -- \"$f\"; done) && ";
             switch (step) {
-                case FILL -> in(dir(Objects.requireNonNull(copy)).resolve(below), take, null, null);
+                case FILL -> in(dir(Objects.requireNonNull(copy)).resolve(below), mirror + take, null, null);
                 case TAKE -> in(folder, take, null, null);
-                case TAKE_FIRST -> in(folder, take + " && cd " + into + " && find . -mindepth 1 -depth | while read -r f;"
-                    + " do [ -e '" + folder + "'/\"$f\" ] || rm -d -f -- \"$f\"; done", null, null);
+                case TAKE_FIRST -> in(folder, mirror + take, null, null);
                 case BACK -> in(dir(target), "cp -a -n --reflink=auto -- . '" + folder + "/'", null, null);
                 case CLEAR -> in(folder, "find . -mindepth 1 -delete", null, null);
             }

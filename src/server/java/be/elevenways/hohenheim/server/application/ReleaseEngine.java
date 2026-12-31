@@ -1096,6 +1096,7 @@ public final class ReleaseEngine {
         boolean handsOver = FolderSplits.handsOver(applicationId, before, desired);
         boolean exclusive = handsOver || InstanceVolumes.hasExclusive(applicationId);
         boolean stoppedPrior = false;
+        boolean carried = false;
         boolean switched = false;
         ApplicationReleases.Release released;
         try {
@@ -1109,6 +1110,7 @@ public final class ReleaseEngine {
             }
             snapshotVolumes(op, applicationId, serverId);
             FolderSplits.carry(applicationId, before, desired, line -> step(op, line));
+            carried = true;
             // AIDEV-NOTE: the candidate REPLACES the serving release, which hands its booking back when it retires at
             // the switch (a failed candidate is destroyed with its own), so the candidate is admitted with that
             // booking as a credit on the host limit (InstanceCapacity.withPendingRelease, the shared-engine move's
@@ -1183,7 +1185,7 @@ public final class ReleaseEngine {
                 // A refused release hands the app back running; a start that fails too is said beside the refusal
                 // and the operation still settles, never left deploying behind a lost start.
                 try {
-                    if (candidateId != null) {
+                    if (carried) {
                         // What the candidate wrote before it was refused, for the release that goes on.
                         FolderSplits.carry(applicationId, desired, before, line -> step(op, line));
                     }
@@ -1785,8 +1787,14 @@ public final class ReleaseEngine {
         Row prior = retiredId == null ? null : Models.get(InstanceModel.class).findById(retiredId);
         boolean splitting = prior != null && FolderSplits.anyOpen(applicationId);
         if (splitting && unswitched != null) {
-            FolderSplits.carry(applicationId, ApplicationReleases.storedSettings(unswitched),
-                ApplicationReleases.storedSettings(prior), line -> step(op, line));
+            try {
+                FolderSplits.carry(applicationId, ApplicationReleases.storedSettings(unswitched),
+                    ApplicationReleases.storedSettings(prior), line -> step(op, line));
+            } catch (RuntimeException notCarried) {
+                // As at a refused release: the app comes back, and what stays behind is said.
+                step(op, "WARNING: what the lost release wrote in a split folder stays in the new volume alone: "
+                    + HohenheimViolations.reasonOf(notCarried));
+            }
         }
         if (retiredId != null && (splitting || InstanceVolumes.hasExclusive(applicationId))) {
             new InstanceService().deploy(retiredId);

@@ -66,7 +66,7 @@ final class HohenheimAppPartTools {
             .flag(KEEP, HohenheimTools.words("mcp_split_keep"))
             .flag(UNDO, HohenheimTools.words("mcp_split_undo"))
             .route(VolumeOperations.SPLIT, null, KEEP, "false", UNDO, "false")
-            .route(VolumeOperations.KEEP_SPLIT, HohenheimMcpAnswers::said, KEEP, "true", UNDO, "false")
+            .route(VolumeOperations.KEEP_SPLIT, null, KEEP, "true", UNDO, "false")
             .route(VolumeOperations.UNDO_SPLIT, null, KEEP, "false", UNDO, "true")
             .build();
         // A config file has no code: its owner's code (an app, a template or a stack service) and its path name it.

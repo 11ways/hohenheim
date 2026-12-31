@@ -485,7 +485,7 @@ public final class PrivilegedHelper {
 
         /**
          * {@code <path> <below> <target> probe|fill <copy>|take [mirror]|back|clear}: a folder inside a volume becomes
-         * the volume {@code target}, its files' data shared and never copied (since 87).
+         * the volume {@code target}: its files' data shared on one area and never copied, a copy on another (since 87).
          */
         VOLUME_SPLIT("volume-split", 87, false, true),
 

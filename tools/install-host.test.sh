@@ -602,14 +602,21 @@ status 0"
             "$(split_step fill "$SPLIT_ROOT/.snapshots/7/data-held")" "status 0"
         expect "with the folder's own mode" "$(stat -c %a "$SPLIT_ROOT/7/content")" "750"
         rm "$SPLIT_OLD/aa/half"
+        # A copy the restart of a machine cut off: shorter, and newer than its file.
+        head -c 500 "$SPLIT_OLD/aa/one" > "$SPLIT_ROOT/7/content/aa/one.cut"
+        mv "$SPLIT_ROOT/7/content/aa/one.cut" "$SPLIT_ROOT/7/content/aa/one"
         echo two > "$SPLIT_OLD/two words"
         expect "what is new is taken" "$(split_step take mirror)" "status 0"
         expect "and what went is gone" "[$(split_files "$SPLIT_ROOT/7/content")]" "[./aa/one ./two words ]"
+        expect "a file a copy was cut off in is whole" \
+            "$(cmp "$SPLIT_OLD/aa/one" "$SPLIT_ROOT/7/content/aa/one" && echo same)" "same"
         echo three > "$SPLIT_ROOT/7/content/three"
         echo damaged > "$SPLIT_ROOT/7/content/two words"
         expect "a way back gets what only the volume has" "$(split_step back)" "status 0"
         expect "and keeps its own files" "$(cat "$SPLIT_OLD/three" "$SPLIT_OLD/two words")" "three
 two"
+        expect "leaving nothing beside the folder" "[$(ls -A "$SPLIT_ROOT/7/data")]" "[content]"
+        expect "with the folder's own mode still" "$(stat -c %a "$SPLIT_OLD")" "750"
         expect "a listing of the folder inside" \
             "$(apart "$SPLIT_HELPER" volume-fixed "$SPLIT_ROOT/7/data" list content/sha256 | tr '\0' ' ')" "./aa/one"
         expect "the old folder is emptied" "$(split_step clear)" "status 0"

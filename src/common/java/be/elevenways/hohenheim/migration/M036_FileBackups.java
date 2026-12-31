@@ -56,6 +56,7 @@ public final class M036_FileBackups extends HohenheimMigration {
             table.addColumn("name", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
             table.addColumn("from_name", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
             table.addColumn("below", ColumnType.STRING, column -> column.nullable(false).maxLength(1000));
+            table.addColumn("area_root", ColumnType.STRING, column -> column.nullable(true).maxLength(1000));
             table.addColumn("used", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
             table.addColumn("serves_since", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("files", ColumnType.INTEGER, column -> column.nullable(true));

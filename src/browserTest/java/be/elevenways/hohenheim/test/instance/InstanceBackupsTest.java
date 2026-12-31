@@ -3835,10 +3835,12 @@ class InstanceBackupsTest {
             write(album.resolve("empty"), "");
             int firstPhotos = backups.backupNow(liveId, targetId, target);
             write(album.resolve("2026/12/cc33"), "third photo");
+            //     A second name of a file is a file of its own there, never a link the archive's reader leaves out.
+            Files.createLink(album.resolve("2026/12/cc33-again"), album.resolve("2026/12/cc33"));
             int secondPhotos = backups.backupNow(liveId, targetId, target);
             assertThat(List.of(photosSent(firstPhotos), photosSent(secondPhotos)))
                 .as("step 7b: THE ASSERTION, files held, sent, gone and changed of each night")
-                .containsExactly("3 3 0 0", "4 1 0 0");
+                .containsExactly("3 3 0 0", "5 2 0 0");
             assertThat(InstanceBackupModel.notKeptOf(Models.get(InstanceBackupModel.class)
                 .findById(secondPhotos))).as("step 7b: photos is not said to be left out")
                 .containsExactly("cache");
@@ -3848,7 +3850,7 @@ class InstanceBackupsTest {
             Files.delete(album.resolve("2026/12/bb22"));
             write(album.resolve("2026/12/dd44"), "fourth photo");
             assertThat(photosSent(backups.backupNow(liveId, targetId, target)))
-                .as("step 7b: THE ASSERTION, one gone and one changed are said").isEqualTo("4 2 1 1");
+                .as("step 7b: THE ASSERTION, one gone and one changed are said").isEqualTo("5 2 1 1");
             backups.restoreInPlace(secondPhotos, "photos", () -> { });
             assertThat(List.of(Files.readString(album.resolve("2026/12/aa11")),
                     Files.readString(album.resolve("2026/12/bb22")),
@@ -3862,10 +3864,11 @@ class InstanceBackupsTest {
                 InstanceVolumes.hostPathOrPlacement(withPhotos, "photos"));
             assertThat(List.of(Files.readString(album2.resolve("2026/12/aa11")),
                     Files.readString(album2.resolve("2026/12/cc33")),
+                    Files.readString(album2.resolve("2026/12/cc33-again")),
                     Files.exists(album2.resolve("2026/12/dd44")), Files.size(album2.resolve("empty")),
                     InstanceVolumes.writeOnceFor(withPhotos).size()))
                 .as("step 7b: THE ASSERTION, the photos of that backup and no later one")
-                .containsExactly("first photo", "third photo", false, 0L, 1);
+                .containsExactly("first photo", "third photo", "third photo", false, 0L, 1);
             //     A move and a copy would lose them: refused in words. One object missing refuses the restore.
             assertThat(Objects.requireNonNull(InstanceBackups.moveRefusal(Models.get(InstanceModel.class)
                 .findById(liveId))).key()).as("step 7b: no move without them")

@@ -161,16 +161,22 @@ public final class VolumeOperations {
     public static final StringField SPLIT_NAME = StringField.builder("name")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_name"))
         .help(HohenheimMicrocopy.HELP.of("volume_name")).required().build();
-    public static final FormSpec SPLIT_FORM = FormSpec.builder().add(SPLIT_FOLDER).add(SPLIT_NAME).build();
+    /** The storage area the new volume goes to; left out, the one the folder lies on, where no file is copied. */
+    public static final StringField SPLIT_AREA = StringField.builder("area")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area"))
+        .help(HohenheimMicrocopy.HELP.of("split_area")).build();
+    public static final FormSpec SPLIT_FORM = FormSpec.builder().add(SPLIT_FOLDER).add(SPLIT_NAME).add(SPLIT_AREA)
+        .build();
 
-    public record SplitChoice(@Nullable String folder, @Nullable String name) {}
+    /** @param area the name or mount point of the storage area it goes to, null for the one the folder lies on */
+    public record SplitChoice(@Nullable String folder, @Nullable String name, @Nullable String area) {}
 
     private static final OperationInput<SplitChoice> SPLIT_INPUT = OperationInput.of(SPLIT_FORM, SplitChoice.class,
-        values -> new SplitChoice(values.get(SPLIT_FOLDER), values.get(SPLIT_NAME)));
+        values -> new SplitChoice(values.get(SPLIT_FOLDER), values.get(SPLIT_NAME), values.get(SPLIT_AREA)));
 
     /**
-     * Makes a folder inside a volume a volume of its own beside it, whose files never change, and serves the app from
-     * it; the folder stays as the way back until {@link #KEEP_SPLIT} or {@link #UNDO_SPLIT}.
+     * Makes a folder inside a volume a volume of its own, whose files never change, and serves the app from it; the
+     * folder stays as the way back until {@link #KEEP_SPLIT} or {@link #UNDO_SPLIT}.
      */
     public static final Operation<Row, SplitChoice, Void> SPLIT = Operation.declare(HohenheimIds.id("split_volume"))
         .happened(OperationSentences.of("split_volume"))
@@ -196,7 +202,7 @@ public final class VolumeOperations {
         SplitKept.class, values -> new SplitKept(Boolean.TRUE.equals(values.get(DROP_MISSING))));
 
     /** The split volume is good: the folder it came from is compared with it and emptied. */
-    public static final Operation<Row, SplitKept, Microcopy> KEEP_SPLIT =
+    public static final Operation<Row, SplitKept, Void> KEEP_SPLIT =
             Operation.declare(HohenheimIds.id("keep_split_volume"))
         .happened(OperationSentences.of("keep_split_volume"))
         .label(HohenheimMicrocopy.INSTANCE_VOLUME.of("split_keep"))
@@ -204,11 +210,25 @@ public final class VolumeOperations {
         .icon(Icon.of("check")).one(SUBJECT)
         .gate(HohenheimSources.OPERATOR)
         .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE)
-        .input(KEEP_SPLIT_INPUT).result(Microcopy.class)
-        .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION)).register();
+        .input(KEEP_SPLIT_INPUT)
+        .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .background(OperationSteps.of(OperationSteps.step("keep",
+            HohenheimMicrocopy.INSTANCE_VOLUME.of("split_keep_step"))))
+        .register();
+
+    /** Consent to files changed in the new volume going with it. */
+    public static final BooleanField DROP_CHANGED = BooleanField.builder("drop_changed")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("drop_changed"))
+        .help(HohenheimMicrocopy.HELP.of("drop_changed")).build();
+    public static final FormSpec UNDO_SPLIT_FORM = FormSpec.builder().add(DROP_CHANGED).build();
+
+    public record SplitUndone(boolean drop_changed) {}
+
+    private static final OperationInput<SplitUndone> UNDO_SPLIT_INPUT = OperationInput.of(UNDO_SPLIT_FORM,
+        SplitUndone.class, values -> new SplitUndone(Boolean.TRUE.equals(values.get(DROP_CHANGED))));
 
     /** Takes a split back: the app is served from the folder again and the volume goes. */
-    public static final Operation<Row, Void, Void> UNDO_SPLIT =
+    public static final Operation<Row, SplitUndone, Void> UNDO_SPLIT =
             Operation.declare(HohenheimIds.id("undo_split_volume"))
         .happened(OperationSentences.of("undo_split_volume"))
         .label(HohenheimMicrocopy.INSTANCE_VOLUME.of("split_undo"))
@@ -216,7 +236,7 @@ public final class VolumeOperations {
         .icon(Icon.of("clock-rotate-left")).one(SUBJECT)
         .gate(HohenheimSources.OPERATOR)
         .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE)
-        .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .input(UNDO_SPLIT_INPUT).command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION))
         .background(OperationSteps.of(OperationSteps.step("undo",
             HohenheimMicrocopy.INSTANCE_VOLUME.of("split_undo_step"))))
         .register();

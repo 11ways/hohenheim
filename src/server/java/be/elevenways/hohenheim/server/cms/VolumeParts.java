@@ -368,8 +368,7 @@ public final class VolumeParts {
             PanelAction.<Row, Void>placesRun(VolumeOperations.SPLIT, ActionPlacement.ROW).inlineInRow(false)
                 .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_VOLUME.of("split"),
                     HohenheimMicrocopy.INSTANCE_VOLUME.of("split_confirm"), ActionStyle.PRIMARY)).build(),
-            PanelAction.<Row, Microcopy>places(VolumeOperations.KEEP_SPLIT, ActionPlacement.ROW,
-                (context, said) -> CmsActionResult.refreshWithToast(said)).inlineInRow(false)
+            PanelAction.<Row, Void>placesRun(VolumeOperations.KEEP_SPLIT, ActionPlacement.ROW).inlineInRow(false)
                 .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_VOLUME.of("split_keep"),
                     HohenheimMicrocopy.INSTANCE_VOLUME.of("split_keep_confirm"), ActionStyle.DESTRUCTIVE)).build(),
             PanelAction.<Row, Void>placesRun(VolumeOperations.UNDO_SPLIT, ActionPlacement.ROW).inlineInRow(false)
