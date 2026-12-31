@@ -29311,6 +29311,7 @@
   "script_not_restored": {"text": "Not everything was put back. What was, is in {$first}.", "scope": "computer_backups"},
   "script_restored": {"text": "Put back in {$first}", "scope": "computer_backups"},
   "script_help_back": {"text": "{$first} list                       every backup there is\n{$second} restore 2026-12-27 [PATH]   puts files back beside the ones that are there; open instead shows the backup as a folder", "scope": "computer_backups"},
+  "script_key_unsure": {"text": "The answer of Hohenheim did not arrive, so it is not known whether it took the key. Make a new line; nothing is lost.", "scope": "computer_backups"},
   "script_signed_in_only": {"text": "This system runs it only while you are signed in.", "scope": "computer_backups"},
   "script_no_timer": {"text": "Nothing on this system runs it by itself. Have this run every hour: {$first}", "scope": "computer_backups"},
   "script_no_answer": {"text": "{$first} did not answer. This computer tries again in an hour.", "scope": "computer_backups"},

@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -161,20 +162,25 @@ public final class ComputerConnectLinks {
             .where(BackupConnectLinkModel.OPENED_AT.gt(Now.instant().minus(WORKS_FOR))).first();
         Row place = link == null ? null
             : Models.get(InstanceModel.class).findById(link.get(BackupConnectLinkModel.INSTANCE_ID));
-        if (place == null || links.find().where(BackupConnectLinkModel.ID.eq(link.get(BackupConnectLinkModel.ID)))
-                .where(BackupConnectLinkModel.CLAIM_HASH.isNotNull()).assign(BackupConnectLinkModel.CLAIM_HASH, null)
-                .updateAll() != 1) {
+        if (place == null) {
             return false;
         }
+        AtomicBoolean taken = new AtomicBoolean();
         try {
-            ComputerBackups.connect(place, link.get(BackupConnectLinkModel.MADE_BY), publicKey, true);
+            // In one: a new line made meanwhile removes this one before its key is there, or not at all.
+            links.getResolvedDatasource().withTransaction(tx -> {
+                if (links.find().where(BackupConnectLinkModel.ID.eq(link.get(BackupConnectLinkModel.ID)))
+                        .where(BackupConnectLinkModel.CLAIM_HASH.isNotNull())
+                        .assign(BackupConnectLinkModel.CLAIM_HASH, null)
+                        .assign(BackupConnectLinkModel.KEY_AT, Now.instant()).updateAll() == 1) {
+                    ComputerBackups.connect(place, link.get(BackupConnectLinkModel.MADE_BY), publicKey, true);
+                    taken.set(true);
+                }
+            });
         } catch (Violations refused) {
             return false;
         }
-        link = links.findById(link.get(BackupConnectLinkModel.ID));
-        link.set(BackupConnectLinkModel.KEY_AT, Now.instant());
-        links.save(link);
-        return true;
+        return taken.get();
     }
 
     /** Records that the computer of a place said its passphrase was saved. */

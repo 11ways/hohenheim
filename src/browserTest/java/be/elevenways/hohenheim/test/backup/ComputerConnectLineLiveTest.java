@@ -93,7 +93,9 @@ class ComputerConnectLineLiveTest {
             Row app = Models.get(InstanceModel.class).createEmptyRow();
             app.set(InstanceModel.NAME, "Jelle's ThinkPad; echo 100% $HOME");
             app.set(InstanceModel.KIND, ComputerBackupsKind.ID.toString());
-            app.set(InstanceModel.SETTINGS, Map.of(ComputerBackupsKind.SIZE_LIMIT_GB.getName(), 1));
+            app.set(InstanceModel.SETTINGS, Map.of(ComputerBackupsKind.SIZE_LIMIT_GB.getName(), 1,
+                ComputerBackupsKind.SCOPE.getName(), "folders", ComputerBackupsKind.FOLDERS.getName(),
+                "~/files\n/root/note\n/root/odd [1]*'s"));
             Models.get(InstanceModel.class).save(app);
             this.place = app.get(InstanceModel.ID);
             new InstanceService().deploy(this.place);
@@ -102,7 +104,8 @@ class ComputerConnectLineLiveTest {
             UUID owner = ApiSupport.user("pasted-" + COMPUTER + "@hohenheim.local", "Jelle");
             assertThat(run(List.of("docker", "run", "-d", "--init", "--name", COMPUTER, "--network", "host", "-e",
                 "HOME=/root", "--entrypoint", "sleep", image, "600")).code()).as("the computer").isZero();
-            this.on("mkdir /root/files && head -c 3000000 /dev/urandom > /root/files/photos && echo a > /root/note");
+            this.on("mkdir /root/files && head -c 3000000 /dev/urandom > /root/files/photos && echo a > /root/note"
+                + " && mkdir \"/root/odd [1]*'s\" && echo b > \"/root/odd [1]*'s/inside\"");
 
             // 1. The line works for whoever may connect the computer, and is shown to nobody else.
             String line = ComputerConnectLinks.make(app, owner);
@@ -123,7 +126,8 @@ class ComputerConnectLineLiveTest {
             Row first = this.connections().getLast();
             assertThat(first.get(BackupConnectionModel.OUTCOME)).as("step 2: arrived").isEqualTo("served");
             assertThat(first.get(BackupConnectionModel.TOLD)).as("step 2: told").isEqualTo("finished");
-            assertThat(first.get(BackupConnectionModel.TOLD_FILES)).as("step 2: how many").isGreaterThanOrEqualTo(2L);
+            assertThat(first.get(BackupConnectionModel.TOLD_FILES)).as("step 2: the folders, by their own names")
+                .isEqualTo(3L);
             assertThat(this.lastBackup()).as("step 2: it counts").isEqualTo(first.get(BackupConnectionModel.ENDED_AT));
             assertThat(this.on("cat /etc/hohenheim-backup/settings").said()).as("step 2: nothing left that opens")
                 .doesNotContain("CLAIM");

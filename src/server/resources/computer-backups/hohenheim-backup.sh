@@ -232,7 +232,8 @@ borg_ready() {
 
 # Whoever sits at it sees how far it is; nobody there, and what Borg says of a file it could not read is kept.
 run_borg() {
-    set -- create --json --exclude-caches --compression auto,zstd --exclude "pp:$CONF"
+    set -- create --json --exclude-caches --compression auto,zstd --exclude "pp:$CONF" \
+        --exclude "sh:$CONF.before-*"
     if [ -t 2 ]; then
         set -- "$@" --progress
     fi
@@ -258,9 +259,12 @@ run_borg() {
             old=$IFS
             IFS='
 '
+            # A folder's name is that name, whatever * or [ stands in it.
+            set -f
             for each in $FOLDERS; do
                 set -- "$@" "$(expanded "$each")"
             done
+            set +f
             IFS=$old ;;
         *)
             set -- "$@" "$HOME" --exclude "pp:$HOME/.cache" --exclude "pp:$HOME/.local/share/Trash" \
@@ -318,13 +322,14 @@ back_up() {
     files=$(sed -n 's/.*"nfiles": *\([0-9][0-9]*\).*/\1/p' "$WORK/told" | head -n 1)
     tell "$word" "files=$files" "seconds=$seconds" "code=$status"
     heard=$?
+    # Told without seen is no backup: it is made again.
+    [ "$word" = failed ] || [ "$heard" -eq 0 ] || word=unseen
     echo "$(date +%s) $word ${files:-0}" >"$CONF/result"
     if [ "$word" = failed ]; then
         say "$SAY_FAILED" "$status" >&2
         return 1
     fi
-    if [ "$heard" -ne 0 ]; then
-        # Told without seen is no backup: it is made again.
+    if [ "$word" = unseen ]; then
         say "$SAY_NOT_SEEN" >&2
         return 1
     fi
@@ -447,9 +452,11 @@ setup() {
         old=$IFS
         IFS='
 '
+        set -f
         for each in $FOLDERS; do
             [ -e "$(expanded "$each")" ] || stop "$SAY_NO_FOLDER" "$each"
         done
+        set +f
         IFS=$old
     fi
     if [ -f "$CONF/settings" ] && ! grep -qxF "PLACE='$PLACE'" "$CONF/settings"; then
@@ -463,8 +470,14 @@ setup() {
     rm -f "$WORK/key" "$WORK/key.pub"
     ssh-keygen -q -t ed25519 -N '' -C "hohenheim-backup" -f "$WORK/key" || exit 1
     printf '%s' "$CLAIM" >"$WORK/claim"
-    curl -fsS --data-urlencode "claim@$WORK/claim" --data-urlencode "public_key@$WORK/key.pub" "$PANEL/connect" \
-        >/dev/null || stop "$SAY_KEY_REFUSED"
+    answered=$(curl -sS -o /dev/null -w '%{http_code}' --data-urlencode "claim@$WORK/claim" \
+        --data-urlencode "public_key@$WORK/key.pub" "$PANEL/connect")
+    case $answered in
+        200) ;;
+        403) stop "$SAY_KEY_REFUSED" ;;
+        # It may have the key or not: a new line ends whichever the place has.
+        *) stop "$SAY_KEY_UNSURE" ;;
+    esac
     mv "$WORK/key" "$CONF/key"
     mv "$WORK/key.pub" "$CONF/key.pub"
     rm -f "$CONF/ended"
@@ -602,6 +615,7 @@ status_now() {
         case $word in
             finished) say "$SAY_LAST_FINISHED" "$at" "$files" ;;
             unread) say "$SAY_LAST_UNREAD" "$at" "$files" ;;
+            unseen) say "$SAY_NOT_SEEN" ;;
             *) say "$SAY_LAST_FAILED" "$at"; cat "$CONF/log" 2>/dev/null ;;
         esac
     else

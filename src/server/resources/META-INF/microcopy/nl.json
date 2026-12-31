@@ -29311,6 +29311,7 @@
   "script_not_restored": {"text": "Niet alles is teruggezet. Wat wel, staat in {$first}.", "scope": "computer_backups"},
   "script_restored": {"text": "Teruggezet in {$first}", "scope": "computer_backups"},
   "script_help_back": {"text": "{$first} list                       alle back-ups\n{$second} restore 2026-12-27 [PAD]    zet bestanden terug naast de huidige; met open zie je de back-up als map", "scope": "computer_backups"},
+  "script_key_unsure": {"text": "Het antwoord van Hohenheim kwam niet aan, dus het is niet bekend of het de sleutel aannam. Maak een nieuwe regel; er is niets verloren.", "scope": "computer_backups"},
   "script_signed_in_only": {"text": "Dit systeem voert het alleen uit terwijl je aangemeld bent.", "scope": "computer_backups"},
   "script_no_timer": {"text": "Niets op dit systeem voert het vanzelf uit. Laat dit elk uur uitvoeren: {$first}", "scope": "computer_backups"},
   "script_no_answer": {"text": "{$first} antwoordde niet. Deze computer probeert het over een uur opnieuw.", "scope": "computer_backups"},
