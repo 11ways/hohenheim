@@ -11416,9 +11416,10 @@ case "$verb" in
                 systemctl disable --now --quiet "$SSH_RECORDING_UNIT" 2>/dev/null || true
                 ! systemctl is-active --quiet "$SSH_RECORDING_UNIT" || refuse "the SSH recording did not stop"
                 rm -f -- "$SSH_RECORDING_UNIT_FILE"
-                rm -rf -- "$SSH_RECORDING_CONFIG" "$SSH_RECORDING_RUN"
                 systemctl daemon-reload
             fi
+            rm -rf -- "$SSH_RECORDING_CONFIG" "$SSH_RECORDING_RUN"
+            rm -f -- "$SSH_RECORDING_SPOOL"
             echo 'recording off'
             exit 0
         fi

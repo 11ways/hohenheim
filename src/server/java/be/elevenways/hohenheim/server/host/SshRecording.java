@@ -107,14 +107,14 @@ public final class SshRecording {
         }
         HostShell shell = HostShell.forHost(server);
         boolean ran = before != null && before != Standing.OFF;
-        Standing now = asked(server, shell, wanted ? "on" : "off", ran);
+        Standing now = answered(server, shell, wanted ? "on" : "off", ran);
         if (now == Standing.MISSING && (installedAt == null || !at.isBefore(installedAt.plus(INSTALL_AGAIN)))) {
             installedAt = at;
             ServerProgramInstall.Done done = ServerProgramInstall.run(shell, List.of(ServerPrograms.AUDITD.command()));
-            now = done.complete() ? asked(server, shell, "on", ran) : now;
+            now = done.complete() ? answered(server, shell, "on", ran) : now;
         }
-        if (Thread.currentThread().isInterrupted()) {
-            return;
+        if (now == null || Thread.currentThread().isInterrupted()) {
+            return;   // the helper did not answer: how it stands is not known, and what is written is read on
         }
         if (now == Standing.ON || now == Standing.AGAIN || now == Standing.LOST) {
             SshRecorder.INSTANCE.start();
@@ -124,14 +124,22 @@ public final class SshRecording {
         SshRecords.INSTANCE.stands(now);
     }
 
-    private static @NonNull Standing asked(@NonNull Row server, @NonNull HostShell shell, @NonNull String verb,
+    /** @return how it stands, asked once more where the change itself was not answered; null for not known */
+    private static @Nullable Standing answered(@NonNull Row server, @NonNull HostShell shell, @NonNull String verb,
+                                               boolean ran) {
+        Standing said = asked(server, shell, verb, ran);
+        Standing left = said == null ? asked(server, shell, "state", ran) : said;
+        return said == null && verb.equals("on") && left == Standing.OFF ? Standing.STOPPED : left;
+    }
+
+    private static @Nullable Standing asked(@NonNull Row server, @NonNull HostShell shell, @NonNull String verb,
                                            boolean ran) {
         HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell, VERB, verb), ASK_SECONDS);
         HelperRefusals.heard(server, VERB, result.ok() ? null : result.text());
         Standing said = result.ok() ? standingIn(result.text()) : null;
         if (said == null) {
             Blast.log("SSH RECORDING:", PrivilegedHelper.saidBy(result.text()));
-            return Standing.STOPPED;
+            return null;
         }
         boolean dropped = SshRecords.INSTANCE.dropped(droppedIn(result.text()), ran);
         return dropped && said == Standing.ON ? Standing.LOST : said;

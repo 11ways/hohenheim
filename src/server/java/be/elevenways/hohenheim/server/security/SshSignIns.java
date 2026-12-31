@@ -279,7 +279,7 @@ public final class SshSignIns {
         Set<News> news = before.newsOf(arrival, place);
         if (news.isEmpty()) {
             this.memory = before.with(arrival, place);
-            SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), "", keyName(arrival.signIn()), again);
+            record(arrival, "", again);
             if (!Now.instant().isBefore(this.keptAt.plus(KEEP_EVERY))) {
                 this.keep();
             }
@@ -293,9 +293,18 @@ public final class SshSignIns {
         }
         this.memory = before.with(arrival, place);
         this.keep();
-        SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), wordsOf(news), keyName(arrival.signIn()), again);
+        record(arrival, wordsOf(news), again);
         if (server != null && HohenheimSettings.isOn(HohenheimSettings.Security.SSH_SIGN_INS_TOLD)) {
             tell(server, arrival, news, before, keys);
+        }
+    }
+
+    /** Puts it in the list; what goes wrong there keeps nobody from being told. */
+    private static void record(@NonNull Arrival arrival, @NonNull String news, boolean again) {
+        try {
+            SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), news, keyName(arrival.signIn()), again);
+        } catch (RuntimeException unkept) {
+            Blast.log("SSH SIGN-INS: a sign-in could not be put in the list -", unkept.getMessage());
         }
     }
 

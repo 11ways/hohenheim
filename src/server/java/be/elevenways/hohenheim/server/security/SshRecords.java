@@ -85,6 +85,8 @@ public final class SshRecords {
     /** The most different programs of one sign-in kept with their text a day; more are counted. */
     static final int MOST_A_DAY = 20_000;
     private static final int LONGEST = 4_000;
+    /** What fits its column, here and at the keeper: a longer one would be refused there, with all that comes after it. */
+    private static final int LONGEST_NAME = 255;
     private static final Duration WAITS = Duration.ofSeconds(1);
     private static final int MOST_LOGGED = 1_000;
     private static final Duration SECRETS_KEPT = Duration.ofMinutes(5);
@@ -165,7 +167,7 @@ public final class SshRecords {
             row = this.fresh(signIn.account(), signIn.connection().ip(), signIn.process(), at);
         }
         row.set(SshSignInModel.WAY, signIn.key());
-        row.set(SshSignInModel.KEY_NAME, keyName);
+        row.set(SshSignInModel.KEY_NAME, keyName == null ? null : keyName.substring(0, Math.min(keyName.length(), LONGEST_NAME)));
         row.set(SshSignInModel.NEWS, news);
         this.saveOwn(row);
         this.logged.set(signIn.process(), row.get(SshSignInModel.ID));
@@ -312,7 +314,7 @@ public final class SshRecords {
             case AuditTrail.Changed changed -> {
                 signIn.set(SshSignInModel.FILES, signIn.get(SshSignInModel.FILES) + 1);
                 this.program(signIn, changed.key().equals(AuditTrail.STARTS) ? Kind.STARTS : Kind.WAY_IN,
-                    this.accountOf(changed.user()), ArgumentMask.text(changed.path()), changed.at(), programs);
+                    this.accountOf(changed.user()), ArgumentMask.text(this.withoutKnown(changed.path())), changed.at(), programs);
             }
             case AuditTrail.Switched switched -> this.program(signIn, Kind.SWITCHED, "", "", switched.at(), programs);
             case AuditTrail.Entering ignored -> { }
@@ -412,12 +414,7 @@ public final class SshRecords {
 
     /** @return the program and its arguments as one line, everything secret in it blanked */
     @NonNull String blanked(@NonNull List<String> arguments) {
-        KnownValueRedactor known = this.secrets();
-        List<String> without = new ArrayList<>();
-        for (String argument : arguments) {
-            without.add(Objects.requireNonNullElse(known.redactUncut(argument), "")
-                .replace(KnownValueRedactor.PLACEHOLDER, ArgumentMask.MASKED));
-        }
+        List<String> without = arguments.stream().map(this::withoutKnown).toList();
         StringBuilder line = new StringBuilder();
         for (String argument : ArgumentMask.mask(without)) {
             line.append(line.isEmpty() ? "" : " ").append(PLAIN.matcher(argument).matches() ? argument
@@ -427,6 +424,11 @@ public final class SshRecords {
             }
         }
         return line.toString();
+    }
+
+    private @NonNull String withoutKnown(@NonNull String text) {
+        return Objects.requireNonNullElse(this.secrets().redactUncut(text), "")
+            .replace(KnownValueRedactor.PLACEHOLDER, ArgumentMask.MASKED);
     }
 
     private @NonNull KnownValueRedactor secrets() {
@@ -607,8 +609,13 @@ public final class SshRecords {
 
     // -- copies ------------------------------------------------------------------------------------------------------
 
-    /** Forgets all that was kept of a linked server, which is linked no longer. */
-    public synchronized void forget(@NonNull UUID server) {
+    /**
+     * Forgets all that was kept of a linked server, which is linked no longer.
+     *
+     * AIDEV-NOTE: without the lock of the writers: it runs inside the removal's own transaction, while they take the
+     * lock first and the database after it.
+     */
+    public void forget(@NonNull UUID server) {
         Models.get(SshProgramModel.class).find().where(SshProgramModel.SERVER_ID.eq(server)).delete();
         Models.get(SshSignInModel.class).find().where(SshSignInModel.SERVER_ID.eq(server)).delete();
         Models.get(SshRecorderModel.class).find().where(SshRecorderModel.SERVER_ID.eq(server)).delete();
@@ -663,6 +670,9 @@ public final class SshRecords {
                                   long have, @NonNull Standing standing) {
         UUID id = server.get(LinkedServerModel.ID);
         Models.get(SshSignInModel.class).getResolvedDatasource().inTransaction(() -> {
+            if (LinkedServers.byId(id) == null) {
+                return null;   // unlinked meanwhile, and forgotten
+            }
             SshSignInModel ofSignIns = Models.get(SshSignInModel.class);
             for (Row told : signIns) {
                 Row held = ofSignIns.find().where(SshSignInModel.ID.eq(told.get(SshSignInModel.ID))).first();
@@ -688,7 +698,14 @@ public final class SshRecords {
                 ofSignIns.save(kept);
             }
             SshProgramModel ofPrograms = Models.get(SshProgramModel.class);
+            Set<UUID> foreign = new HashSet<>();   // sign-ins of this server or of another one
+            ofSignIns.find().where(SshSignInModel.ID.in(programs.stream().map(told -> told.get(SshProgramModel.SIGN_IN_ID))
+                .distinct().toList())).all().stream().filter(row -> !id.equals(row.get(SshSignInModel.SERVER_ID)))
+                .forEach(row -> foreign.add(row.get(SshSignInModel.ID)));
             for (Row told : programs) {
+                if (foreign.contains(told.get(SshProgramModel.SIGN_IN_ID))) {
+                    continue;
+                }
                 Row held = ofPrograms.find().where(SshProgramModel.ID.eq(told.get(SshProgramModel.ID))).first();
                 if (held != null && !id.equals(held.get(SshProgramModel.SERVER_ID))) {
                     continue;

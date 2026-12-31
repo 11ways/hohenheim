@@ -165,6 +165,14 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             assertThat(List.of(held.get(SshSignInModel.STARTED), held.get(SshSignInModel.ADDRESS))).as("step 6")
                 .containsExactly(6, "185.220.101.47");
             assertThat(find(signIn).get(SshSignInModel.SERVER_ID)).as("step 6").isNull();
+            Row foreign = Models.get(SshProgramModel.class).createEmptyRow();
+            for (var field : SshProgramModel.SCHEMA.getFields().values()) {
+                foreign.set(field.getName(), (Object) uname.get(field));
+            }
+            foreign.set(SshProgramModel.ID, be.elevenways.protoblast.common.util.Uuids.v7());
+            SshRecords.INSTANCE.copy(link, List.of(), List.of(foreign), 10, Standing.ON);
+            assertThat(Models.get(SshProgramModel.class).find().where(SshProgramModel.SERVER_ID.isNotNull()).all())
+                .as("step 6: nor put under a sign-in here").isEmpty();
             assertThat(SshRecords.recorder(link.get(LinkedServerModel.ID)).get(SshRecorderModel.HAVE)).as("step 6").isEqualTo(10);
 
             // 7. The pages, in both languages at both widths.
