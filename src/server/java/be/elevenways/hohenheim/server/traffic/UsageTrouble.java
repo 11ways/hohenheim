@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
+import be.elevenways.hohenheim.server.host.SshKeys;
 import be.elevenways.hohenheim.server.host.SshPasswords;
 import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -375,6 +376,7 @@ public final class UsageTrouble {
         settlePenalties(server, at);
         // Its sshd made to refuse every password it asks for, where due; never stops the minute.
         settlePasswords(server, at);
+        settleKeys(server, at);
         settleGuard(server, at);
         AtomicReference<Judgement> judged = new AtomicReference<>();
         List<Finding> before = new ArrayList<>();
@@ -411,9 +413,12 @@ public final class UsageTrouble {
         settlePenalties(pass.copy(), at);
         settlePasswords(pass.copy(), at);
         settleGuard(pass.copy(), at);
+        Object keys = SshKeys.stateOf(pass.copy());
+        settleKeys(pass.copy(), at);
         if (Objects.equals(penalties, SshPenalties.stateOf(pass.copy()))
                 && Objects.equals(passwords, SshPasswords.stateOf(pass.copy()))
-                && Objects.equals(guard, MemoryGuard.stateOf(pass.copy()))) {
+                && Objects.equals(guard, MemoryGuard.stateOf(pass.copy()))
+                && Objects.equals(keys, SshKeys.stateOf(pass.copy()))) {
             return;
         }
         List<Finding> before = new ArrayList<>();
@@ -454,6 +459,15 @@ public final class UsageTrouble {
             MemoryGuard.settle(server, at);
         } catch (RuntimeException unasked) {
             Blast.log("MEMORY GUARD: could not settle", server.get(HostModel.NAME), "-", unasked);
+        }
+    }
+
+    /** Reads which keys open which account, where due; a machine that does not say never stops the minute. */
+    private static void settleKeys(@NonNull Row server, @NonNull Instant at) {
+        try {
+            SshKeys.settle(server, at);
+        } catch (RuntimeException unread) {
+            Blast.log("SSH KEYS: could not read those of", server.get(HostModel.NAME), "-", unread);
         }
     }
 

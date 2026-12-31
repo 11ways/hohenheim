@@ -205,7 +205,9 @@ public enum NotificationEvents {
      * WayOutWatch raises this ONCE per outage when nothing leaves through a network's way out while its app runs and
      * no restart Hohenheim may make brings it back, and again, under the same event, when something leaves again.
      */
-    WAY_OUT_SILENT("way_out_silent");
+    WAY_OUT_SILENT("way_out_silent"),
+    /** SshSignIns raises this for a sign-in over SSH with a key, from a place or on an account new to this server. */
+    SSH_SIGN_IN_NEW("ssh_sign_in_new");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

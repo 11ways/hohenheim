@@ -344,9 +344,15 @@ final class HohenheimHostTools {
             .code(HohenheimTools.words("mcp_code_host"))
             .route(DynamicDnsNameParts.WRITES.set(), HohenheimMcpAnswers::changed)
             .build();
+        // One of the SSH keys that open an account there named, by its fingerprint; the server's read lists them.
+        McpHostTool sshKeySet = McpCodeTool.builder("server_ssh_key_set",
+                HohenheimTools.words("mcp_tool_server_ssh_key_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .route(SystemOperations.NAME_SSH_KEY, HohenheimMcpAnswers::said)
+            .build();
         return List.of(hostSet, admission, trust, keyReset, areaSet, kerberosSet, poolSet, leftovers, programs, images,
             media, projectSet, personSet, linkedPeopleSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet,
-            purge, screenSet, brightnessSet, speedSet, speedRead, dyndnsSet, updatesSet,
+            purge, screenSet, brightnessSet, speedSet, speedRead, dyndnsSet, updatesSet, sshKeySet,
             updatesRead);
     }
 

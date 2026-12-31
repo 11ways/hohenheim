@@ -257,7 +257,7 @@ public final class HeldSetting {
     }
 
     /** @return an instant as it is kept, null for none or one unreadable */
-    static @Nullable Instant instant(@Nullable Object stored) {
+    public static @Nullable Instant instant(@Nullable Object stored) {
         if (stored == null) {
             return null;
         }

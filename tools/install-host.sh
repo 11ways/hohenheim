@@ -2371,7 +2371,7 @@ BACKUPS_FOLDER=.hohenheim-backups
 PLACES_FOLDER=.hohenheim-places
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=87
+HELPER_VERSION=88
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3941,6 +3941,7 @@ usage() {
     printf '       hohenheim-helper processor-boost set <way> on|off\n' >&2
     printf '       hohenheim-helper ssh-penalties write <range>[,<range>...]\n' >&2
     printf '       hohenheim-helper ssh-passwords write auto|on|off\n' >&2
+    printf '       hohenheim-helper ssh-keys\n' >&2
     printf '       hohenheim-helper memory-guard write on|off <after> < apps | state <after>\n' >&2
     printf '       hohenheim-helper area-look <root> [<volume>...]\n' >&2
     printf '       hohenheim-helper reset-reason\n' >&2
@@ -4466,6 +4467,9 @@ SSH_PASSWORDS_SERVICE=hohenheim-sshd
 SSH_PASSWORDS_PAM=/etc/pam.d/hohenheim-sshd
 SSH_PASSWORDS_REFUSES='auth [auth_err=die cred_err=ignore default=die] pam_deny.so'
 SSH_PASSWORDS_LOCK=/run/hohenheim-ssh-passwords.lock
+# The fingerprints of the keys ssh-passwords proved with since the machine started (since 88), one a line: ssh-keys says
+# them, so that whoever reads the sign-ins knows these for the helper's own.
+SSH_PROOFS=/run/hohenheim-ssh-proofs
 # While a change is on its way: the folder what stood is kept in, whether sshd was told of it, and the proof's own
 # folder, key, account and the one file that lets its key in.
 SSH_KEPT=""
@@ -4479,6 +4483,33 @@ SSH_PROOF_SAID=""
 ssh_passwords_alone() {
     exec 9> "$SSH_PASSWORDS_LOCK"
     flock -w 60 9 || refuse "another change of sshd works on this machine now; nothing was done"
+}
+
+# One line for each key that opens the account $1 by its file $2: "key <account> <fingerprint> <type> <whole|limited>
+# <when the file last changed, seconds since 1970> <the key's own comment>". A key with options of its own is limited.
+# AIDEV-NOTE: the file is its account's own, so what is in it is anybody's text: read as sshd does, through links, for
+# at most 5 seconds and 1 MB, and only what ssh-keygen takes for a public key is said, never a line itself.
+ssh_keys_in() {
+    local line said print kind comment changed limited
+    changed="$(stat -L -c %Y -- "$2")" || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "$line" in ''|'#'*) continue ;; esac
+        said="$(printf '%s\n' "$line" | timeout 5 ssh-keygen -lf - 2>/dev/null)" || continue
+        said="$(printf '%s' "${said%%$'\n'*}" | tr -d '\000-\037\177')"
+        print="${said#* }"
+        print="${print%% *}"
+        case "$print" in SHA256:*) ;; *) continue ;; esac
+        kind="${said##*\(}"
+        # What follows the key itself, never ssh-keygen's word for it: where nothing does, that is the options, whose
+        # command may hold anything.
+        comment=""
+        ! [[ " $line" =~ ^.*[[:space:]]AAAA[A-Za-z0-9+/=]{40,}[[:space:]]+(.*)$ ]] || comment="${BASH_REMATCH[1]}"
+        comment="$(printf '%s' "$comment" | tr -d '\000-\037\177')"
+        limited=limited
+        case "$line" in ssh-*|ecdsa-*|sk-*) limited=whole ;; esac
+        printf 'key %s %s %s %s %s %s\n' "$1" "$print" "${kind%\)}" "$limited" "$changed" "${comment:0:120}"
+    done < <(timeout 5 head -c 1048576 -- "$2" 2>/dev/null | tr -d '\000')
 }
 
 ssh_passwords_text() {
@@ -4572,6 +4603,9 @@ ssh_passwords_prove() {
     SSH_PROOF="$(mktemp -d /run/hohenheim-ssh-proof.XXXXXX)" || refuse "no folder for a key could be made; nothing was written"
     ssh-keygen -q -t ed25519 -N '' -C "$mark" -f "$SSH_PROOF/key" </dev/null >/dev/null 2>&1 \
         || refuse "no key could be made to prove that one still gets in; nothing was written"
+    # Written before it is tried, so no sign-in of it is ever read before its name stands here.
+    ssh-keygen -lf "$SSH_PROOF/key.pub" | cut -d ' ' -f 2 >> "$SSH_PROOFS" \
+        || refuse "the key to prove with could not be noted; nothing was written"
     SSH_PROOF_WORD="proof-${SSH_PROOF##*.}"
     listen="$(printf '%s\n' "$1" | sed -n 's/^listenaddress //p' | sort | head -n 1)"
     SSH_PROOF_PORT="${listen##*:}"
@@ -11137,6 +11171,36 @@ case "$verb" in
         else
             echo 'passwords unasked'
         fi
+        ;;
+    ssh-keys)
+        # Every key that opens an account here by the files sshd reads for it, read only (since 88): the lines of
+        # ssh_keys_in, "unread <account>" where sshd or a file did not answer, "also command" and "also certificates"
+        # where sshd lets in by more than files, "keys off" where it takes no key, "proof <fingerprint>" for each key
+        # ssh-passwords proved with, "read" last once every account was looked at, "sshd none" for a machine without.
+        # AIDEV-NOTE: an account without a shell is said too, as a key still opens its forwards.
+        [ $# -eq 0 ] || usage
+        if ! command -v sshd >/dev/null 2>&1; then
+            echo 'sshd none'
+            exit 0
+        fi
+        before="$(sshd_answers)" || refuse "sshd's configuration does not pass its own check: ${before##*$'\n'}"
+        ! printf '%s\n' "$before" | grep -qx 'pubkeyauthentication no' || echo 'keys off'
+        ! printf '%s\n' "$before" | grep -q '^authorizedkeyscommand [^n]' || echo 'also command'
+        ! printf '%s\n' "$before" | grep -q '^trustedusercakeys /' || echo 'also certificates'
+        while IFS=: read -r name _ _ _ _ home _; do
+            [ -n "$name" ] && [ -d "$home" ] || continue
+            files="$(sshd_answers -C "user=$name,host=localhost,addr=192.0.2.1" \
+                | sed -n 's/^authorizedkeysfile //p')" || { printf 'unread %s\n' "$name"; continue; }
+            for file in $files; do
+                file="${file//%h/$home}"
+                file="${file//%u/$name}"
+                case "$file" in none) continue ;; /*) ;; *) file="$home/$file" ;; esac
+                [ -f "$file" ] || continue
+                ssh_keys_in "$name" "$file" || printf 'unread %s\n' "$name"
+            done
+        done < <(getent passwd)
+        [ ! -f "$SSH_PROOFS" ] || sed 's/^/proof /' -- "$SSH_PROOFS"
+        echo 'read'
         ;;
     backups-own)
         # The backups folder of one storage area (BACKUPS_FOLDER), made when missing and given to the account sudo

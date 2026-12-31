@@ -1928,14 +1928,7 @@
     "text": "De bewaarde console-uitvoer kon nu niet gelezen worden.",
     "scope": "instance_console"
   },
-  "none": [
-    {"text": "Geen installatiestap", "scope": "install_state"},
-    {"text": "Geen", "scope": "crash_policy"},
-    {"text": "Geen", "scope": "volume_backend"},
-    {"text": "Geen certificaat", "scope": "site_domains"},
-    {"text": "Geen adres", "scope": "site_tls"},
-    {"text": "Een bestandssysteem dat geen map met een groottelimiet kan houden.", "scope": "volume_backend_description"}
-  ],
+  "none": [{"text": "Geen installatiestap", "scope": "install_state"}, {"text": "Geen", "scope": "crash_policy"}, {"text": "Geen", "scope": "volume_backend"}, {"text": "Geen certificaat", "scope": "site_domains"}, {"text": "Geen adres", "scope": "site_tls"}, {"text": "Een bestandssysteem dat geen map met een groottelimiet kan houden.", "scope": "volume_backend_description"}, {"text": "Geen account op deze server gaat open met een sleutel in een bestand.", "scope": "server_ssh_keys"}],
   "password": [
     {
       "text": "Wachtwoord",
@@ -2399,36 +2392,7 @@
     "text": "Opnieuw beginnen",
     "scope": "certificate_request"
   },
-  "name": [
-    {
-      "text": "Naam",
-      "scope": "certificate_request"
-    },
-    {
-      "text": "Naam",
-      "scope": "dev_sessions"
-    },
-    {
-      "text": "Naam",
-      "scope": "hohenheim_field"
-    },
-    {
-      "text": "Naam",
-      "scope": "spamservice_client"
-    },
-    {
-      "text": "Naam",
-      "scope": "spamservice_key"
-    },
-    {
-      "text": "Naam",
-      "scope": "instance_files"
-    },
-    {
-      "text": "App",
-      "scope": "app_list"
-    }
-  ],
+  "name": [{"text": "Naam", "scope": "certificate_request"}, {"text": "Naam", "scope": "dev_sessions"}, {"text": "Naam", "scope": "hohenheim_field"}, {"text": "Naam", "scope": "spamservice_client"}, {"text": "Naam", "scope": "spamservice_key"}, {"text": "Naam", "scope": "instance_files"}, {"text": "App", "scope": "app_list"}, {"text": "Naam", "scope": "server_ssh_keys"}],
   "name_placeholder": {
     "text": "Standaard het eerste domein",
     "scope": "certificate_request"
@@ -5594,10 +5558,7 @@
     "text": "Dag",
     "scope": "spamservice_event"
   },
-  "count": {
-    "text": "Aantal",
-    "scope": "spamservice_event"
-  },
+  "count": [{"text": "Aantal", "scope": "spamservice_event"}, {"text": "Aanmeldingen in 30 dagen", "scope": "server_ssh_keys"}],
   "first_at": {
     "text": "Eerst gezien",
     "scope": "spamservice_event"
@@ -8709,10 +8670,7 @@
     "scope": "instance"
   },
   "size": [{"text": "Grootte", "scope": "instance_files"}, {"text": "Grootte", "scope": "computer_backups"}],
-  "actions": {
-    "text": "Acties",
-    "scope": "instance_files"
-  },
+  "actions": [{"text": "Acties", "scope": "instance_files"}, {"text": "Acties", "scope": "server_ssh_keys"}],
   "up": {
     "text": "Een niveau omhoog",
     "scope": "instance_files"
@@ -10064,10 +10022,7 @@
     "text": "De huidige schijfstaat van deze app als voorbereide image op zijn host publiceren en er een sjabloon van maken? Een grote schijf publiceren kan enkele minuten duren.",
     "scope": "instance"
   },
-  "tab": {
-    "text": "Installatiemedia",
-    "scope": "server_media"
-  },
+  "tab": [{"text": "Installatiemedia", "scope": "server_media"}, {"text": "SSH-sleutels", "scope": "server_ssh_keys"}],
   "load_error": {
     "text": "De host antwoordde niet: {$reason}",
     "scope": "server_media"
@@ -11213,105 +11168,7 @@
     "text": "Je mag geen databases aanmaken",
     "scope": "violations"
   },
-  "page_title": [
-    {"text": "{$name} - Variabelen", "scope": "instance_variable"},
-    {
-      "text": "{$name} - Snelheid",
-      "scope": "speed"
-    },
-    {
-      "text": "{$name} - Netwerk",
-      "scope": "app_network"
-    },
-    {
-      "text": "{$name} - Apparaten",
-      "scope": "instance_device"
-    },
-    {
-      "text": "{$name} - Installatiemedia",
-      "scope": "server_media"
-    },
-    {
-      "text": "{$name} - Stappen",
-      "scope": "schedule_step"
-    },
-    {
-      "text": "{$name} - Zonebestand",
-      "scope": "dns_zone_file"
-    },
-    {
-      "text": "{$name} - Records",
-      "scope": "dns_zone_records"
-    },
-    {
-      "text": "{$name} - Dev-sessies",
-      "scope": "dev_sessions"
-    },
-    {
-      "text": "{$name} - Databases",
-      "scope": "site_databases"
-    },
-    {
-      "text": "{$name} herstellen",
-      "scope": "database_restore"
-    },
-    {
-      "text": "Sample {$name}",
-      "scope": "spamservice_sample"
-    },
-    {
-      "text": "{$name} - Uitrollen",
-      "scope": "deployments"
-    },
-    {
-      "text": "{$name} - Domeinen",
-      "scope": "site_domains"
-    },
-    {
-      "text": "{$name} - Toegangslog",
-      "scope": "access_log"
-    },
-    {
-      "text": "{$name} - Verkeer",
-      "scope": "traffic_screen"
-    },
-    {
-      "text": "{$name} - Vragen",
-      "scope": "dns_zone_queries"
-    },
-    {
-      "text": "{$name} - Migreren",
-      "scope": "instance_migrate"
-    },
-    {
-      "text": "Regels van {$name}",
-      "scope": "access_rule"
-    },
-    {
-      "text": "{$name} - Volumes",
-      "scope": "instance_volume"
-    },
-    {
-      "text": "{$name} - Databanken",
-      "scope": "instance_database"
-    },
-    {
-      "text": "{$name} - Deployments",
-      "scope": "instance_deployments"
-    },
-    {
-      "text": "{$name} - Wat het mag gebruiken",
-      "scope": "project"
-    },
-    {
-      "text": "{$name} - Lokaal netwerk",
-      "scope": "local_network"
-    },
-    {
-      "text": "{$name} - Een pool maken",
-      "scope": "disk_pool"
-    }
-  ],
+  "page_title": [{"text": "{$name} - Variabelen", "scope": "instance_variable"}, {"text": "{$name} - Snelheid", "scope": "speed"}, {"text": "{$name} - Netwerk", "scope": "app_network"}, {"text": "{$name} - Apparaten", "scope": "instance_device"}, {"text": "{$name} - Installatiemedia", "scope": "server_media"}, {"text": "{$name} - Stappen", "scope": "schedule_step"}, {"text": "{$name} - Zonebestand", "scope": "dns_zone_file"}, {"text": "{$name} - Records", "scope": "dns_zone_records"}, {"text": "{$name} - Dev-sessies", "scope": "dev_sessions"}, {"text": "{$name} - Databases", "scope": "site_databases"}, {"text": "{$name} herstellen", "scope": "database_restore"}, {"text": "Sample {$name}", "scope": "spamservice_sample"}, {"text": "{$name} - Uitrollen", "scope": "deployments"}, {"text": "{$name} - Domeinen", "scope": "site_domains"}, {"text": "{$name} - Toegangslog", "scope": "access_log"}, {"text": "{$name} - Verkeer", "scope": "traffic_screen"}, {"text": "{$name} - Vragen", "scope": "dns_zone_queries"}, {"text": "{$name} - Migreren", "scope": "instance_migrate"}, {"text": "Regels van {$name}", "scope": "access_rule"}, {"text": "{$name} - Volumes", "scope": "instance_volume"}, {"text": "{$name} - Databanken", "scope": "instance_database"}, {"text": "{$name} - Deployments", "scope": "instance_deployments"}, {"text": "{$name} - Wat het mag gebruiken", "scope": "project"}, {"text": "{$name} - Lokaal netwerk", "scope": "local_network"}, {"text": "{$name} - Een pool maken", "scope": "disk_pool"}, {"text": "SSH-sleutels van {$name}", "scope": "server_ssh_keys"}],
   "not_found_title": {
     "text": "Geen site geconfigureerd",
     "scope": "proxy_error"
@@ -11841,10 +11698,7 @@
     "text": "De host neemt op dit moment geen nieuwe apps aan. Open de host in het beheerpaneel en gebruik Controleren en toelaten.",
     "scope": "instance_overview"
   },
-  "used": {
-    "text": "Gebruikt",
-    "scope": "instance_overview"
-  },
+  "used": [{"text": "Gebruikt", "scope": "instance_overview"}, {"text": "Laatst gebruikt", "scope": "server_ssh_keys"}],
   "limit": {
     "text": "Limiet",
     "scope": "instance_overview"
@@ -12370,10 +12224,7 @@
     "text": "Regel toevoegen",
     "scope": "access_rule"
   },
-  "added": {
-    "text": "Regel toegevoegd",
-    "scope": "access_rule"
-  },
+  "added": [{"text": "Regel toegevoegd", "scope": "access_rule"}, {"text": "Toegevoegd", "scope": "server_ssh_keys"}],
   "unknown_type": {
     "text": "Dat is geen soort regel",
     "scope": "access_rule"
@@ -16105,6 +15956,8 @@
   "settings.hohenheim.security.spamhaus_drop_enabled.help": "Weigert de netwerken die volgens Spamhaus door criminelen overgenomen of uitgebaat worden (de gratis DROP-lijst, eenmaal per dag gelezen) nog voor ze iets proberen: elk pakket met nftables, anders bij de websites. Een netwerk met een adres van deze installatie, van een server die ze nodig heeft, van een leveringsnetwerk of van iemand die zich onlangs aanmeldde, wordt toegelaten.",
   "settings.hohenheim.security.ssh_watch_enabled.label": "SSH-bewaking",
   "settings.hohenheim.security.ssh_watch_enabled.help": "Volgt het lokale sshd-journaal op brute-forcepatronen en geeft ze door aan de dreigingsscore die ook hostnaamscanners verbant, waarvoor de servicegebruiker in de groep systemd-journal moet zitten.",
+  "settings.hohenheim.security.ssh_sign_ins_told.label": "Een nieuwe SSH-aanmelding melden",
+  "settings.hohenheim.security.ssh_sign_ins_told.help": "Een sleutel of plaats die nooit op deze server gezien is, of een account waar 90 dagen niemand zich aanmeldde, wordt meteen aan de beheerders gemeld. Wat gewoon is, leert Hohenheim eerst uit het logboek van de server. Vraagt de SSH-bewaking.",
   "settings.hohenheim.security.visitor_limit_at_once.label": "Verzoeken tegelijk per bezoeker",
   "settings.hohenheim.security.visitor_limit_at_once.help": "Een bezoeker is een IPv4-adres of een IPv6-/64, per adres apart geteld. Meer wacht op zijn beurt, in volgorde van aankomst; wat te lang wacht, of komt terwijl er al heel veel wachten, krijgt antwoord 429. 0 schakelt het uit. De eigen adressen van deze server, de lijst van nooit te blokkeren adressen en gekoppelde servers hebben geen limiet.",
   "settings.hohenheim.security.visitor_limit_per_minute.label": "Verzoeken per minuut per bezoeker",
@@ -16924,29 +16777,7 @@
     "text": "Sommige services zijn niet gezond.",
     "scope": "app_health"
   },
-  "lead": [
-    {"text": "De servers van de proxy: elke game-app onder haar naam, in de volgorde waarin spelers geprobeerd worden.", "scope": "game_proxy_backend"},
-    {
-      "text": "Maakt de app, het adres en het certificaat in een keer aan.",
-      "scope": "put_online"
-    },
-    {
-      "text": "Limieten ingesteld door de beheerder van deze installatie.",
-      "scope": "tenant_usage"
-    },
-    {
-      "text": "Elk volume is een map op de host, gemonteerd in de container op het pad dat je kiest. Wijzigingen gelden vanaf de volgende deploy.",
-      "scope": "instance_volume"
-    },
-    {
-      "text": "Elke gekoppelde databank injecteert haar verbindingsvariabelen in de app bij de deploy. Loskoppelen trekt de bereikbaarheid meteen in; de variabelen verdwijnen bij de volgende deploy.",
-      "scope": "instance_database"
-    },
-    {
-      "text": "Gegevensschijven en extra netwerkinterfaces die aan deze app gekoppeld zijn, bovenop de rootschijf en het netwerk die ze altijd heeft.",
-      "scope": "instance_device"
-    }
-  ],
+  "lead": [{"text": "De servers van de proxy: elke game-app onder haar naam, in de volgorde waarin spelers geprobeerd worden.", "scope": "game_proxy_backend"}, {"text": "Maakt de app, het adres en het certificaat in een keer aan.", "scope": "put_online"}, {"text": "Limieten ingesteld door de beheerder van deze installatie.", "scope": "tenant_usage"}, {"text": "Elk volume is een map op de host, gemonteerd in de container op het pad dat je kiest. Wijzigingen gelden vanaf de volgende deploy.", "scope": "instance_volume"}, {"text": "Elke gekoppelde databank injecteert haar verbindingsvariabelen in de app bij de deploy. Loskoppelen trekt de bereikbaarheid meteen in; de variabelen verdwijnen bij de volgende deploy.", "scope": "instance_database"}, {"text": "Gegevensschijven en extra netwerkinterfaces die aan deze app gekoppeld zijn, bovenop de rootschijf en het netwerk die ze altijd heeft.", "scope": "instance_device"}, {"text": "Elke sleutel die een account op deze server opent, op {$at :datetime style=numeric} gelezen uit de bestanden van de accounts zelf, met wanneer dat laatst gebeurde.", "scope": "server_ssh_keys"}],
   "what_question": {
     "text": "Wat wil je online zetten?",
     "scope": "put_online"
@@ -23160,7 +22991,7 @@
   "argument_not_taken": {"text": "{$name} kan hier niet ingesteld worden: laat het weg.", "scope": "violations"},
   "database_server_for_project": {"text": "Databaseserver {$server} is alleen voor {$project}: maak de database ervoor (project {$code}), of zet ze op een andere databaseserver.", "scope": "violations"},
   "new_title": {"text": "Nieuwe databank", "scope": "database"},
-  "name_help": {"text": "Letters, cijfers, punten, streepjes en liggende streepjes.", "scope": "database"},
+  "name_help": [{"text": "Letters, cijfers, punten, streepjes en liggende streepjes.", "scope": "database"}, {"text": "Zeg van wie de sleutel is en op welke computer, zoals \"Jelle, laptop\". Laat het leeg om de naam weg te halen.", "scope": "server_ssh_keys"}],
   "kind_fixed": {"text": "Kan achteraf niet gewijzigd worden.", "scope": "database"},
   "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"},
   "files_failed_volume_full": {"text": "Het volume van de app heeft geen ruimte meer: de schijf waarop het staat is vol. Verwijder bestanden die de app niet meer nodig heeft, of verplaats ze naar een host met meer ruimte.", "scope": "violations"},
@@ -23327,7 +23158,7 @@
   "use_required": {"text": "Kies welke spamdienst deze Hohenheim gebruikt: own, address of none.", "scope": "spamservice"},
   "address_required": {"text": "Geef het adres van de spamdienst.", "scope": "spamservice"},
   "address_invalid": {"text": "Dit is geen adres: geef er een dat met https:// of http:// begint.", "scope": "spamservice"},
-  "key": {"text": "Sleutel", "scope": "spamservice"},
+  "key": [{"text": "Sleutel", "scope": "spamservice"}, {"text": "Sleutel", "scope": "server_ssh_keys"}],
   "key_help": {"text": "De sleutel die de spamdienst gaf. Hij wordt eenmaal geschreven en nooit meer getoond.", "scope": "spamservice"},
   "key_required": {"text": "Geef de sleutel die de spamdienst gaf.", "scope": "spamservice"},
   "key_placeholder": {"text": "Plak de sleutel die de spamdienst gaf", "scope": "spamservice"},
@@ -23752,10 +23583,7 @@
     "text": ".match {$errors :integer}\none {{{$state}, 1 fout geteld, laatst gecontroleerd op {$scrubbed :date style=numeric}}}\n* {{{$state}, {$errors :integer} fouten geteld, laatst gecontroleerd op {$scrubbed :date style=numeric}}}",
     "scope": "storage_health"
   },
-  "not_known": {
-    "text": "Niet bekend: {$reason}",
-    "scope": "storage_health"
-  },
+  "not_known": [{"text": "Niet bekend: {$reason}", "scope": "storage_health"}, {"text": "Niet bekend", "scope": "server_ssh_keys"}],
   "reason_tool_missing": {
     "text": "{$tool} is niet geinstalleerd op deze server",
     "scope": "storage_health"
@@ -29099,7 +28927,7 @@
   "state_waits": {"text": "Nog te doen", "scope": "system_updates"},
   "effects_restart_kernel": {"text": "Daarna moet {$server} herstarten voor de nieuwe kernel {$kernel}. U kiest wanneer.", "scope": "system_updates"},
   "unread_silent": {"text": "Gevraagd {$at :datetime style=numeric}: {$cause}.", "scope": "system_updates"},
-  "silent_since": [{"text": "Hij antwoordde het laatst {$at :datetime style=numeric}.", "scope": "system_updates"}, {"text": "De laatste kwam aan: {$at :datetime day=recent style=numeric}.", "scope": "computer_backups"}],
+  "silent_since": [{"text": "Hij antwoordde het laatst {$at :datetime style=numeric}.", "scope": "system_updates"}, {"text": "De laatste kwam aan: {$at :datetime day=recent style=numeric}.", "scope": "computer_backups"}, {"text": "Zo stonden ze er op {$at :datetime style=numeric}. De server zei: {$words}", "scope": "server_ssh_keys"}],
   "silent_told": [{"text": "Wat hij het laatst zei: {$what}.", "scope": "system_updates"}, {"text": "{$name}: al {$days} dagen geen back-up", "scope": "computer_backups"}],
   "as_it_stood": {"text": "Zoals het stond {$at :datetime style=numeric}.", "scope": "system_updates"},
   "past_pressed": {"text": "Gestart in Hohenheim", "scope": "system_updates"},
@@ -29255,6 +29083,11 @@
   "shared_folder_refused_subject": {"text": "{$app} kan niet schrijven in gedeelde map {$folder} op {$server}", "scope": "alert"},
   "shared_folder_written": {"text": "Een app schrijft weer in haar gedeelde map", "scope": "notification_event"},
   "shared_folder_written_subject": {"text": "{$app} schrijft weer in gedeelde map {$folder} op {$server}", "scope": "alert"},
+  "account": {"text": "Account", "scope": "server_ssh_keys"},
+  "from": {"text": "Vanaf", "scope": "server_ssh_keys"},
+  "lead_unread": {"text": "Elke sleutel die een account op deze server opent, met wanneer dat laatst gebeurde.", "scope": "server_ssh_keys"},
+  "none_known": {"text": "Welke sleutels hier een account openen, is nog niet bekend.", "scope": "server_ssh_keys"},
+  "silent": {"text": "De sleutels konden niet gelezen worden", "scope": "server_ssh_keys"},
   "computer_backups": [{"text": "Back-ups van een computer", "scope": "instance_kind"}, {"text": "Een laptop, een desktop of een server elders stuurt zijn back-ups hierheen. Er draait niets.", "scope": "instance_kind_description"}],
   "group_backups": {"text": "Een plaats voor back-ups", "scope": "put_online"},
   "takes_backups": [{"text": "Computers mogen naar deze server back-uppen", "scope": "hohenheim_field"}, {"text": "Laptops, desktops en servers elders kunnen hier dan een plaats voor hun back-ups krijgen, bereikbaar op de SSH-poort van Hohenheim. Uit op elke server tot iemand het aanzet; weer uitgezet blijft wat er staat en worden nieuwe back-ups geweigerd.", "scope": "help"}],
@@ -29480,7 +29313,53 @@
   "safe_removed_stays": {"text": "Wat hij verwijdert, blijft op de schijf tot iemand plaats maakt: deze opslag houdt geen directe kopieën om het uit terug te zetten.", "scope": "computer_backups"},
   "safe_checked": {"text": "Gecontroleerd op {$at :datetime day=recent style=numeric}: niets van wat hier staat is beschadigd.", "scope": "computer_backups"},
   "safe_opened": {"text": "De computer opende zijn nieuwste back-up op {$at :date style=numeric}, zegt hij.", "scope": "computer_backups"},
-  "silent_never": {"text": "Hij werd verbonden op {$at :datetime day=recent style=numeric} en maakte er nog geen.", "scope": "computer_backups"},
+  "silent_never": [{"text": "Hij werd verbonden op {$at :datetime day=recent style=numeric} en maakte er nog geen.", "scope": "computer_backups"}, {"text": "De server zei: {$words}", "scope": "server_ssh_keys"}],
+  "uses_since": {"text": "Aanmeldingen zijn bekend vanaf {$since :datetime style=numeric}; wat daarvoor gebruikt werd, is niet bekend.", "scope": "server_ssh_keys"},
+  "uses_unread": {"text": "Wanneer een sleutel gebruikt werd, is niet bekend: Hohenheim leest de aanmeldingen van de server waarop het draait, zolang de SSH-bewaking aan staat.", "scope": "server_ssh_keys"},
+  "also_command": {"text": "Deze server vraagt ook aan een programma welke sleutels binnen mogen; die staan niet in deze lijst.", "scope": "server_ssh_keys"},
+  "also_certificates": {"text": "Deze server laat ook sleutels binnen die door een autoriteit ondertekend zijn; die staan niet in deze lijst.", "scope": "server_ssh_keys"},
+  "unread": {"text": "De sleutels van deze accounts konden niet gelezen worden: {$accounts}.", "scope": "server_ssh_keys"},
+  "no_name": {"text": "Geen naam", "scope": "server_ssh_keys"},
+  "no_name_comment": {"text": "Geen naam ({$comment})", "scope": "server_ssh_keys"},
+  "limited": {"text": "Met eigen beperkingen", "scope": "server_ssh_keys"},
+  "added_at": {"text": "{$at :datetime style=numeric}", "scope": "server_ssh_keys"},
+  "added_before": {"text": "Voor {$at :date style=numeric}, niet bekend wanneer", "scope": "server_ssh_keys"},
+  "used_at": {"text": "{$at :datetime style=numeric}", "scope": "server_ssh_keys"},
+  "used_not_since": {"text": "Niet sinds {$since :date style=numeric}", "scope": "server_ssh_keys"},
+  "counted": {"text": "{$count :integer}", "scope": "server_ssh_keys"},
+  "name_it": {"text": "Naam geven", "scope": "server_ssh_keys"},
+  "name_change": {"text": "Naam wijzigen", "scope": "server_ssh_keys"},
+  "name_save": {"text": "Naam bewaren", "scope": "server_ssh_keys"},
+  "named": {"text": "De sleutel heet nu {$name}.", "scope": "server_ssh_keys"},
+  "unnamed": {"text": "De sleutel heeft geen naam meer.", "scope": "server_ssh_keys"},
+  "read_line": {"text": "{$name} {$key} opent {$account}; toegevoegd: {$added}; laatst gebruikt: {$used}; vanaf: {$from}; aanmeldingen in 30 dagen: {$count}", "scope": "server_ssh_keys"},
+  "ssh_key": {"text": "De volledige vingerafdruk van de sleutel, SHA256:..., zoals het lezen van de server die geeft.", "scope": "help"},
+  "ssh_key_name": {"text": "Van wie de sleutel is, zoals \"Jelle, laptop\"; leeg haalt de naam weg.", "scope": "help"},
+  "ssh_key_unknown": {"text": "Geen account op deze server heeft die sleutel", "scope": "violations"},
+  "ssh_key_name_long": {"text": "Een naam is hoogstens {$most :integer} tekens lang", "scope": "violations"},
+  "name_server_ssh_key_description": {"text": "Geeft een sleutel die via SSH een account van de server opent een naam, of haalt die weg. Alleen voor beheerders.", "scope": "hohenheim"},
+  "mcp_tool_server_ssh_key_set": {"text": "Geeft een van de SSH-sleutels die een account van een server openen een naam, of haalt die weg. Het lezen van de server toont ze, elk met zijn vingerafdruk, wanneer hij toegevoegd en laatst gebruikt is, en vanwaar.", "scope": "hohenheim"},
+  "ssh_sign_in_new": {"text": "Iemand meldde zich op een nieuwe manier aan via SSH", "scope": "notification_event"},
+  "ssh_sign_in_key": {"text": "{$server}: {$account} meldde zich aan met een sleutel die daar nooit gebruikt is", "scope": "alert"},
+  "ssh_sign_in_other": {"text": "{$server}: {$account} meldde zich aan zonder sleutel ({$way}), wat daar niemand deed", "scope": "alert"},
+  "ssh_sign_in_account": {"text": "{$server}: iemand meldde zich aan als {$account}, een stil account", "scope": "alert"},
+  "ssh_sign_in_place": {"text": "{$server}: {$account} meldde zich aan vanaf een nieuwe plaats", "scope": "alert"},
+  "ssh_sign_in_from": {"text": "{$at :datetime style=numeric}, vanaf {$ip}.", "scope": "alert"},
+  "ssh_sign_in_from_server": {"text": "{$at :datetime style=numeric}, vanaf {$server} ({$ip}).", "scope": "alert"},
+  "ssh_sign_in_place_days": {"text": "Vanuit dit netwerk meldde zich de {$days :integer} dagen ervoor niemand aan.", "scope": "alert"},
+  "ssh_sign_in_place_since": {"text": "Vanuit dit netwerk meldde zich niemand aan sinds {$since :datetime style=numeric}, zover bekend is.", "scope": "alert"},
+  "ssh_sign_in_account_last": {"text": "Niemand had zich nog als {$account} aangemeld sinds {$last :datetime style=numeric}.", "scope": "alert"},
+  "ssh_sign_in_account_never": {"text": "Niemand had zich als {$account} aangemeld sinds {$since :datetime style=numeric}, zover bekend is.", "scope": "alert"},
+  "ssh_sign_in_named": {"text": "De sleutel is {$name} ({$key}).", "scope": "alert"},
+  "ssh_sign_in_unnamed": {"text": "De sleutel heeft geen naam: {$key}.", "scope": "alert"},
+  "ssh_sign_in_comment": {"text": "De sleutel heeft geen naam: {$key}, met \"{$comment}\" erachter.", "scope": "alert"},
+  "ssh_sign_in_file_added": {"text": "Hij staat in de authorized_keys van {$account} sinds {$at :datetime style=numeric}.", "scope": "alert"},
+  "ssh_sign_in_file_changed": {"text": "Hij staat in de authorized_keys van {$account}, niet bekend sinds wanneer; dat bestand wijzigde laatst op {$at :datetime style=numeric}.", "scope": "alert"},
+  "ssh_sign_in_file_gone": {"text": "Hij staat niet meer in de authorized_keys van {$account}.", "scope": "alert"},
+  "ssh_sign_in_file_other": {"text": "Hij staat niet in de authorized_keys van {$account}: deze server laat sleutels ook langs een andere weg binnen.", "scope": "alert"},
+  "ssh_sign_in_file_unknown": {"text": "Waar hij staat, is niet bekend: de server zei het niet.", "scope": "alert"},
+  "ssh_sign_in_known_since": {"text": "Wat voor {$since :datetime style=numeric} gebruikt werd, is niet bekend.", "scope": "alert"},
+  "name_server_ssh_key": [{"text": "Een SSH-sleutel een naam geven", "scope": "hohenheim"}, {"text": "{$actor} gaf een SSH-sleutel van {$subject} een naam", "scope": "hohenheim", "target": "happened"}],
   "back_told": {"text": "{$name} maakt weer back-ups", "scope": "computer_backups"},
   "back_detail": {"text": "Zijn laatste back-up kwam aan op {$at :datetime day=recent style=numeric}.", "scope": "computer_backups"},
   "full_near": {"text": "Bijna vol", "scope": "computer_backups"},

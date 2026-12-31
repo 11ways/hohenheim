@@ -12,6 +12,7 @@ import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.hohenheim.server.host.MachineSwitch;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.host.SshKeys;
 import be.elevenways.hohenheim.server.host.SshPasswords;
 import be.elevenways.hohenheim.server.host.system.MachineServices;
 import be.elevenways.hohenheim.server.host.system.SystemHeld;
@@ -210,6 +211,27 @@ public final class SystemOperations {
         .notForAssistants("server_set writes memory_guard, with the server's other settings")
         .register();
 
+    /** The fingerprint of the key named, and its name. */
+    public static final StringField SSH_KEY = StringField.builder("key").required()
+        .help(HohenheimMicrocopy.HELP.of("ssh_key")).build();
+    public static final StringField SSH_KEY_NAME = StringField.builder("name")
+        .label(HohenheimMicrocopy.SERVER_SSH_KEYS.of("name")).help(HohenheimMicrocopy.HELP.of("ssh_key_name")).build();
+
+    /** @param name null or blank takes the name off */
+    public record NamedKey(@NonNull String key, @Nullable String name) {
+    }
+
+    /** Gives one of the keys that open an account of a server a name. */
+    public static final Operation<Row, NamedKey, Microcopy> NAME_SSH_KEY = StorageAreaActions
+        .onServer("name_server_ssh_key")
+        .icon(Icon.of("key"))
+        .input(OperationInput.of(FormSpec.builder().add(Plain.of(SSH_KEY)).add(SSH_KEY_NAME).build(), NamedKey.class,
+            values -> new NamedKey(values.get(SSH_KEY), values.get(SSH_KEY_NAME))))
+        .result(Microcopy.class)
+        .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .command(CmsCommands.TRANSACTIONAL)
+        .register();
+
     /** Switches whether a server's sshd refuses every password it asks for, told to the machine in the call. */
     public static final Operation<Row, Passwords, Microcopy> SET_SSH_PASSWORDS = StorageAreaActions
         .onServer("set_server_ssh_passwords")
@@ -273,6 +295,12 @@ public final class SystemOperations {
             Microcopy said = SshPasswords.saidAfterSwitch(call.subject(), List.of(SshPasswords.PASSWORDS));
             return said != null ? said : HohenheimMicrocopy.SERVER_OVERVIEW.of(on ? "ssh_passwords_set_on"
                 : "ssh_passwords_set_off").withArg("server", nameOf(call.subject()));
+        });
+        OperationHandlers.attach(NAME_SSH_KEY).handle(call -> {
+            NamedKey asked = Objects.requireNonNull(call.input());
+            SshKeys.name(call.subject(), SSH_KEY_NAME.getName(), asked.key(), asked.name());
+            return HohenheimMicrocopy.SERVER_SSH_KEYS.of(asked.name() == null || asked.name().isBlank() ? "unnamed"
+                : "named").withArg("name", Objects.toString(asked.name(), "").strip());
         });
         OperationHandlers.attach(READ).handle(SystemOperations::read);
     }

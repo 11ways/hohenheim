@@ -302,6 +302,8 @@ public final class HostParts {
             SshPenalties.readLines(keys, access).forEach((key, ssh) -> lines.merge(key, ssh, both));
             // Whether its sshd refuses every password it asks for, who keeps it from that, or a refusal.
             SshPasswords.readLines(keys, access).forEach((key, ssh) -> lines.merge(key, ssh, both));
+            // Every key that opens an account of it over SSH: whose, since when, last used and from where.
+            ServerSshKeysTab.readLines(keys, access).forEach((key, ssh) -> lines.merge(key, ssh, both));
             // Its memory guard: whether it runs, why not, and what it did last.
             MemoryGuard.readLines(keys, access).forEach((key, guard) -> lines.merge(key, guard, both));
             // A storage root in a loop file it refuses to write directly, none while there is no such root.
@@ -420,7 +422,7 @@ public final class HostParts {
         return List.of(LinkedServerPage.overviewOfHeld(), RecordOverview.<Row>fields(RecordOverview.SLUG,
                 HohenheimMicrocopy.SERVER.of("overview")).withoutFields().widgets(HostOverviewState::widgets),
             new HostMediaTab(), new ServerScreenActions.Tab(), new SpeedTab(), new SystemTab(),
-            new ServerPackagesPage(), new MakePoolPage(),
+            new ServerPackagesPage(), new ServerSshKeysTab(), new MakePoolPage(),
             new MakePoolPage.Drives());
     }
 

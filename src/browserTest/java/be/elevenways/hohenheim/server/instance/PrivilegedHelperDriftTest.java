@@ -124,7 +124,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("87 ed083496c9fccad1901586144579d9b47c7f5b35e5ef21db2311faf3a21cbcc5");
+            .isEqualTo("88 c5dd95338e25415455edf0abf0eed2d0c0ab5d4a601cbae669c3b6c347c8aaa2");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -1174,5 +1174,17 @@ class PrivilegedHelperDriftTest {
             .as("step 58: the reserve").contains(",minfreespace="
                 + JoinedVolumeKind.KEPT_FREE_BYTES / (1024 * 1024 * 1024) + "G,");
         assertThat(PrivilegedHelper.needed()).as("step 58: asked of no other server").isLessThan(86);
+
+        // 59. (2026-12-31) Helper 88: ssh-keys only reads and says no line of a file itself; it ends with the word its
+        //     reader takes an answer for whole by, and says the keys ssh-passwords proved with, noted before their use.
+        PrivilegedHelper.Verb keys = PrivilegedHelper.Verb.SSH_KEYS;
+        String keysArm = body.substring(body.indexOf("    ssh-keys)\n"), body.indexOf("    backups-own)\n"));
+        assertThat(List.of(keys.since(), keys.optional(), PrivilegedHelper.needed() < 88)).as("step 59")
+            .containsExactly(88, true, true);
+        assertThat(keysArm).as("step 59").contains("echo 'read'\n        ;;", "echo 'sshd none'", "'unread %s\\n'",
+            "echo 'also command'", "echo 'also certificates'", "sed 's/^/proof /'").doesNotContain(" rm ", " > ", "tee");
+        String proves = body.substring(body.indexOf("\nssh_passwords_prove() {\n"));
+        assertThat(proves.indexOf(">> \"$SSH_PROOFS\"")).as("step 59: noted before it signs in")
+            .isBetween(0, proves.indexOf("ssh_passwords_sign_in"));
     }
 }

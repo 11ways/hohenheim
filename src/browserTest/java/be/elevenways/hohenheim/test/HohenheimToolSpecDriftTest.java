@@ -82,7 +82,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "server_leftover_cleanup",
         "server_media_set", "server_pool_set", "server_programs_install", "server_screen_set", "server_set",
         "server_speed_set",
-        "server_trust", "server_updates_read", "server_updates_set",
+        "server_ssh_key_set", "server_trust", "server_updates_read", "server_updates_set",
         "session_end",
         "settings_apps_set", "settings_backups_set", "settings_blocking_set", "settings_brand_set",
         "settings_dns_set", "settings_general_set", "settings_https_set", "settings_installation_set",

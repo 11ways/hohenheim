@@ -119,6 +119,9 @@ final class LinkedServerPage {
             new SameServerTab<>("linked_server_system", SystemTab.words("system_tab"), HohenheimSlugs.Tab.SYSTEM,
                 Icon.of("cubes"), HohenheimSlugs.HOSTS, HohenheimSlugs.Tab.SYSTEM,
                 LinkedServerParts.ServerRow::machine),
+            new SameServerTab<>("linked_server_ssh_keys", ServerSshKeysTab.words("tab"), HohenheimSlugs.Tab.SSH_KEYS,
+                Icon.of("key"), HohenheimSlugs.HOSTS, HohenheimSlugs.Tab.SSH_KEYS,
+                LinkedServerParts.ServerRow::machine),
             new Remembered());
     }
 

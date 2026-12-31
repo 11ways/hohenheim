@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 87;
+    public static final int VERSION = 88;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -858,6 +858,14 @@ public final class PrivilegedHelper {
          * Asked of every server by its minute, so an older helper refuses it in words (since 83).
          */
         SSH_PASSWORDS("ssh-passwords", 83, false, true),
+
+        /**
+         * Every key that opens an account by the files sshd reads for it: its fingerprint, kind, whether it is limited,
+         * when its file last changed and its own comment, never the line it stands in; beside them the keys
+         * {@link #SSH_PASSWORDS} proved with ({@code SshKeys} reads it). Read only; asked of every server by its
+         * minute, so an older helper refuses it in words (since 88).
+         */
+        SSH_KEYS("ssh-keys", 88, false, true),
 
         /**
          * {@code <area root> <volume>...}: what file system is at the root and which of the volumes are in it

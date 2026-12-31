@@ -66,6 +66,40 @@ public final class SshAuthLine {
     }
 
     /**
+     * Somebody who signed in.
+     *
+     * @param account the account of this server it was
+     * @param key     what opened it: a key's fingerprint, a certificate's by the authority that signed it, else the way
+     *                sshd names, such as "password"
+     */
+    public record SignIn(@NonNull Connection connection, @NonNull String account, @NonNull String key) {
+
+        public boolean byKey() {
+            return this.key.startsWith(FINGERPRINT);
+        }
+    }
+
+    private static final String FINGERPRINT = "SHA256:";
+
+    /** @return who a line says signed in and by what, null for every line {@link #accepted} answers null for */
+    public static @Nullable SignIn signIn(@Nullable String line) {
+        Connection connection = accepted(line);
+        if (connection == null) {
+            return null;
+        }
+        // An account that exists has no space in its name, so sshd's own words stand where they always do.
+        String[] tokens = line.trim().split("\\s+");
+        if (tokens.length < 4) {
+            return null;
+        }
+        String key = tokens[1];
+        for (int i = sourceIn(tokens) + 3; i < tokens.length; i++) {
+            key = tokens[i].startsWith(FINGERPRINT) ? tokens[i] : key;
+        }
+        return new SignIn(connection, tokens[3], key);
+    }
+
+    /**
      * @return the connection a line says left politely before it signed in under a name that exists, null for every
      *         other line. No signal by itself: it may only have looked, or had its failures written already
      */

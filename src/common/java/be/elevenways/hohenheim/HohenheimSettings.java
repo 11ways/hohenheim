@@ -1188,6 +1188,16 @@ public class HohenheimSettings {
             .restartRequired()
             .build();
 
+        public static final SettingDefinition<Boolean> SSH_SIGN_INS_TOLD = GROUP.buildSetting("ssh_sign_ins_told",
+                Boolean.class)
+            .hostOnly()
+            .defaultValue(true)
+            .description("Tell the administrators at once when somebody signs in to this server over SSH with a key "
+                + "never used on it, from a network nobody signed in from in 30 days, or on an account nobody "
+                + "signed in on for 90 days. Needs the SSH watch; what is usual is learned from the server's own log "
+                + "first, without a message")
+            .build();
+
         public static final SettingDefinition<Integer> AUTO_BAN_TTL_HOURS = GROUP.buildSetting("auto_ban_ttl_hours",
                 Integer.class)
             .defaultValue(720)

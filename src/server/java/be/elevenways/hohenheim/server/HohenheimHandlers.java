@@ -136,6 +136,7 @@ public final class HohenheimHandlers {
         ConsoleEpisodes.init();
         SpeedHeld.init();
         SystemHeld.init();
+        ServerSshKeysTab.init();
         InstanceFigureHandler.init();
         DeployLogHandler.init();
         TrafficActivityHandler.init();

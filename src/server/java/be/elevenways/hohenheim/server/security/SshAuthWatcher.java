@@ -137,6 +137,10 @@ public final class SshAuthWatcher {
         default void signedIn(SshAuthLine.@NonNull Connection connection, @NonNull Instant at, boolean live) {
         }
 
+        /** Who signed in, and by what: told right after {@link #signedIn}, of the same line. */
+        default void signedInAs(SshAuthLine.@NonNull SignIn signIn, @NonNull Instant at, boolean live) {
+        }
+
         /** Who signed in before the start, all at once with the last day of each; kept once this returns. */
         default void signedInBefore(@NonNull Map<String, LocalDate> lastDays) {
         }
@@ -367,6 +371,10 @@ public final class SshAuthWatcher {
         SshAuthLine.Connection in = SshAuthLine.accepted(line);
         if (in != null) {
             this.logins.signedIn(in, at, live);
+            SshAuthLine.SignIn signIn = SshAuthLine.signIn(line);
+            if (signIn != null) {
+                this.logins.signedInAs(signIn, at, live);
+            }
             return in;
         }
         SshAuthLine.Connection left = SshAuthLine.leftUnsigned(line);

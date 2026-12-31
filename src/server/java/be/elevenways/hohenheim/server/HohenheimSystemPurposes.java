@@ -34,6 +34,8 @@ public final class HohenheimSystemPurposes {
     /** A person's dev namespace made or moved for him: its site, its address, its DNS rows and its certificate. */
     public static final @NonNull SystemPurpose DEV_NAMESPACE = declare("dev_namespace");
     public static final @NonNull SystemPurpose BAN_WRITER = declare("ban_writer");
+    /** What is usual among the SSH sign-ins of this server, and telling of one that is not. */
+    public static final @NonNull SystemPurpose SSH_SIGN_INS = declare("ssh_sign_ins");
     public static final @NonNull SystemPurpose NFT_RESYNC = declare("nft_resync");
     public static final @NonNull SystemPurpose DNS_NOTIFY = declare("dns_notify");
     /** What was seen of a computer that backs up here, whose key opens its place and carries no rights. */

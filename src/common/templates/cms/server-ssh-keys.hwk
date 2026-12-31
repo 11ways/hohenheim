@@ -1,0 +1,46 @@
+{#- Every key that opens an account of a server over SSH (ServerSshKeysTab, board FO307): whose, since when, last used
+    and from where, with what is not known said in its place. -#}
+{% default t(scope: "server_ssh_keys") %}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare lead: String %}
+{% declare notes: List<String> %}
+{% declare trouble: String = null %}
+{% declare empty: String = null %}
+{% declare keys: List<SshKeyLine> %}
+{% extend "zenitcms:shell" var:title %}
+
+{% block "main" %}
+<section class="cms-resource-list-page cms-record-tab-page" data-hh-ssh-keys>
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
+    {% if trouble != null %}<pl-alert variant="warning"><pl-alert-title>{{ t("silent") }}</pl-alert-title><pl-alert-description>{{ trouble }}</pl-alert-description></pl-alert>{% /if %}
+    <p class="text-muted" data-hh-ssh-keys-lead>{{ lead }}</p>
+    {% each notes as note %}<p class="text-muted" data-hh-ssh-keys-note>{{ note }}</p>{% /each %}
+    {% if empty != null %}<p data-hh-ssh-keys-none>{{ empty }}</p>{% else %}
+    <pl-table variant="card" stack="md" stack-shape="line">
+        <pl-table-header><pl-table-row>
+            <pl-table-head>{{ t("key") }}</pl-table-head>
+            <pl-table-head>{{ t("account") }}</pl-table-head>
+            <pl-table-head>{{ t("added") }}</pl-table-head>
+            <pl-table-head>{{ t("used") }}</pl-table-head>
+            <pl-table-head columnWidth="fill">{{ t("from") }}</pl-table-head>
+            <pl-table-head>{{ t("count") }}</pl-table-head>
+            <pl-table-head>{{ t("actions") }}</pl-table-head>
+        </pl-table-row></pl-table-header>
+        <pl-table-body>
+            {% each keys as line %}
+            <pl-table-row data-hh-ssh-key={% line.whole %}>
+                <pl-table-cell wide><div>{{ line.name }}</div><div class="text-muted" title={% line.whole %}>{{ line.key }}</div>{% if line.limited != null %}<div class="text-muted">{{ line.limited }}</div>{% /if %}</pl-table-cell>
+                <pl-table-cell label={% t("account") %}>{{ line.account }}</pl-table-cell>
+                <pl-table-cell label={% t("added") %}>{{ line.added }}</pl-table-cell>
+                <pl-table-cell label={% t("used") %}>{{ line.used }}</pl-table-cell>
+                <pl-table-cell label={% t("from") %}>{{ line.from }}</pl-table-cell>
+                <pl-table-cell label={% t("count") %}>{{ line.count }}</pl-table-cell>
+                <pl-table-cell nowrap={% true %}>{% if line.rename != null %}{% render "zenitcms:action/invoke" var:action=line.rename %}{% /if %}</pl-table-cell>
+            </pl-table-row>
+            {% /each %}
+        </pl-table-body>
+    </pl-table>
+    {% /if %}
+</section>
+{% /block %}

@@ -108,7 +108,7 @@ class SystemSurfacesBrowserTest extends HohenheimTestBase {
                 {ADMIN + "." + CHANNELS + ".operator.channel", "CREATE events"},
                 {ADMIN + "." + CHANNELS + ".operator.channel", "EDIT events"}}) {
             for (String event : List.of("backup_overdue", "backup_on_time", "repository_damaged",
-                    "repository_sound", "way_out_silent")) {
+                    "repository_sound", "way_out_silent", "ssh_sign_in_new")) {
                 stored.addedOption(events[0], events[1], event);
             }
         }

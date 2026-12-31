@@ -441,6 +441,9 @@ public final class HohenheimSecurity {
         @Override
         public void failed(SshAuthLine.@NonNull Signal line, @NonNull Instant at, boolean live) {
             LoginTries.INSTANCE.failed(line, at, live);
+            if (!live) {
+                SshSignIns.INSTANCE.reaches(at);
+            }
         }
 
         @Override
@@ -457,6 +460,11 @@ public final class HohenheimSecurity {
         }
 
         @Override
+        public void signedInAs(SshAuthLine.@NonNull SignIn signIn, @NonNull Instant at, boolean live) {
+            SshSignIns.INSTANCE.signedIn(signIn, at, live);
+        }
+
+        @Override
         public void signedInBefore(@NonNull Map<String, LocalDate> lastDays) {
             KnownPeople.INSTANCE.signedInAtServer(lastDays);
         }
@@ -464,6 +472,7 @@ public final class HohenheimSecurity {
         @Override
         public void pastKnown() {
             LoginTries.INSTANCE.signInsKnown();
+            SshSignIns.INSTANCE.pastKnown();
         }
     }
 

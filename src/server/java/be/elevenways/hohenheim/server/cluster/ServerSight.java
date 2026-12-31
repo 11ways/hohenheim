@@ -239,6 +239,11 @@ public final class ServerSight {
         return namesBut(shown());
     }
 
+    /** @return {@link #hiddenNames()} and the names of servers that were kept when they were removed */
+    public static @NonNull Set<String> hiddenNamesEver() {
+        return hiddenNames(shown());
+    }
+
     private static @NonNull Set<String> namesBut(@NonNull List<Row> shown) {
         Set<String> names = new HashSet<>();
         LinkedServers.all().forEach(server -> names.add(server.get(LinkedServerModel.NAME)));

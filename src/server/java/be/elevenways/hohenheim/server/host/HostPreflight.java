@@ -921,7 +921,7 @@ public final class HostPreflight {
      * else the named sub-map. Always a copyable {@code Map<String, Object>} view, empty
      * when the record carries nothing there.
      */
-    static @NonNull Map<String, Object> storedMap(@NonNull Row server, @Nullable String key) {
+    public static @NonNull Map<String, Object> storedMap(@NonNull Row server, @Nullable String key) {
         if (!(server.get(HostModel.CAPABILITIES) instanceof Map<?, ?> capabilities)) {
             return Map.of();
         }

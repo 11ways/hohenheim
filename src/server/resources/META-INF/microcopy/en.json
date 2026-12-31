@@ -1928,14 +1928,7 @@
     "text": "The stored console output could not be read now.",
     "scope": "instance_console"
   },
-  "none": [
-    {"text": "No install step", "scope": "install_state"},
-    {"text": "None", "scope": "crash_policy"},
-    {"text": "None", "scope": "volume_backend"},
-    {"text": "No certificate", "scope": "site_domains"},
-    {"text": "No address", "scope": "site_tls"},
-    {"text": "A filesystem that keeps no folder with a size limit.", "scope": "volume_backend_description"}
-  ],
+  "none": [{"text": "No install step", "scope": "install_state"}, {"text": "None", "scope": "crash_policy"}, {"text": "None", "scope": "volume_backend"}, {"text": "No certificate", "scope": "site_domains"}, {"text": "No address", "scope": "site_tls"}, {"text": "A filesystem that keeps no folder with a size limit.", "scope": "volume_backend_description"}, {"text": "No account on this server is opened by a key in a file.", "scope": "server_ssh_keys"}],
   "password": [
     {
       "text": "Password",
@@ -2399,36 +2392,7 @@
     "text": "Start over",
     "scope": "certificate_request"
   },
-  "name": [
-    {
-      "text": "Name",
-      "scope": "certificate_request"
-    },
-    {
-      "text": "Name",
-      "scope": "dev_sessions"
-    },
-    {
-      "text": "Name",
-      "scope": "hohenheim_field"
-    },
-    {
-      "text": "Name",
-      "scope": "spamservice_client"
-    },
-    {
-      "text": "Name",
-      "scope": "spamservice_key"
-    },
-    {
-      "text": "Name",
-      "scope": "instance_files"
-    },
-    {
-      "text": "App",
-      "scope": "app_list"
-    }
-  ],
+  "name": [{"text": "Name", "scope": "certificate_request"}, {"text": "Name", "scope": "dev_sessions"}, {"text": "Name", "scope": "hohenheim_field"}, {"text": "Name", "scope": "spamservice_client"}, {"text": "Name", "scope": "spamservice_key"}, {"text": "Name", "scope": "instance_files"}, {"text": "App", "scope": "app_list"}, {"text": "Name", "scope": "server_ssh_keys"}],
   "name_placeholder": {
     "text": "Defaults to the first domain",
     "scope": "certificate_request"
@@ -5594,10 +5558,7 @@
     "text": "Day",
     "scope": "spamservice_event"
   },
-  "count": {
-    "text": "Count",
-    "scope": "spamservice_event"
-  },
+  "count": [{"text": "Count", "scope": "spamservice_event"}, {"text": "Sign-ins in 30 days", "scope": "server_ssh_keys"}],
   "first_at": {
     "text": "First seen",
     "scope": "spamservice_event"
@@ -8709,10 +8670,7 @@
     "scope": "instance"
   },
   "size": [{"text": "Size", "scope": "instance_files"}, {"text": "Size", "scope": "computer_backups"}],
-  "actions": {
-    "text": "Actions",
-    "scope": "instance_files"
-  },
+  "actions": [{"text": "Actions", "scope": "instance_files"}, {"text": "Actions", "scope": "server_ssh_keys"}],
   "up": {
     "text": "Up one level",
     "scope": "instance_files"
@@ -10064,10 +10022,7 @@
     "text": "Publish this app's current disk state as a prepared image on its host and create a template from it? Publishing a large disk can take several minutes.",
     "scope": "instance"
   },
-  "tab": {
-    "text": "Install media",
-    "scope": "server_media"
-  },
+  "tab": [{"text": "Install media", "scope": "server_media"}, {"text": "SSH keys", "scope": "server_ssh_keys"}],
   "load_error": {
     "text": "The host did not answer: {$reason}",
     "scope": "server_media"
@@ -11213,105 +11168,7 @@
     "text": "You are not allowed to create databases",
     "scope": "violations"
   },
-  "page_title": [
-    {"text": "{$name} - Variables", "scope": "instance_variable"},
-    {
-      "text": "{$name} - Speed",
-      "scope": "speed"
-    },
-    {
-      "text": "{$name} - Network",
-      "scope": "app_network"
-    },
-    {
-      "text": "{$name} - Devices",
-      "scope": "instance_device"
-    },
-    {
-      "text": "{$name} - Install media",
-      "scope": "server_media"
-    },
-    {
-      "text": "{$name} - Steps",
-      "scope": "schedule_step"
-    },
-    {
-      "text": "{$name} - Zone file",
-      "scope": "dns_zone_file"
-    },
-    {
-      "text": "{$name} - Records",
-      "scope": "dns_zone_records"
-    },
-    {
-      "text": "{$name} - Dev sessions",
-      "scope": "dev_sessions"
-    },
-    {
-      "text": "{$name} - Databases",
-      "scope": "site_databases"
-    },
-    {
-      "text": "Restore {$name}",
-      "scope": "database_restore"
-    },
-    {
-      "text": "Sample {$name}",
-      "scope": "spamservice_sample"
-    },
-    {
-      "text": "{$name} - Deploys",
-      "scope": "deployments"
-    },
-    {
-      "text": "{$name} - Domains",
-      "scope": "site_domains"
-    },
-    {
-      "text": "{$name} - Access log",
-      "scope": "access_log"
-    },
-    {
-      "text": "{$name} - Traffic",
-      "scope": "traffic_screen"
-    },
-    {
-      "text": "{$name} - Queries",
-      "scope": "dns_zone_queries"
-    },
-    {
-      "text": "{$name} - Migrate",
-      "scope": "instance_migrate"
-    },
-    {
-      "text": "Rules of {$name}",
-      "scope": "access_rule"
-    },
-    {
-      "text": "{$name} - Volumes",
-      "scope": "instance_volume"
-    },
-    {
-      "text": "{$name} - Databases",
-      "scope": "instance_database"
-    },
-    {
-      "text": "{$name} - Deployments",
-      "scope": "instance_deployments"
-    },
-    {
-      "text": "{$name} - What it may use",
-      "scope": "project"
-    },
-    {
-      "text": "{$name} - Local network",
-      "scope": "local_network"
-    },
-    {
-      "text": "{$name} - Make a pool",
-      "scope": "disk_pool"
-    }
-  ],
+  "page_title": [{"text": "{$name} - Variables", "scope": "instance_variable"}, {"text": "{$name} - Speed", "scope": "speed"}, {"text": "{$name} - Network", "scope": "app_network"}, {"text": "{$name} - Devices", "scope": "instance_device"}, {"text": "{$name} - Install media", "scope": "server_media"}, {"text": "{$name} - Steps", "scope": "schedule_step"}, {"text": "{$name} - Zone file", "scope": "dns_zone_file"}, {"text": "{$name} - Records", "scope": "dns_zone_records"}, {"text": "{$name} - Dev sessions", "scope": "dev_sessions"}, {"text": "{$name} - Databases", "scope": "site_databases"}, {"text": "Restore {$name}", "scope": "database_restore"}, {"text": "Sample {$name}", "scope": "spamservice_sample"}, {"text": "{$name} - Deploys", "scope": "deployments"}, {"text": "{$name} - Domains", "scope": "site_domains"}, {"text": "{$name} - Access log", "scope": "access_log"}, {"text": "{$name} - Traffic", "scope": "traffic_screen"}, {"text": "{$name} - Queries", "scope": "dns_zone_queries"}, {"text": "{$name} - Migrate", "scope": "instance_migrate"}, {"text": "Rules of {$name}", "scope": "access_rule"}, {"text": "{$name} - Volumes", "scope": "instance_volume"}, {"text": "{$name} - Databases", "scope": "instance_database"}, {"text": "{$name} - Deployments", "scope": "instance_deployments"}, {"text": "{$name} - What it may use", "scope": "project"}, {"text": "{$name} - Local network", "scope": "local_network"}, {"text": "{$name} - Make a pool", "scope": "disk_pool"}, {"text": "SSH keys of {$name}", "scope": "server_ssh_keys"}],
   "not_found_title": {
     "text": "No site configured",
     "scope": "proxy_error"
@@ -11841,10 +11698,7 @@
     "text": "Its host is not accepting new apps right now. Open the host in the admin panel and use Check and admit.",
     "scope": "instance_overview"
   },
-  "used": {
-    "text": "Used",
-    "scope": "instance_overview"
-  },
+  "used": [{"text": "Used", "scope": "instance_overview"}, {"text": "Last used", "scope": "server_ssh_keys"}],
   "limit": {
     "text": "Limit",
     "scope": "instance_overview"
@@ -12370,10 +12224,7 @@
     "text": "Add rule",
     "scope": "access_rule"
   },
-  "added": {
-    "text": "Rule added",
-    "scope": "access_rule"
-  },
+  "added": [{"text": "Rule added", "scope": "access_rule"}, {"text": "Added", "scope": "server_ssh_keys"}],
   "unknown_type": {
     "text": "That is not a rule type",
     "scope": "access_rule"
@@ -16105,6 +15956,8 @@
   "settings.hohenheim.security.spamhaus_drop_enabled.help": "Refuses the networks Spamhaus lists as taken over or run by criminals (its free DROP list, read once a day) before they try anything: every packet with nftables, else at the websites. A network that holds an address of this installation, of a server it needs, of a delivery network or of somebody who signed in lately is let in.",
   "settings.hohenheim.security.ssh_watch_enabled.label": "SSH watch",
   "settings.hohenheim.security.ssh_watch_enabled.help": "Watches the local sshd journal for brute-force patterns and feeds them to the threat scorer that also bans hostname scanners, which requires the service user to be in the systemd-journal group.",
+  "settings.hohenheim.security.ssh_sign_ins_told.label": "Tell about a new SSH sign-in",
+  "settings.hohenheim.security.ssh_sign_ins_told.help": "A key or a place never seen on this server, or an account nobody signed in on for 90 days, is told to the administrators at once. What is usual is learned from the server's log first. Needs the SSH watch.",
   "settings.hohenheim.security.visitor_limit_at_once.label": "Requests at once per visitor",
   "settings.hohenheim.security.visitor_limit_at_once.help": "A visitor is one IPv4 address or one IPv6 /64, counted at each address apart. More waits its turn, in the order it came; what waits too long, or comes while very many already wait, is answered 429. 0 switches it off. This server's own addresses, the never-ban list and linked servers have no limit.",
   "settings.hohenheim.security.visitor_limit_per_minute.label": "Requests per minute per visitor",
@@ -16924,29 +16777,7 @@
     "text": "Some of its services are not healthy.",
     "scope": "app_health"
   },
-  "lead": [
-    {"text": "The proxy's servers: each game app under its name, in the order players are tried on.", "scope": "game_proxy_backend"},
-    {
-      "text": "Creates the app, its address and its certificate in one go.",
-      "scope": "put_online"
-    },
-    {
-      "text": "Limits set by the operator of this installation.",
-      "scope": "tenant_usage"
-    },
-    {
-      "text": "Each volume is a directory on the host, mounted into the container at the path you choose. Changes apply at the next deploy.",
-      "scope": "instance_volume"
-    },
-    {
-      "text": "Each attached database injects its connection variables into the app at deploy. Detaching revokes reachability at once; the variables disappear at the next deploy.",
-      "scope": "instance_database"
-    },
-    {
-      "text": "Data disks and extra network interfaces attached to this app, on top of the root disk and network it always has.",
-      "scope": "instance_device"
-    }
-  ],
+  "lead": [{"text": "The proxy's servers: each game app under its name, in the order players are tried on.", "scope": "game_proxy_backend"}, {"text": "Creates the app, its address and its certificate in one go.", "scope": "put_online"}, {"text": "Limits set by the operator of this installation.", "scope": "tenant_usage"}, {"text": "Each volume is a directory on the host, mounted into the container at the path you choose. Changes apply at the next deploy.", "scope": "instance_volume"}, {"text": "Each attached database injects its connection variables into the app at deploy. Detaching revokes reachability at once; the variables disappear at the next deploy.", "scope": "instance_database"}, {"text": "Data disks and extra network interfaces attached to this app, on top of the root disk and network it always has.", "scope": "instance_device"}, {"text": "Every key that opens an account on this server, read from the accounts' own files at {$at :datetime style=numeric}, with when it last did.", "scope": "server_ssh_keys"}],
   "what_question": {
     "text": "What do you want to put online?",
     "scope": "put_online"
@@ -23160,7 +22991,7 @@
   "argument_not_taken": {"text": "{$name} cannot be set here: leave it out.", "scope": "violations"},
   "database_server_for_project": {"text": "Database server {$server} is only for {$project}: make the database for it (project {$code}), or put it on another database server.", "scope": "violations"},
   "new_title": {"text": "New database", "scope": "database"},
-  "name_help": {"text": "Letters, digits, dots, dashes and underscores.", "scope": "database"},
+  "name_help": [{"text": "Letters, digits, dots, dashes and underscores.", "scope": "database"}, {"text": "Say whose key it is and on which computer, such as \"Jelle, laptop\". Leave it empty to take the name off.", "scope": "server_ssh_keys"}],
   "kind_fixed": {"text": "Cannot be changed afterwards.", "scope": "database"},
   "kind_fixed_where": {"text": "{$fixed} {$where}", "scope": "database"},
   "files_failed_volume_full": {"text": "The app's volume has no room left: the disk it lives on is full. Delete files the app no longer needs, or move it to a host with more room.", "scope": "violations"},
@@ -23327,7 +23158,7 @@
   "use_required": {"text": "Choose which spam service this Hohenheim uses: own, address or none.", "scope": "spamservice"},
   "address_required": {"text": "Give the address of the spam service.", "scope": "spamservice"},
   "address_invalid": {"text": "This is not an address: give one that starts with https:// or http://.", "scope": "spamservice"},
-  "key": {"text": "Key", "scope": "spamservice"},
+  "key": [{"text": "Key", "scope": "spamservice"}, {"text": "Key", "scope": "server_ssh_keys"}],
   "key_help": {"text": "The key the spam service gave. It is written once and never shown again.", "scope": "spamservice"},
   "key_required": {"text": "Give the key the spam service gave.", "scope": "spamservice"},
   "key_placeholder": {"text": "Paste the key the spam service gave", "scope": "spamservice"},
@@ -23752,10 +23583,7 @@
     "text": ".match {$errors :integer}\none {{{$state}, 1 error counted, last scrubbed {$scrubbed :date style=numeric}}}\n* {{{$state}, {$errors :integer} errors counted, last scrubbed {$scrubbed :date style=numeric}}}",
     "scope": "storage_health"
   },
-  "not_known": {
-    "text": "Not known: {$reason}",
-    "scope": "storage_health"
-  },
+  "not_known": [{"text": "Not known: {$reason}", "scope": "storage_health"}, {"text": "Not known", "scope": "server_ssh_keys"}],
   "reason_tool_missing": {
     "text": "{$tool} is not installed on this server",
     "scope": "storage_health"
@@ -29099,7 +28927,7 @@
   "state_waits": {"text": "Still to do", "scope": "system_updates"},
   "effects_restart_kernel": {"text": "Afterwards {$server} needs a restart for the new kernel {$kernel}. You choose when.", "scope": "system_updates"},
   "unread_silent": {"text": "Asked {$at :datetime style=numeric}: {$cause}.", "scope": "system_updates"},
-  "silent_since": [{"text": "It last answered {$at :datetime style=numeric}.", "scope": "system_updates"}, {"text": "The last one arrived {$at :datetime day=recent style=numeric}.", "scope": "computer_backups"}],
+  "silent_since": [{"text": "It last answered {$at :datetime style=numeric}.", "scope": "system_updates"}, {"text": "The last one arrived {$at :datetime day=recent style=numeric}.", "scope": "computer_backups"}, {"text": "This is how they stood at {$at :datetime style=numeric}. The server said: {$words}", "scope": "server_ssh_keys"}],
   "silent_told": [{"text": "What it last said: {$what}.", "scope": "system_updates"}, {"text": "{$name}: no backup for {$days} days", "scope": "computer_backups"}],
   "as_it_stood": {"text": "As it stood {$at :datetime style=numeric}.", "scope": "system_updates"},
   "past_pressed": {"text": "Pressed in Hohenheim", "scope": "system_updates"},
@@ -29255,6 +29083,11 @@
   "shared_folder_refused_subject": {"text": "{$app} cannot write in shared folder {$folder} on {$server}", "scope": "alert"},
   "shared_folder_written": {"text": "An app writes in its shared folder again", "scope": "notification_event"},
   "shared_folder_written_subject": {"text": "{$app} writes in shared folder {$folder} on {$server} again", "scope": "alert"},
+  "account": {"text": "Account", "scope": "server_ssh_keys"},
+  "from": {"text": "From", "scope": "server_ssh_keys"},
+  "lead_unread": {"text": "Every key that opens an account on this server, with when it last did.", "scope": "server_ssh_keys"},
+  "none_known": {"text": "Which keys open an account here is not known yet.", "scope": "server_ssh_keys"},
+  "silent": {"text": "The keys could not be read", "scope": "server_ssh_keys"},
   "computer_backups": [{"text": "Backups of a computer", "scope": "instance_kind"}, {"text": "A laptop, a desktop or a server somewhere else sends its backups here. Nothing runs.", "scope": "instance_kind_description"}],
   "group_backups": {"text": "A place for backups", "scope": "put_online"},
   "takes_backups": [{"text": "Computers may back up to this server", "scope": "hohenheim_field"}, {"text": "Laptops, desktops and servers somewhere else can then get a place for their backups here, reached at Hohenheim's SSH port. Off on every server until someone switches it on; switched off again, what is here stays and new backups are refused.", "scope": "help"}],
@@ -29480,7 +29313,53 @@
   "safe_removed_stays": {"text": "What it removes stays on the disk until somebody makes room: this storage keeps no instant copies to put it back from.", "scope": "computer_backups"},
   "safe_checked": {"text": "Checked {$at :datetime day=recent style=numeric}: nothing stored here is damaged.", "scope": "computer_backups"},
   "safe_opened": {"text": "The computer opened its newest backup on {$at :date style=numeric}, it says.", "scope": "computer_backups"},
-  "silent_never": {"text": "It was connected {$at :datetime day=recent style=numeric} and has not made one yet.", "scope": "computer_backups"},
+  "silent_never": [{"text": "It was connected {$at :datetime day=recent style=numeric} and has not made one yet.", "scope": "computer_backups"}, {"text": "The server said: {$words}", "scope": "server_ssh_keys"}],
+  "uses_since": {"text": "Sign-ins are known from {$since :datetime style=numeric} on; what was used before is not known.", "scope": "server_ssh_keys"},
+  "uses_unread": {"text": "When a key was used is not known: Hohenheim reads the sign-ins of the server it runs on, while its SSH watch is on.", "scope": "server_ssh_keys"},
+  "also_command": {"text": "This server also asks a program which keys to let in; those are not in this list.", "scope": "server_ssh_keys"},
+  "also_certificates": {"text": "This server also lets in keys signed by an authority; those are not in this list.", "scope": "server_ssh_keys"},
+  "unread": {"text": "The keys of these accounts could not be read: {$accounts}.", "scope": "server_ssh_keys"},
+  "no_name": {"text": "No name", "scope": "server_ssh_keys"},
+  "no_name_comment": {"text": "No name ({$comment})", "scope": "server_ssh_keys"},
+  "limited": {"text": "With limits of its own", "scope": "server_ssh_keys"},
+  "added_at": {"text": "{$at :datetime style=numeric}", "scope": "server_ssh_keys"},
+  "added_before": {"text": "Before {$at :date style=numeric}, not known when", "scope": "server_ssh_keys"},
+  "used_at": {"text": "{$at :datetime style=numeric}", "scope": "server_ssh_keys"},
+  "used_not_since": {"text": "Not since {$since :date style=numeric}", "scope": "server_ssh_keys"},
+  "counted": {"text": "{$count :integer}", "scope": "server_ssh_keys"},
+  "name_it": {"text": "Name it", "scope": "server_ssh_keys"},
+  "name_change": {"text": "Change the name", "scope": "server_ssh_keys"},
+  "name_save": {"text": "Save the name", "scope": "server_ssh_keys"},
+  "named": {"text": "The key is called {$name} now.", "scope": "server_ssh_keys"},
+  "unnamed": {"text": "The key has no name any more.", "scope": "server_ssh_keys"},
+  "read_line": {"text": "{$name} {$key} opens {$account}; added: {$added}; last used: {$used}; from: {$from}; sign-ins in 30 days: {$count}", "scope": "server_ssh_keys"},
+  "ssh_key": {"text": "The key's whole fingerprint, SHA256:..., as the server's read gives it.", "scope": "help"},
+  "ssh_key_name": {"text": "Whose key it is, such as \"Jelle, laptop\"; empty takes the name off.", "scope": "help"},
+  "ssh_key_unknown": {"text": "No account on this server has that key", "scope": "violations"},
+  "ssh_key_name_long": {"text": "A name is at most {$most :integer} characters long", "scope": "violations"},
+  "name_server_ssh_key_description": {"text": "Gives a key that opens an account of the server over SSH a name, or takes it off. Operators only.", "scope": "hohenheim"},
+  "mcp_tool_server_ssh_key_set": {"text": "Names one of the SSH keys that open an account of a server, or takes the name off. The server's read lists them, each with its fingerprint, when it was added and last used, and from where.", "scope": "hohenheim"},
+  "ssh_sign_in_new": {"text": "Somebody signed in over SSH in a new way", "scope": "notification_event"},
+  "ssh_sign_in_key": {"text": "{$server}: {$account} signed in with a key never used there", "scope": "alert"},
+  "ssh_sign_in_other": {"text": "{$server}: {$account} signed in without a key ({$way}), which nobody did there", "scope": "alert"},
+  "ssh_sign_in_account": {"text": "{$server}: somebody signed in as {$account}, a quiet account", "scope": "alert"},
+  "ssh_sign_in_place": {"text": "{$server}: {$account} signed in from a new place", "scope": "alert"},
+  "ssh_sign_in_from": {"text": "{$at :datetime style=numeric}, from {$ip}.", "scope": "alert"},
+  "ssh_sign_in_from_server": {"text": "{$at :datetime style=numeric}, from {$server} ({$ip}).", "scope": "alert"},
+  "ssh_sign_in_place_days": {"text": "Nobody signed in from this network in the {$days :integer} days before.", "scope": "alert"},
+  "ssh_sign_in_place_since": {"text": "Nobody signed in from this network since {$since :datetime style=numeric}, as far back as is known.", "scope": "alert"},
+  "ssh_sign_in_account_last": {"text": "Nobody had signed in as {$account} since {$last :datetime style=numeric}.", "scope": "alert"},
+  "ssh_sign_in_account_never": {"text": "Nobody had signed in as {$account} since {$since :datetime style=numeric}, as far back as is known.", "scope": "alert"},
+  "ssh_sign_in_named": {"text": "The key is {$name} ({$key}).", "scope": "alert"},
+  "ssh_sign_in_unnamed": {"text": "The key has no name: {$key}.", "scope": "alert"},
+  "ssh_sign_in_comment": {"text": "The key has no name: {$key}, with \"{$comment}\" behind it.", "scope": "alert"},
+  "ssh_sign_in_file_added": {"text": "It stands in {$account}'s authorized_keys since {$at :datetime style=numeric}.", "scope": "alert"},
+  "ssh_sign_in_file_changed": {"text": "It stands in {$account}'s authorized_keys, not known since when; that file last changed at {$at :datetime style=numeric}.", "scope": "alert"},
+  "ssh_sign_in_file_gone": {"text": "It no longer stands in {$account}'s authorized_keys.", "scope": "alert"},
+  "ssh_sign_in_file_other": {"text": "It does not stand in {$account}'s authorized_keys: this server lets keys in by another way too.", "scope": "alert"},
+  "ssh_sign_in_file_unknown": {"text": "Where it stands is not known: the server did not say.", "scope": "alert"},
+  "ssh_sign_in_known_since": {"text": "What was used before {$since :datetime style=numeric} is not known.", "scope": "alert"},
+  "name_server_ssh_key": [{"text": "Name an SSH key", "scope": "hohenheim"}, {"text": "{$actor} named an SSH key of {$subject}", "scope": "hohenheim", "target": "happened"}],
   "back_told": {"text": "{$name} backs up again", "scope": "computer_backups"},
   "back_detail": {"text": "Its last backup arrived {$at :datetime day=recent style=numeric}.", "scope": "computer_backups"},
   "full_near": {"text": "Nearly full", "scope": "computer_backups"},
