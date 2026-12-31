@@ -160,6 +160,16 @@ class ComputerConnectLineLiveTest {
             assertThat(due.said()).as("step 5: made up").contains("Backup made: ", "Last backup 20");
             assertThat(this.lastBackup()).as("step 5: it counts").isAfter(last);
 
+            // 5b. Its files come back beside the ones that are there, over none of them.
+            String back = this.on("hohenheim-backup list | tail -n 1 | cut -c1-10").said().strip();
+            Ran restored = this.on("cd /tmp && echo changed > /root/note && hohenheim-backup restore " + back
+                + " note files && cat /tmp/restored-*/root/note /root/note"
+                + " && cmp /tmp/restored-*/root/files/photos /root/files/photos && echo same");
+            assertThat(restored.said()).as("step 5b").contains("Put back in /tmp/restored-" + back)
+                .endsWith("a\nchanged\nsame\n");
+            assertThat(this.on("hohenheim-backup restore 1999-01-01").said()).as("step 5b: none of that day")
+                .contains("There is no backup of 1999-01-01");
+
             // 6. Another computer takes over with a new line and the passphrase of the backups that are there: a wrong
             //    one opens nothing, and the computer before it is told that its key was ended and stops asking.
             String phrase = this.on("cp -r /etc/hohenheim-backup /old && mv /etc/hohenheim-backup /etc/before"

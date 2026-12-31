@@ -336,8 +336,8 @@ back_up() {
     fi
 }
 
-# due: whether none was made since the last DAILY_AT (seconds into the day) that has been. Asked every hour, so a computer that was off, and one
-# whose backup failed, makes it up.
+# due: whether none was made since the last DAILY_AT (seconds into the day) that has been. Asked every hour, so a
+# computer that was off, and one whose backup failed, makes it up.
 due() {
     [ ! -f "$CONF/ended" ] || return 1
     last=$(cat "$CONF/last" 2>/dev/null)
@@ -358,7 +358,9 @@ timer() {
     elif [ "$(id -u)" -ne 0 ] && systemctl --user show-environment >/dev/null 2>&1; then
         systemd_timer "$HOME/.config/systemd/user" --user
         # So that it runs while nobody is signed in, too; not every system lets a person say that of himself.
-        loginctl --no-ask-password enable-linger "$(id -un)" >/dev/null 2>&1 || say "$SAY_SIGNED_IN_ONLY"
+        if ! loginctl --no-ask-password enable-linger "$(id -un)" >/dev/null 2>&1; then
+            { have sudo && yes "$SAY_ALWAYS" && sudo loginctl enable-linger "$(id -un)"; } || say "$SAY_SIGNED_IN_ONLY"
+        fi
     elif have crontab; then
         { crontab -l 2>/dev/null | grep -v "$PROGRAM"; echo "30 * * * * \"$BIN/$PROGRAM\" due"; } | crontab - \
             || say "$SAY_NO_TIMER" "$BIN/$PROGRAM due"
@@ -551,6 +553,45 @@ settings() {
     . "$CONF/settings"
 }
 
+# backup_of DAY: the newest backup that begins so, a day or a day and a time as `list` shows them
+backup_of() {
+    [ -n "$1" ] || { say "$SAY_WHICH" "$PROGRAM list" >&2; return 1; }
+    FOUND=$("$BORG" list --short --glob-archives "$(echo "$1" | tr -d ':' | tr ' ' '-')*" | tail -n 1)
+    [ -n "$FOUND" ] || { say "$SAY_NO_SUCH" "$1" >&2; return 1; }
+}
+
+# open_backup DAY: the whole backup as a folder to copy from, nothing of it written to this computer
+open_backup() {
+    backup_of "$1" || return
+    folder="$HOME/$FOUND"
+    mkdir -p "$folder"
+    if ! "$BORG" mount "::$FOUND" "$folder" 2>"$WORK/open"; then
+        rmdir "$folder"
+        say "$SAY_NO_MOUNT" "$PROGRAM restore $1" >&2
+        return 1
+    fi
+    say "$SAY_OPENED" "$folder" "umount '$folder'"
+}
+
+# restore DAY [PATH...]: puts files back in a folder of their own beside the ones that are there, over none of them
+restore() {
+    backup_of "${1:-}" || return
+    shift
+    folder="$PWD/restored-$FOUND"
+    mkdir "$folder" && cd "$folder" || return 1
+    count=$#
+    while [ "$count" -gt 0 ]; do
+        case $1 in
+            /*) set -- "$@" "${1#/}" ;;
+            *) set -- "$@" "${HOME#/}/$1" ;;
+        esac
+        shift
+        count=$((count - 1))
+    done
+    "$BORG" extract "::$FOUND" "$@" || { say "$SAY_NOT_RESTORED" "$folder" >&2; return 1; }
+    say "$SAY_RESTORED" "$folder"
+}
+
 status_now() {
     if [ -f "$CONF/ended" ]; then
         say "$SAY_STOPPED"
@@ -595,7 +636,19 @@ case ${1:-help} in
     status)
         settings
         status_now ;;
+    list | open | restore)
+        settings
+        borg_ready
+        reach || exit
+        what=$1
+        shift
+        case $what in
+            list) "$BORG" list --format '{time:%Y-%m-%d %H:%M}{NL}' ;;
+            open) open_backup "${1:-}" ;;
+            restore) restore "$@" ;;
+        esac ;;
     *)
         settings
-        say "$SAY_HELP" "$PROGRAM" "$PROGRAM" ;;
+        say "$SAY_HELP" "$PROGRAM" "$PROGRAM"
+        say "$SAY_HELP_BACK" "$PROGRAM" "$PROGRAM" ;;
 esac
