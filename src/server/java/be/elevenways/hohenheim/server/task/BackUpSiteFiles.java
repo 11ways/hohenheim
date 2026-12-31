@@ -15,7 +15,6 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduledTask;
 import be.elevenways.zenit.common.task.TaskContext;
-import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -84,18 +83,20 @@ public class BackUpSiteFiles extends ScheduledTask {
         for (Row site : SiteFileBackups.covered()) {
             if (ctx.stopAtCheckpoint()) return;
             int siteId = site.get(SiteModel.ID);
-            if (!SiteFileBackups.owes(siteId)) continue;
             try {
+                if (!SiteFileBackups.owes(siteId)) continue;
                 SiteFileBackups.backUp(siteId, ProgressSink.SILENT, () -> waitForOthers(ctx));
                 made++;
-            } catch (Violations refused) {
+            } catch (RuntimeException thrown) {
                 if (ctx.stopAtCheckpoint()) return;
                 // One address's failure keeps no other from its backup.
-                Microcopy why = refused.all().getFirst().message();
-                failed++;
+                Microcopy why = SiteFileBackups.wordsOf(thrown);
+                // Somebody's own backup or restore of it is no failure to be told of; CheckBackupsDue tells one missed.
+                boolean busy = SiteFileBackups.BUSY.equals(why.key());
+                if (!busy) failed++;
                 ctx.report(HohenheimMicrocopy.SITE.of("backup_night_failed")
                     .withArg("name", String.valueOf((Object) site.get(SiteModel.NAME))).withArg("reason", why));
-                SiteFileBackups.alert(site, why);
+                if (!busy) SiteFileBackups.alert(site, why);
             }
         }
         if (failed > 0) {

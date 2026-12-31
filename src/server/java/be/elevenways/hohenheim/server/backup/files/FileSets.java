@@ -164,15 +164,17 @@ public final class FileSets {
         for (String path : before.keySet()) {
             if (!run.held.containsKey(path)) gone++;
         }
+        int missing = gone;
         long bytes = run.held.values().stream().mapToLong(FileSetList.Entry::size).sum();
         String key = this.lists() + Uuids.v7();
         BackupStorages.Sent list = BackupStorages.storeWriting(this.storage, key, 256L * (run.held.size() + 1),
             out -> BackupCipher.encryptDeflatedTo(LIST_MAGIC, out, this.keys,
                 plain -> FileSetList.write(run.held.values(), plain)),
-            sent -> watch.listed(key, sent.sha256()));
+            sent -> watch.listed(new Made(key, sent.sha256(), run.held.size(), bytes, run.sent, run.sentBytes,
+                missing)));
         this.requireStored(key, list.sha256());
         Files.deleteIfExists(journal);
-        return new Made(key, list.sha256(), run.held.size(), bytes, run.sent, run.sentBytes, gone);
+        return new Made(key, list.sha256(), run.held.size(), bytes, run.sent, run.sentBytes, missing);
     }
 
     /** What a run asks and tells while it sends. */
@@ -189,8 +191,8 @@ public final class FileSets {
         /** Told the part of the bytes to send that was sent. */
         void sent(double part);
 
-        /** Told what the list will be called, before it can lie in the storage. */
-        void listed(@NonNull String key, @NonNull String sha256) throws IOException;
+        /** Told what the list will be called and holds, before it can lie in the storage. */
+        void listed(@NonNull Made made) throws IOException;
     }
 
     private void pass(@NonNull FileSource source, @NonNull Run run, @NonNull Path journal, @NonNull Watch watch)

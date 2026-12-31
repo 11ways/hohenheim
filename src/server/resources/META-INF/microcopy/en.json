@@ -29548,5 +29548,6 @@
   "site_backup_stopped": {"text": "Stopped before every file was sent; the next backup goes on where this one was", "scope": "violations"},
   "site_backup_late": {"text": "The nightly backup covers its own files, but no complete backup came in time.", "scope": "attention_detail"},
   "backup_nightly": {"text": "Nightly backup", "scope": "site"},
-  "keeps_site_backups": {"text": "Backups of its files", "scope": "backup_target"}
+  "keeps_site_backups": {"text": "Backups of its files", "scope": "backup_target"},
+  "site_backup_restore_unfinished": {"text": "Not every file came back: {$reason}. What stood there before is backup {$before}", "scope": "violations"}
 }

@@ -29548,5 +29548,6 @@
   "site_backup_stopped": {"text": "Gestopt voor elk bestand verstuurd was; de volgende back-up gaat verder waar deze was", "scope": "violations"},
   "site_backup_late": {"text": "De nachtelijke back-up dekt de eigen bestanden, maar er kwam geen volledige back-up op tijd.", "scope": "attention_detail"},
   "backup_nightly": {"text": "Nachtelijke back-up", "scope": "site"},
-  "keeps_site_backups": {"text": "Back-ups van zijn bestanden", "scope": "backup_target"}
+  "keeps_site_backups": {"text": "Back-ups van zijn bestanden", "scope": "backup_target"},
+  "site_backup_restore_unfinished": {"text": "Niet elk bestand kwam terug: {$reason}. Wat er eerst stond is back-up {$before}", "scope": "violations"}
 }

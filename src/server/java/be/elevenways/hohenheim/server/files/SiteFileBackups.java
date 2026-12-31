@@ -32,6 +32,7 @@ import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.storage.PutOptions;
 import be.elevenways.zenit.server.storage.StorageAdapter;
@@ -83,6 +84,9 @@ public final class SiteFileBackups {
     public interface Way {
         void open() throws IOException;
     }
+
+    /** The refusal of a second backup or restore of an address while one works. */
+    public static final String BUSY = "site_backup_busy";
 
     private SiteFileBackups() {
     }
@@ -166,7 +170,7 @@ public final class SiteFileBackups {
     private static KeyedLocks.@NonNull Held turnOf(int siteId) {
         KeyedLocks.Held turn = TURNS.tryHold(siteId);
         if (turn == null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_backup_busy"));
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(BUSY));
         }
         return turn;
     }
@@ -207,18 +211,14 @@ public final class SiteFileBackups {
                     }
 
                     @Override
-                    public void listed(@NonNull String key, @NonNull String sha256) {
-                        // On its row before anything can lie under the key: a run cut off here is looked for by it.
-                        backup.set(SiteFileBackupModel.REMOTE_KEY, key);
-                        backup.set(SiteFileBackupModel.SHA256, sha256);
+                    public void listed(FileSets.@NonNull Made listed) {
+                        // On its row before anything can lie under the key: a run cut off here is looked for by it,
+                        // and says what it holds once its list is found whole.
+                        record(backup, listed);
                         backups.saveWritten(backup);
                     }
                 });
-            backup.set(SiteFileBackupModel.REMOTE_KEY, made.listKey());
-            backup.set(SiteFileBackupModel.SHA256, made.listSha());
-            backup.set(SiteFileBackupModel.FILES, made.files());
-            backup.set(SiteFileBackupModel.SIZE_BYTES, made.bytes());
-            backup.set(SiteFileBackupModel.SENT_BYTES, made.sentBytes());
+            record(backup, made);
             backup.set(SiteFileBackupModel.STATUS, BackupStatus.COMPLETE.key());
             backups.saveWritten(backup);
             return backup;
@@ -233,13 +233,22 @@ public final class SiteFileBackups {
         }
     }
 
+    private static void record(@NonNull Row backup, FileSets.@NonNull Made made) {
+        backup.set(SiteFileBackupModel.REMOTE_KEY, made.listKey());
+        backup.set(SiteFileBackupModel.SHA256, made.listSha());
+        backup.set(SiteFileBackupModel.FILES, made.files());
+        backup.set(SiteFileBackupModel.SIZE_BYTES, made.bytes());
+        backup.set(SiteFileBackupModel.SENT_BYTES, made.sentBytes());
+    }
+
     private static @NonNull Violations refused(@NonNull Microcopy why, @NonNull Exception cause) {
         Violations refused = Violations.ofForm(why);
         refused.initCause(cause);
         return refused;
     }
 
-    private static @NonNull Microcopy wordsOf(@NonNull Exception failed) {
+    /** @return why a backup or restore did not work, in words */
+    public static @NonNull Microcopy wordsOf(@NonNull Exception failed) {
         if (failed instanceof BackupStorages.Failure told) return told.words();
         if (failed instanceof Violations refused) return refused.all().getFirst().message();
         Blast.log("FILE BACKUP: failed -", HohenheimViolations.reasonOf(failed));
@@ -286,12 +295,20 @@ public final class SiteFileBackups {
 
     // -- the end of old backups ---------------------------------------------------------------------------------------
 
-    /** Keeps the newest backups of the site as the setting says; what then no list names goes, in its turn. */
+    /**
+     * Keeps the newest backups of the site as the setting says; what then no list names goes, in its turn. An old one
+     * that cannot be removed now stays for the next night: the backup just made is no less whole for it.
+     */
     private static void keep(int siteId) {
         Set<Integer> touched = new HashSet<>();
         RETENTION.sweep(siteId, old -> {
             touched.add(old.get(SiteFileBackupModel.TARGET_ID));
-            LEDGER.delete(old);
+            try {
+                LEDGER.delete(old);
+            } catch (RuntimeException stays) {
+                Blast.log("FILE BACKUP: an old backup of site", siteId, "stays until its storage answers -",
+                    HohenheimViolations.reasonOf(stays));
+            }
         });
         Row newest = newest(siteId, null);
         // The storage just written to as well: a run that failed there earlier left objects no list names.
@@ -391,16 +408,27 @@ public final class SiteFileBackups {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_backup_no_such_file")
                     .withArg("path", "/" + wanted));
             }
-            // Everything a restore needs is established before anything is changed.
+            // Every file it needs lies in the storage with its size before anything is changed; one damaged there is
+            // found as it is read, and then the backup taken first is what stood here.
             sets.requireThere(entries);
             boolean whole = inPlace && wanted.isEmpty();
             requireRoom(site, entries, whole);
             Row before = inPlace ? backUpHeld(site, ProgressSink.SILENT, () -> { }) : null;
-            int written = write(siteId, sets, entries, progress);
-            int removed = whole ? removeOthers(siteId, entries) : 0;
+            int written;
+            int removed;
+            try {
+                written = write(siteId, sets, entries, progress);
+                removed = whole ? removeOthers(siteId, entries) : 0;
+            } catch (IOException | RuntimeException broken) {
+                if (before == null) throw broken;
+                throw refused(HohenheimMicrocopy.VIOLATIONS.of("site_backup_restore_unfinished")
+                    .withArg("reason", wordsOf(broken)).withArg("before", String.valueOf((Object) Objects
+                        .requireNonNullElse(RecordCodes.nameUnjudged(SiteFileBackupModel.MODEL_ID, String.valueOf(
+                            (Object) before.get(SiteFileBackupModel.ID))), ""))), broken);
+            }
             if (inPlace) keep(siteId);
             return new Restored(before, written, removed);
-        } catch (IOException failed) {
+        } catch (IOException | StorageException failed) {
             throw refused(wordsOf(failed), failed);
         } finally {
             SiteFiles.forget(siteId);

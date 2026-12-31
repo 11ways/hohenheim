@@ -165,6 +165,19 @@ class SiteFileBackupJourneyTest extends HohenheimTestBase {
         assertThat(contentsOf(own)).as("step 8: nothing changed").isEqualTo(before);
         Files.write(lost, kept);
 
+        // 8b. One damaged there with its size kept is found as it is read: the refusal names the backup of what stood.
+        Path film = lost;
+        byte[] good = Files.readAllBytes(film);
+        byte[] bad = good.clone();
+        bad[bad.length - 1] ^= 1;
+        Files.write(film, bad);
+        for (String each : first.keySet()) Files.deleteIfExists(own.resolve(each));
+        assertThat(keyOf(catchThrowable(() -> SiteFileBackups.restoreInPlace(one, null, ProgressSink.SILENT))))
+            .as("step 8b: said, with the way back").isEqualTo("site_backup_restore_unfinished");
+        Files.write(film, good);
+        SiteFileBackups.restoreInPlace(one, null, ProgressSink.SILENT);
+        assertThat(contentsOf(own)).as("step 8b: once repaired it comes back").isEqualTo(first);
+
         // 9. Keeping one: the older backups go with what only they named; with a list that cannot be read nothing does.
         Integer kept3 = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_RETENTION);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.BACKUP_RETENTION, 1);

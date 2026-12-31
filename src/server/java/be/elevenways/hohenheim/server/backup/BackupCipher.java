@@ -336,7 +336,15 @@ public final class BackupCipher {
     public static @NonNull InputStream decrypting(byte @NonNull [] magic, @NonNull InputStream encrypted,
                                                  @NonNull String source, @NonNull BackupKeys keys,
                                                  @NonNull Segments segments) throws IOException {
-        return new Decrypting(opened(magic, encrypted, keys), encrypted, source, segments);
+        Header header;
+        try {
+            header = opened(magic, encrypted, keys);
+        } catch (IOException | RuntimeException unopened) {
+            // Its caller gets no stream to close, so the storage's own would stay open.
+            encrypted.close();
+            throw unopened;
+        }
+        return new Decrypting(header, encrypted, source, segments);
     }
 
     /**
