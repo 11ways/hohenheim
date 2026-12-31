@@ -28,6 +28,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -55,7 +56,12 @@ public final class ComputerBackupDoor implements SshService {
         record Opens(int instanceId, @NonNull SshKeyPrincipal login) implements Offered {}
 
         /** It opened one once; {@code why} says why no more. */
-        record Closed(int instanceId, @NonNull Microcopy why) implements Offered {}
+        record Closed(int instanceId, @NonNull Microcopy why, @NonNull AtomicBoolean told) implements Offered {
+
+            Closed(int instanceId, @NonNull Microcopy why) {
+                this(instanceId, why, new AtomicBoolean());
+            }
+        }
 
         /** Nobody ever gave it to a place. */
         record Unknown() implements Offered {}
@@ -142,6 +148,11 @@ public final class ComputerBackupDoor implements SshService {
         String address = peer.address();
         Offered offered = peer.attached(Offered.class);
         if (offered instanceof Offered.Closed closed) {
+            // Told once: a second command on the same connection ends it.
+            if (closed.told().getAndSet(true)) {
+                peer.close();
+                return null;
+            }
             asSystem(() -> ComputerBackups.turnedAway(closed.instanceId(), Outcome.KEY_ENDED, address));
             return BorgPlaceServe.refusing(say(closed.why(), LocaleChain.empty()));
         }
@@ -149,21 +160,15 @@ public final class ComputerBackupDoor implements SshService {
             return null;
         }
         LocaleChain locales = localesOf(opens.login());
-        // Asked now, not at the sign-in: the connection may have stood open since, its key ended meanwhile.
-        AtomicReference<SshProgram> program = new AtomicReference<>();
-        asSystem(() -> program.set(switch (ComputerBackups.keyStillOpens(opens.instanceId(), opens.login())
+        return new BorgPlaceServe(opens.instanceId(), () -> {
+            // Asked now, not at the sign-in: the connection may have stood open since, its key ended meanwhile.
+            AtomicReference<BorgPlaceServe.Admission> admission = new AtomicReference<>();
+            asSystem(() -> admission.set(ComputerBackups.keyStillOpens(opens.instanceId(), opens.login())
                 ? ComputerBackups.admit(opens.instanceId())
-                : new ComputerBackups.Admission.Refused(ComputerBackups.words("refused_key_ended"))) {
-            case ComputerBackups.Admission.Admitted admitted -> new BorgPlaceServe(admitted.place(),
-                words -> say(words, locales),
-                received -> asSystem(() -> ComputerBackups.received(received, address)),
-                () -> asSystem(() -> ComputerBackups.turnedAway(opens.instanceId(), Outcome.REFUSED, address)));
-            case ComputerBackups.Admission.Refused refused -> {
-                ComputerBackups.turnedAway(opens.instanceId(), Outcome.REFUSED, address);
-                yield BorgPlaceServe.refusing(say(refused.words(), locales));
-            }
-        }));
-        return program.get();
+                : new BorgPlaceServe.Admission.Refused(ComputerBackups.words("refused_key_ended"))));
+            return admission.get();
+        }, words -> say(words, locales), received -> asSystem(() -> ComputerBackups.received(received, address)),
+            () -> asSystem(() -> ComputerBackups.turnedAway(opens.instanceId(), Outcome.REFUSED, address)));
     }
 
     /** A connection that tried a key or a password nobody gave a place is a failed sign-in, as at SFTP. */

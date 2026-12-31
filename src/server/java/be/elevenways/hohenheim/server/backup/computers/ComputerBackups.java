@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.BackupPlaceKeyModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.backup.borg.BorgPlaceServe;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
@@ -33,6 +34,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -55,15 +57,13 @@ public final class ComputerBackups {
     /** How many connections the page shows. */
     private static final int SHOWN = 20;
 
+    /** What a backup leaves free on the disk it goes to: every staging lane's reserve. */
+    private static final long KEPT_FREE_BYTES = DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
+
+    /** Within this a computer turned away again for the same reason, from the same address, is one line. */
+    private static final Duration SAME_TRY = Duration.ofHours(1);
+
     private ComputerBackups() {
-    }
-
-    /** What a connection comes to: the place it is served, or why it is turned away. */
-    public sealed interface Admission {
-
-        record Admitted(BorgPlaceServe.@NonNull Place place) implements Admission {}
-
-        record Refused(@NonNull Microcopy words) implements Admission {}
     }
 
     /** @return whether the server takes backups of other computers */
@@ -101,9 +101,10 @@ public final class ComputerBackups {
         });
     }
 
-    /** Ends the key of a place's computer at once. */
+    /** Ends the key of a place's computer at once, a backup that arrives with it now included. */
     public static void disconnect(int instanceId) {
         SshKeys.endBound(recordOf(instanceId));
+        BorgPlaceServe.cut(instanceId);
     }
 
     /** @return the key that opens the place now, null for none */
@@ -135,7 +136,7 @@ public final class ComputerBackups {
      * AIDEV-NOTE: every answer that is not a plain yes turns it away and changes nothing: a computer tries again, and
      * a backup taken where its folder is unknown could begin a second, empty history beside the real one.
      */
-    static @NonNull Admission admit(int instanceId) {
+    static BorgPlaceServe.@NonNull Admission admit(int instanceId) {
         Row app = Models.get(InstanceModel.class).findById(instanceId);
         if (app == null || !ComputerBackupsKind.isPlace(app)) {
             return refused("refused_gone");
@@ -153,22 +154,25 @@ public final class ComputerBackups {
         }
         String serverName = server.get(HostModel.NAME);
         StorageAreas.Area area = StorageAreas.ofVolume(folders.getFirst(), server);
-        DiskSpace room = StorageAreas.spaceOf(server, area);
-        if (room == null) {
+        DiskSpace space = StorageAreas.spaceOf(server, area);
+        if (space == null) {
             return refused("refused_unready");
         }
-        if (room.freeBytes() < DatabaseBackups.DUMP_FREE_RESERVE_BYTES) {
+        if (space.freeBytes() <= KEPT_FREE_BYTES) {
             return refused("refused_no_room");
         }
         Row known = placeRow(instanceId);
-        return new Admission.Admitted(new BorgPlaceServe.Place(instanceId, serverName,
+        // One backup never takes the server's last room: Borg ends it in words where that would begin.
+        Long held = known == null ? Long.valueOf(0) : known.get(BackupPlaceModel.HELD_BYTES);
+        long room = (held == null ? 0 : held) + space.freeBytes() - KEPT_FREE_BYTES;
+        return new BorgPlaceServe.Admission.Admitted(new BorgPlaceServe.Place(instanceId, serverName,
             InstanceVolumes.hostPathOf(folders.getFirst(), serverName),
-            ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)),
+            Math.max(1, Math.min(ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)), room / 1_000_000)),
             known == null ? null : known.get(BackupPlaceModel.REPOSITORY_ID)));
     }
 
-    private static Admission.@NonNull Refused refused(@NonNull String key) {
-        return new Admission.Refused(HohenheimMicrocopy.COMPUTER_BACKUPS.of(key));
+    private static BorgPlaceServe.Admission.@NonNull Refused refused(@NonNull String key) {
+        return new BorgPlaceServe.Admission.Refused(HohenheimMicrocopy.COMPUTER_BACKUPS.of(key));
     }
 
     private static @Nullable Row placeRow(int instanceId) {
@@ -177,6 +181,9 @@ public final class ComputerBackups {
 
     /** Records what Hohenheim saw of a connection Borg answered, the place's Borg id at the first that left one. */
     static void received(BorgPlaceServe.@NonNull Received received, @Nullable String address) {
+        if (StoredRows.byId(Models.get(InstanceModel.class), received.instanceId()) == null) {
+            return;
+        }
         Row place = placeRow(received.instanceId());
         Long before = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
         boolean began = place == null || place.get(BackupPlaceModel.REPOSITORY_ID) == null;
@@ -194,13 +201,23 @@ public final class ComputerBackups {
         Models.get(BackupPlaceModel.class).save(place);
         Long added = after == null ? null : before != null ? Long.valueOf(Math.max(0, after - before))
             : began ? after : null;
-        record(received.instanceId(), Outcome.SERVED, address, received.since(), received.until(),
+        record(received.instanceId(), received.whole() ? Outcome.SERVED : Outcome.CUT_OFF, address, received.since(), received.until(),
             received.exitCode(), after, added);
     }
 
     /** Records a connection that was turned away. */
     static void turnedAway(int instanceId, @NonNull Outcome outcome, @Nullable String address) {
         Instant now = Now.instant();
+        BackupConnectionModel connections = Models.get(BackupConnectionModel.class);
+        Row last = connections.find().where(BackupConnectionModel.INSTANCE_ID.eq(instanceId))
+            .orderBy(BackupConnectionModel.ID, SortOrder.DESC).first();
+        if (last != null && outcome.token().equals(last.get(BackupConnectionModel.OUTCOME))
+                && Objects.equals(address, last.get(BackupConnectionModel.ADDRESS))
+                && last.get(BackupConnectionModel.BEGAN_AT).isAfter(now.minus(SAME_TRY))) {
+            last.set(BackupConnectionModel.ENDED_AT, now);
+            connections.save(last);
+            return;
+        }
         record(instanceId, outcome, address, now, now, null, null, null);
     }
 
@@ -272,9 +289,10 @@ public final class ComputerBackups {
         Long added = row.get(BackupConnectionModel.ADDED_BYTES);
         Integer exit = row.get(BackupConnectionModel.EXIT_CODE);
         String address = row.get(BackupConnectionModel.ADDRESS);
-        boolean served = Outcome.SERVED.token().equals(outcome);
+        boolean served = Outcome.SERVED.token().equals(outcome) || Outcome.CUT_OFF.token().equals(outcome);
         String key = !served ? Outcome.KEY_ENDED.token().equals(outcome) ? "arrived_key_ended" : "arrived_refused"
-            : added == null ? "arrived_unknown" : exit == null || exit != 0 ? "arrived_stopped" : "arrived";
+            : added == null ? "arrived_unknown"
+            : Outcome.CUT_OFF.token().equals(outcome) || exit != null && exit != 0 ? "arrived_stopped" : "arrived";
         return new ComputerBackupLine(words("when").withArg("at", began),
             words(key).withArg("bytes", added == null ? 0L : added)
                 .withArg("address", address == null ? "?" : address),

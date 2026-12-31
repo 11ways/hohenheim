@@ -72,6 +72,9 @@ public final class HohenheimSftp {
 
     private static final String TOGGLED = "hohenheim.sftp.toggled";
 
+    /** Set on a save of a server that began or ceased to take backups of computers. */
+    private static final String BACKUPS_TOGGLED = "hohenheim.sftp.backups_toggled";
+
     private static @Nullable SftpServer running;
     /** Whether what runs offers files, or only the door of the computers that back up here. */
     private static boolean files;
@@ -91,6 +94,8 @@ public final class HohenheimSftp {
         HostModel.SCHEMA.addAfterSaveHook(context -> {
             if (context.getAttribute(TOGGLED) != null) {
                 ServedFolders.afterCommit(HohenheimSftp::follow);
+            } else if (context.getAttribute(BACKUPS_TOGGLED) != null) {
+                ServedFolders.afterCommit(HohenheimSftp::followBackups);
             }
         });
     }
@@ -105,7 +110,7 @@ public final class HohenheimSftp {
         Row stored = row.get(HostModel.ID) == null ? null : StoredRows.of(Models.get(HostModel.class), row);
         // The port also opens for the computers that back up here, whichever server of this Hohenheim takes them.
         if (ComputerBackups.taken(row) != (stored != null && ComputerBackups.taken(stored))) {
-            context.setAttribute(TOGGLED, Boolean.TRUE);
+            context.setAttribute(BACKUPS_TOGGLED, Boolean.TRUE);
         }
         Boolean was = stored == null ? null : stored.get(HostModel.SERVES_SFTP);
         if (Objects.equals(on, was)) {
@@ -129,6 +134,20 @@ public final class HohenheimSftp {
     private static void follow() {
         startIfEnabled();
         HandlerSupport.inBackgroundLogged("SFTP: the ban rule's ports", BanService.INSTANCE::portsChanged);
+    }
+
+    /**
+     * A server began or ceased to take backups of computers: the port opens for the first and shuts after the last.
+     * Any other leaves it as it is, for a server of its own would lose every transfer and backup that runs.
+     */
+    private static void followBackups() {
+        if (wanted() != portOpen()) {
+            follow();
+        }
+    }
+
+    private static synchronized boolean portOpen() {
+        return running != null;
     }
 
     /**

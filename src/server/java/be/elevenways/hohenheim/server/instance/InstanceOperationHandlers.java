@@ -175,11 +175,11 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.STOP).source(SUBJECTS).applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::stop);
         OperationHandlers.attach(InstanceOperations.RESTART).source(SUBJECTS)
-                .applies(InstanceOperationHandlers::authored)
+                .applies(InstanceOperationHandlers::runs)
             .handle(InstanceOperationHandlers::restart);
         // The panel's restart, a background run: a refusal ends the run REFUSED in its own words, as a deploy's does.
         OperationHandlers.attach(InstanceOperations.RESTART_NOW).source(SUBJECTS)
-            .applies(InstanceOperationHandlers::authored)
+            .applies(InstanceOperationHandlers::runs)
             .availability(MoveWork.NOT_MOVING)
             .handle(call -> {
                 Row app = call.subject();
@@ -202,12 +202,12 @@ public final class InstanceOperationHandlers {
         Availability<Row> backupAvailability = (row, access) -> InstanceBackups.backupRefusal(row);
         // The synchronous holder must settle the prerequisite refusal under the carried invocation.
         OperationHandlers.attach(InstanceOperations.BACKUP).source(SUBJECTS)
-                .applies(InstanceOperationHandlers::authored)
+                .applies(InstanceOperationHandlers::runs)
                 .availability(Availability.judgedByHandler(backupAvailability))
             .handle(InstanceOperationHandlers::backup);
         // A restart of Hohenheim while its copies are sent follows the backup's helper again from what its run kept.
         OperationHandlers.attach(InstanceOperations.BACK_UP_NOW).source(SUBJECTS)
-                .applies(InstanceOperationHandlers::authored)
+                .applies(InstanceOperationHandlers::runs)
                 .availability(backupAvailability)
                 // A run's snapshot and send steps and its heading name the app's folders and its storage as they
                 // stand when it starts (board FO144 5a); a finished run keeps those words. Its keep step says what it
@@ -248,7 +248,7 @@ public final class InstanceOperationHandlers {
                 .availability((row, access) -> GitWebhookProvisioning.refusal(row))
             .handle(call -> GitWebhookProvisioning.connect(instanceId(call)));
         OperationHandlers.attach(InstanceOperations.SNAPSHOT).source(SUBJECTS)
-                .applies(InstanceOperationHandlers::authored)
+                .applies(InstanceOperationHandlers::runs)
             .handle(InstanceOperationHandlers::snapshot);
         // A generated instance's console is its product's (GameDomains sends through InstanceConsoles directly).
         OperationHandlers.attach(InstanceOperations.CONSOLE_COMMAND).source(SUBJECTS)
@@ -422,7 +422,7 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.MIGRATE).source(SUBJECTS)
             // An app made of releases has no container of its own to move: no surface offers it (a master is told so of
             // its server's app), and a call naming one is answered why, with what does work.
-            .applies(app -> InstanceMigrations.releasesRefusal(app) == null)
+            .applies(app -> InstanceMigrations.releasesRefusal(app) == null && !InstanceKinds.runsNothing(app))
             .notApplicable(app -> new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "instance "
                 + app.get(InstanceModel.ID) + " is made of releases", InstanceMigrations.releasesRefusal(app)))
             .preflight((app, input) -> InstanceMigrations.checkTarget(app.get(InstanceModel.ID), targetHost(input),
@@ -430,6 +430,7 @@ public final class InstanceOperationHandlers {
             .handle(InstanceOperationHandlers::migrate);
         // A move to another server of the cluster: the app's own server runs it (cluster AppMoves).
         OperationHandlers.attach(InstanceOperations.MOVE_TO_SERVER).source(SUBJECTS)
+            .applies(app -> !InstanceKinds.runsNothing(app))
             .handle(AppMoves::move);
         OperationHandlers.attach(InstanceOperations.EXEC).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
@@ -878,6 +879,14 @@ public final class InstanceOperationHandlers {
      */
     public static boolean authored(@NonNull Row instance) {
         return instance.get(InstanceModel.GENERATED_BY) == null;
+    }
+
+    /**
+     * An authored app with a workload: a place for backups has nothing to restart, and is neither copied nor moved by
+     * the lanes that stop a workload for it.
+     */
+    private static boolean runs(@NonNull Row instance) {
+        return authored(instance) && !InstanceKinds.runsNothing(instance);
     }
 
     /**

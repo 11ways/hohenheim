@@ -79,12 +79,6 @@ final class HostInventoryWrites {
                 apply(row, values, HostModel.PUBLIC_IPV6);
                 apply(row, values, HostModel.LAN_PARENT);
                 serves(row, values);
-        if (values.containsKey(HostModel.BACKUPS_AREA.getName())) {
-            String area = Texts.trimmedOrNull(values.get(HostModel.BACKUPS_AREA.getName()));
-            // Asked now, so a place put online later never finds a name no area has.
-            if (area != null) StorageAreas.named(row, area);
-            row.set(HostModel.BACKUPS_AREA, area);
-        }
                 if (values.get(HostModel.POSTURE.getName()) instanceof String posture) row.set(
                         HostModel.POSTURE, posture);
                 ServerRecords.saveSet(row);
@@ -127,6 +121,12 @@ final class HostInventoryWrites {
         flag(row, values, HostModel.SERVES_FOLDERS, "served_folders_switch");
         flag(row, values, HostModel.SERVES_SFTP, "sftp_switch");
         flag(row, values, HostModel.TAKES_BACKUPS, "computer_backups_switch");
+        if (values.containsKey(HostModel.BACKUPS_AREA.getName())) {
+            String area = Texts.trimmedOrNull(values.get(HostModel.BACKUPS_AREA.getName()));
+            // Asked now, so a place put online later never finds a name no area has.
+            if (area != null) StorageAreas.named(row, area);
+            row.set(HostModel.BACKUPS_AREA, area);
+        }
     }
 
     /** Sets one switch from a true or false the write carries; anything else is refused in the switch's words. */

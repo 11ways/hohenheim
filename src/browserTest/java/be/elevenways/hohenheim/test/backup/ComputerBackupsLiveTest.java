@@ -157,7 +157,8 @@ class ComputerBackupsLiveTest {
                 + " while [ $(du -sk /seen | cut -f1) -lt $((held + 4000)) ]; do sleep 0.05; done; kill -9 -$!", 0);
             this.settled(6);
             Row vanished = this.connections().getLast();
-            assertThat(vanished.get(BackupConnectionModel.EXIT_CODE)).as("step 5: no end is claimed for it").isNull();
+            assertThat(vanished.get(BackupConnectionModel.OUTCOME)).as("step 5: it was not whole")
+                .isEqualTo(BackupConnectionModel.Outcome.CUT_OFF.token());
             assertThat(vanished.get(BackupConnectionModel.ADDED_BYTES)).as("step 5: what arrived of it")
                 .isGreaterThan(3 * 1_000_000L);
             assertThat(this.helpers()).as("step 5: its helper is gone").isBlank();
@@ -233,7 +234,8 @@ class ComputerBackupsLiveTest {
 
         @Override
         public @NonNull SshProgram open(@NonNull SshPeer peer, @NonNull SshRequest request) {
-            return new BorgPlaceServe(this.place, String::valueOf, received -> { }, () -> { });
+            return new BorgPlaceServe(this.place.instanceId(), () -> new BorgPlaceServe.Admission.Admitted(this.place),
+                String::valueOf, received -> { }, () -> { });
         }
     }
 

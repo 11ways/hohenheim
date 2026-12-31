@@ -71,6 +71,9 @@ public class BackupConnectionModel extends Model {
         /** Borg answered it. */
         SERVED("served"),
 
+        /** Borg answered it, and the computer was gone, or was cut short, before it had said everything. */
+        CUT_OFF("cut_off"),
+
         /** It was turned away in words, the place unchanged. */
         REFUSED("refused"),
 

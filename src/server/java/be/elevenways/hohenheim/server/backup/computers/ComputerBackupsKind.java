@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.backup.borg.BorgPlaceServe;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
@@ -95,7 +96,9 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
     /** Borg runs in Hohenheim's helper container, so the server that holds the folder has Docker. */
     @Override public @NonNull Set<String> supportedRuntimes() { return Set.of(HostModel.RUNTIME_DOCKER); }
 
-    @Override public @NonNull InstanceRuntime runtimeFor(@NonNull String serverName) { return new NothingRuntime(); }
+    @Override public @NonNull InstanceRuntime runtimeFor(@NonNull String serverName) {
+        return new NothingRuntime(instanceId -> BorgPlaceServe.release(instanceId, serverName));
+    }
 
     @Override
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {

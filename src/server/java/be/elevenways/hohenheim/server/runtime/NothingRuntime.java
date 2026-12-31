@@ -7,6 +7,9 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.IOException;
 
 /**
  * The runtime of a kind that runs nothing: its app is its folders and its record, and no daemon holds a thing of it.
@@ -21,6 +24,21 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  */
 public final class NothingRuntime implements InstanceRuntime {
 
+    /** Ends what others still do with an app's folders, by the app's id. */
+    @FunctionalInterface
+    public interface Release {
+
+        /** @throws IOException when it is not certain that nobody writes into them any more */
+        void release(int instanceId) throws IOException;
+    }
+
+    private final Release release;
+
+    /** @param release asked before the app counts as stopped, and before it goes */
+    public NothingRuntime(@NonNull Release release) {
+        this.release = release;
+    }
+
     @Override
     public @NonNull String create(@NonNull InstanceSpec spec) {
         return spec.handle();
@@ -31,17 +49,30 @@ public final class NothingRuntime implements InstanceRuntime {
     }
 
     @Override
-    public void stop(@NonNull String handle, int graceSeconds) {
+    public void stop(@NonNull String handle, int graceSeconds) throws IOException {
+        this.letGo(handle);
     }
 
     @Override
-    public void destroy(@NonNull String handle) {
+    public void destroy(@NonNull String handle) throws IOException {
+        this.letGo(handle);
+    }
+
+    private void letGo(@NonNull String handle) throws IOException {
+        Integer id = idOf(handle);
+        if (id != null) {
+            this.release.release(id);
+        }
+    }
+
+    private static @Nullable Integer idOf(@NonNull String handle) {
+        ControllerScope.Scoped scoped = ControllerScope.parse(handle);
+        return scoped == null ? null : RawValues.parsedInt(scoped.discriminator());
     }
 
     @Override
     public @NonNull InstanceStatus status(@NonNull String handle) {
-        ControllerScope.Scoped scoped = ControllerScope.parse(handle);
-        Integer id = scoped == null ? null : RawValues.parsedInt(scoped.discriminator());
+        Integer id = idOf(handle);
         Row app = id == null ? null : Models.get(InstanceModel.class).findById(id);
         if (app == null) {
             return new InstanceStatus(ContainerState.ABSENT, null);

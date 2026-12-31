@@ -69,6 +69,12 @@ public final class InstanceKinds {
         return handlerFor(id);
     }
 
+    /** @return whether an app of this kind runs nothing at all ({@link InstanceKindHandler#runsNothing}) */
+    public static boolean runsNothing(@NonNull Row instance) {
+        InstanceKindHandler kind = handlerOf(instance);
+        return kind != null && kind.runsNothing();
+    }
+
     /** @return the handler of the instance row's kind, or null for an unknown kind */
     public static @Nullable InstanceKindHandler handlerOf(@NonNull Row instance) {
         return getHandler(instance.get(InstanceModel.KIND));
