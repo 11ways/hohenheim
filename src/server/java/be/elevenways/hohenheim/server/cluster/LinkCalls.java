@@ -279,6 +279,15 @@ final class LinkCalls {
     }
 
     /**
+     * @param key the key this server presents to the linked server
+     * @return the answer of the linked server at {@code baseUrl} to this server handing over what was started here after
+     *         an SSH sign-in ({@link SshRecordLink})
+     */
+    static @NonNull Answer recorded(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body) {
+        return call(baseUrl, ClusterEndpoints.RECORDED, body, key);
+    }
+
+    /**
      * @param key the key this server presents to its master
      * @return the answer of the master at {@code baseUrl} to this server asking whether an SFTP login no account here
      *         matched is one of its people; it waits a status call's deadline, never a tool's

@@ -70,6 +70,7 @@ shape call /api/cluster/move/landing
 shape call /api/cluster/move/open
 shape call /api/cluster/move/part
 shape call /api/cluster/move/settle
+shape call /api/cluster/recorded
 shape call /api/cluster/rows
 shape call /api/cluster/run
 shape call /api/cluster/sftp

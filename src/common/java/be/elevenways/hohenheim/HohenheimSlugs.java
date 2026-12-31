@@ -28,6 +28,8 @@ public final class HohenheimSlugs {
     public static final String AUTH_PROVIDERS = "auth-providers";
     public static final String BACKUP_TARGETS = "backup-targets";
     public static final String BANS = "bans";
+    public static final String SSH_SIGN_INS = "ssh-sign-ins";
+    public static final String SSH_PROGRAMS = "ssh-programs";
     public static final String BUILD_HOOKS = "build-hooks";
     public static final String BUILDS = "builds";
     public static final String CERTIFICATES = "certificates";

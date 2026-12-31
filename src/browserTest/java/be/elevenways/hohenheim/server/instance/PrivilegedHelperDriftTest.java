@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.SshRecording;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.host.LoopDirectIo;
@@ -124,7 +125,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("88 714d9ec9a78b36166abb033765365771e2ac7ab0583bec045da5b59fc1c1df7f");
+            .isEqualTo("89 76ca68cbf22a77da2a64fc240ffc59986097bb5b840da8eeb22687777ae3392c");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -1178,7 +1179,7 @@ class PrivilegedHelperDriftTest {
         // 59. (2026-12-31) Helper 88: ssh-keys only reads and says no line of a file itself; it ends with the word its
         //     reader takes an answer for whole by, and says the keys ssh-passwords proved with, noted before their use.
         PrivilegedHelper.Verb keys = PrivilegedHelper.Verb.SSH_KEYS;
-        String keysArm = body.substring(body.indexOf("    ssh-keys)\n"), body.indexOf("    backups-own)\n"));
+        String keysArm = body.substring(body.indexOf("    ssh-keys)\n"), body.indexOf("    ssh-recording)\n"));
         assertThat(List.of(keys.since(), keys.optional(), PrivilegedHelper.needed() < 88)).as("step 59")
             .containsExactly(88, true, true);
         assertThat(keysArm).as("step 59").contains("echo 'read'\n        ;;", "echo 'sshd none'", "'unread %s\\n'",
@@ -1186,5 +1187,24 @@ class PrivilegedHelperDriftTest {
         String proves = body.substring(body.indexOf("\nssh_passwords_prove() {\n"));
         assertThat(proves.indexOf(">> \"$SSH_PROOFS\"")).as("step 59: noted before it signs in")
             .isBetween(0, proves.indexOf("ssh_passwords_sign_in"));
+
+        // 59. (2026-12-31) Helper 89: ssh-recording can keep nobody out (a full queue drops, it never waits), looks at no
+        //     process without a sign-in, writes nothing raw to a disk, never runs the distribution's own service, and
+        //     says how it stands in the words SshRecording reads.
+        PrivilegedHelper.Verb recording = PrivilegedHelper.Verb.SSH_RECORDING;
+        assertThat(List.of(recording.since(), recording.optional(), PrivilegedHelper.needed() < 89)).as("step 59")
+            .containsExactly(89, true, true);
+        String recorder = body.substring(body.indexOf("\nssh_recording_runs() {\n"), body.indexOf("\n# What ssh-passwords writes"));
+        assertThat(recorder).as("step 59").contains("'--backlog_wait_time 0'", "'-f 1'", "'-a never,task -F auid=unset'",
+            "'-a never,task -F auid>=65536'", "\nwrite_logs = no\n", "-F auid<65536 -k hohenheim-run", " hohenheim-in\n",
+            " hohenheim-starts\n", "args = /run/hohenheim-ssh\n").doesNotContain("systemctl start auditd", "/var/log");
+        String recordingArm = body.substring(body.indexOf("    ssh-recording)\n"), body.indexOf("    backups-own)\n"));
+        for (SshRecording.Standing standing : List.of(SshRecording.Standing.ON, SshRecording.Standing.OFF,
+                SshRecording.Standing.STOPPED, SshRecording.Standing.NONE, SshRecording.Standing.CONTAINED,
+                SshRecording.Standing.MISSING, SshRecording.Standing.TAKEN)) {
+            assertThat(recordingArm).as("step 59").contains("recording " + standing.token());
+        }
+        assertThat(script).as("step 59: kept from starting as it is installed")
+            .contains("[ \"$PACKAGE_STEP\" = record ] && ! systemctl mask --quiet auditd.service audit-rules.service");
     }
 }

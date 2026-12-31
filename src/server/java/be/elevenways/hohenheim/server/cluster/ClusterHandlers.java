@@ -269,6 +269,7 @@ public final class ClusterHandlers {
             }
         }));
         serve(ClusterEndpoints.CHALLENGE, ClusterHandlers::challenge);
+        serve(ClusterEndpoints.RECORDED, ClusterHandlers::recorded);
         serve(ClusterEndpoints.SFTP, ClusterHandlers::sftp);
         // Join, status and leave are answered in any link protocol: join and status say each side's number.
         ClusterEndpoints.JOIN.setHandler(ClusterHandlers::join);
@@ -603,6 +604,16 @@ public final class ClusterHandlers {
             return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
         }
         return new JsonResult<>(answer);
+    }
+
+    private static @NonNull ActionResult<Object> recorded(@NonNull Conduit conduit) {
+        Row row = linked(conduit);
+        if (row == null || row.get(LinkedServerModel.CONFIRMED_AT) == null) {
+            return unknownKey(conduit);
+        }
+        Map<String, Object> body = bodyOf(conduit);
+        Map<String, Object> answer = body == null ? null : SshRecordLink.answer(row, body);
+        return answer == null ? refusal(conduit, ZenitRefusalReason.BAD_REQUEST) : new JsonResult<>(answer);
     }
 
     private static @NonNull ActionResult<Object> refused(@NonNull Conduit conduit, @NonNull JoinRefusal refusal) {

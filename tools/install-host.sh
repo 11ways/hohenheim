@@ -128,6 +128,7 @@ remote:nfs-common:mount.nfs remote:cifs-utils:mount.cifs remote:krb5-user:kinit 
 remote:nfs-common:nfsidmap remote:nfs-common:rpc.gssd remote:rpcbind:rpcinfo
 join:mergerfs:mergerfs join:rsync:rsync join:attr:setfattr join:attr:getfattr join:fuse3:fusermount3
 serve:samba:smbd serve:samba-common-bin:smbcontrol serve:samba:pdbedit serve:samba-common-bin:testparm
+record:auditd:auditd record:auditd:auditctl
 "
 
 # The packages of step $1 of PROGRAM_PACKAGES, each once, in the table's order, separated by spaces.
@@ -2371,7 +2372,7 @@ BACKUPS_FOLDER=.hohenheim-backups
 PLACES_FOLDER=.hohenheim-places
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=88
+HELPER_VERSION=89
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3942,6 +3943,7 @@ usage() {
     printf '       hohenheim-helper ssh-penalties write <range>[,<range>...]\n' >&2
     printf '       hohenheim-helper ssh-passwords write auto|on|off\n' >&2
     printf '       hohenheim-helper ssh-keys\n' >&2
+    printf '       hohenheim-helper ssh-recording on|off|state\n' >&2
     printf '       hohenheim-helper memory-guard write on|off <after> < apps | state <after>\n' >&2
     printf '       hohenheim-helper area-look <root> [<volume>...]\n' >&2
     printf '       hohenheim-helper reset-reason\n' >&2
@@ -4453,6 +4455,176 @@ ssh_penalties_reload() {
         fi
     done
     echo 'reload none'
+}
+
+# What ssh-recording writes (since 89; SshRecording, bound by PrivilegedHelperDriftTest).
+SSH_RECORDING_UNIT=hohenheim-ssh-recording.service
+SSH_RECORDING_UNIT_FILE=/etc/systemd/system/hohenheim-ssh-recording.service
+SSH_RECORDING_CONFIG=/etc/hohenheim-audit
+SSH_RECORDING_RUN=/run/hohenheim-ssh
+SSH_RECORDING_SPOOL=/usr/local/libexec/hohenheim/ssh-spool
+
+# Whether the recorder runs with every rule it was given.
+ssh_recording_runs() {
+    systemctl is-active --quiet "$SSH_RECORDING_UNIT" || return 1
+    [ "$(auditctl -l 2>/dev/null | grep -c 'hohenheim-')" = "$(grep -c 'hohenheim-' "$SSH_RECORDING_CONFIG/rules")" ] \
+        && auditctl -s 2>/dev/null | grep -qx 'enabled [12]'
+}
+
+# The rules: who signed in is what a login uid says, so what has none is not even looked at ("never,task"), nor what
+# signed in inside a container of its own users (from 65536).
+ssh_recording_rules() {
+    local bits place home homes=""
+    printf '%s\n' '-D' '-b 8192' '-f 1' '--backlog_wait_time 0'
+    for bits in PROCTITLE CRED_ACQ CRED_DISP CRED_REFR USER_CMD USER_ACCT USER_AUTH SERVICE_START SERVICE_STOP BPF NETFILTER_CFG; do
+        printf -- '-a always,exclude -F msgtype=%s\n' "$bits"
+    done
+    printf '%s\n' '-a always,exclude -F auid=unset' '-a always,exclude -F auid>=65536' '-a never,task -F auid=unset' \
+        '-a never,task -F auid>=65536' '-a always,exit -F arch=b64 -S execve -S execveat -F auid<65536 -k hohenheim-run'
+    [ "$(uname -m)" != x86_64 ] \
+        || printf '%s\n' '-a always,exit -F arch=b32 -S execve -S execveat -F auid<65536 -k hohenheim-run'
+    while IFS=: read -r _ _ _ _ _ home _; do
+        case " $homes " in *" $home "*) continue ;; esac
+        [[ "$home" =~ ^/[A-Za-z0-9._/-]+$ ]] && [ -d "$home/.ssh" ] && homes+=" $home" || true
+    done < <(getent passwd)
+    for place in /etc/passwd /etc/shadow /etc/group /etc/sudoers /etc/sudoers.d /etc/ssh /etc/pam.d /etc/hohenheim-audit; do
+        ssh_recording_rule "$place" hohenheim-in
+    done
+    for home in $homes; do ssh_recording_rule "$home/.ssh" hohenheim-in; done
+    for place in /etc/crontab /etc/cron.d /etc/cron.hourly /etc/cron.daily /etc/cron.weekly /etc/cron.monthly \
+            /var/spool/cron /etc/systemd/system /etc/ld.so.preload /etc/profile.d /etc/rc.local; do
+        ssh_recording_rule "$place" hohenheim-starts
+    done
+}
+
+ssh_recording_rule() {
+    if [ -d "$1" ]; then
+        printf -- '-a always,exit -F arch=b64 -F dir=%s -F perm=wa -F auid<65536 -k %s\n' "$1" "$2"
+    elif [ -f "$1" ]; then
+        printf -- '-a always,exit -F arch=b64 -F path=%s -F perm=wa -F auid<65536 -k %s\n' "$1" "$2"
+    fi
+}
+
+# Puts the text on stdin at $1 with mode $2; prints "new" where something else stood there.
+ssh_recording_put() {
+    local fresh
+    [ ! -L "$1" ] || refuse "a link stands at $1; nothing was written there"
+    fresh="$(mktemp -- "$1.XXXXXX")" || refuse "$1 cannot be written"
+    cat > "$fresh" && chmod "$2" -- "$fresh" || { rm -f -- "$fresh"; refuse "$1 could not be written"; }
+    if [ -f "$1" ] && cmp -s -- "$fresh" "$1"; then
+        rm -f -- "$fresh"
+    else
+        mv -f -- "$fresh" "$1" || refuse "$1 could not be written"
+        echo new
+    fi
+}
+
+# Writes the recorder for the group $1 that may read it, and starts it where it does not run as written.
+ssh_recording_write() {
+    local new="" known=no
+    [ ! -e "$SSH_RECORDING_UNIT_FILE" ] || known=yes
+    mkdir -p -m 0750 -- "$SSH_RECORDING_CONFIG" "$SSH_RECORDING_CONFIG/plugins.d"
+    new+="$(ssh_recording_put "$SSH_RECORDING_CONFIG/auditd.conf" 0640 <<'CONF'
+# Written whole by hohenheim-helper ssh-recording; do not edit. Nothing raw is written to a disk.
+local_events = yes
+write_logs = no
+log_format = RAW
+priority_boost = 4
+name_format = NONE
+space_left = 75
+admin_space_left = 50
+space_left_action = IGNORE
+admin_space_left_action = IGNORE
+disk_full_action = IGNORE
+disk_error_action = IGNORE
+q_depth = 20000
+overflow_action = SYSLOG
+max_restarts = 10
+plugin_dir = /etc/hohenheim-audit/plugins.d
+CONF
+)"
+    new+="$(ssh_recording_put "$SSH_RECORDING_CONFIG/plugins.d/spool.conf" 0640 <<'CONF'
+active = yes
+direction = out
+path = /usr/local/libexec/hohenheim/ssh-spool
+type = always
+args = /run/hohenheim-ssh
+format = string
+CONF
+)"
+    new+="$(ssh_recording_put "$SSH_RECORDING_SPOOL" 0750 <<'PERL'
+#!/usr/bin/perl
+# Written whole by hohenheim-helper ssh-recording; do not edit. Puts what auditd says on files in memory, a new one at
+# each start and every 8 MiB, the oldest gone past eight; Hohenheim reads them, blanks what is secret and keeps the rest.
+use strict; use warnings;
+my ($dir) = @ARGV; my ($each, $most) = (8388608, 8);
+umask 0027; $SIG{HUP} = 'IGNORE';
+open(my $up, '<', '/proc/uptime') or exit 1; my ($since) = split / /, <$up>; close $up;
+my $born = sprintf('%012d', $since * 100); my ($part, $size, $buffer) = (0, 0, ''); my $out;
+my (%run, @run, %long);
+sub fresh {
+    close $out if $out;
+    open($out, '>', sprintf('%s/%s-%06d', $dir, $born, $part++)) or exit 1;
+    $size = 0;
+    opendir(my $all, $dir) or return;
+    my @old = sort grep { /^\d+-\d+$/ } readdir $all; closedir $all;
+    unlink $dir . '/' . shift @old while @old > $most;
+}
+fresh();
+while (my $got = sysread(STDIN, $buffer, 65536, length $buffer)) {
+    my ($say, $from) = ('', 0);
+    while ((my $end = index($buffer, "\n", $from)) >= 0) {
+        my $line = substr($buffer, $from, $end - $from); $from = $end + 1;
+        next unless $line =~ /^(?:node=\S+ )?type=(SYSCALL|EXECVE|PATH|CWD|EOE|LOGIN|USER_START|USER_END|CONFIG_CHANGE|DAEMON_\w+) msg=audit\([\d.]+:(\d+)\)/;
+        my ($type, $serial) = ($1, $2);
+        if ($type eq 'SYSCALL' && $line =~ /key="hohenheim-run"/) {
+            next if $line =~ / success=no /;
+            $run{$serial} = 1; push @run, $serial;
+            if (@run > 4096) { my $gone = shift @run; delete $run{$gone}; delete $long{$gone}; }
+        }
+        next if ($type eq 'PATH' || $type eq 'CWD') && $run{$serial};
+        if ($type eq 'EXECVE') { $long{$serial} += length $line; next if $long{$serial} > 40000; }
+        $say .= "$line\n";
+    }
+    substr($buffer, 0, $from) = '';
+    $buffer = '' if length($buffer) > 1048576;
+    next if $say eq '';
+    fresh() if $size + length($say) > $each;
+    my $at = 0;
+    while ($at < length $say) { my $wrote = syswrite($out, $say, length($say) - $at, $at) or last; $at += $wrote; }
+    $size += length $say;
+}
+PERL
+)"
+    new+="$(ssh_recording_rules | ssh_recording_put "$SSH_RECORDING_CONFIG/rules" 0640)"
+    new+="$(ssh_recording_put "$SSH_RECORDING_UNIT_FILE" 0644 <<CONF
+# Written whole by hohenheim-helper ssh-recording; do not edit.
+[Unit]
+Description=Hohenheim: what is started after an SSH sign-in
+[Service]
+Type=exec
+Group=$1
+RuntimeDirectory=hohenheim-ssh
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStart=$(command -v auditd) -n -c $SSH_RECORDING_CONFIG
+ExecStartPost=$(command -v auditctl) -R $SSH_RECORDING_CONFIG/rules
+ExecStartPost=$(command -v auditctl) -e 1
+ExecStop=$(command -v auditctl) -D
+ExecStopPost=-$(command -v auditctl) -D
+ExecStopPost=-$(command -v auditctl) -e 0
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+CONF
+)"
+    if [ -n "$new" ] || ! ssh_recording_runs; then
+        systemctl daemon-reload
+        systemctl enable --quiet "$SSH_RECORDING_UNIT" 2>/dev/null || true
+        [ "$known" = no ] || [ -n "$new" ] || echo 'again'
+        systemctl reset-failed --quiet "$SSH_RECORDING_UNIT" 2>/dev/null || true
+        systemctl restart "$SSH_RECORDING_UNIT" >/dev/null 2>&1 || refuse "the recorder did not start: $(journalctl -u "$SSH_RECORDING_UNIT" -n 3 -o cat --no-pager 2>/dev/null | tr '\n' ' ')"
+    fi
 }
 
 # What ssh-passwords writes (since 83; SshPasswords.FILE, SERVICE and PAM, bound by PrivilegedHelperDriftTest): sshd goes
@@ -9628,6 +9800,12 @@ case "$verb" in
                 echo "failed $program its service could not be kept from starting before Hohenheim's settings"
                 continue
             fi
+            # auditd starts as it is installed and writes a log of its own: kept from it, as Hohenheim runs it in a unit
+            # of its own (ssh-recording).
+            if [ "$PACKAGE_STEP" = record ] && ! systemctl mask --quiet auditd.service audit-rules.service >/dev/null 2>&1; then
+                echo "failed $program its service could not be kept from starting"
+                continue
+            fi
             if [ "$updated" = "no" ]; then
                 timeout 300 apt-get update -q </dev/null >/dev/null 2>&1 || true
                 updated="yes"
@@ -11205,6 +11383,54 @@ case "$verb" in
         done < <(getent passwd)
         [ ! -f "$SSH_PROOFS" ] || sed 's/^/proof /' -- "$SSH_PROOFS"
         echo 'read'
+        ;;
+    ssh-recording)
+        # What is started after an SSH sign-in, by the kernel's audit (since 89): on writes our own folder and unit and
+        # runs Debian's auditd in it, never the distribution's service; off takes all of it away; state only says. Prints
+        # "recording on|off|stopped", "recording none" (no sshd), "contained" (a container has no audit of its own),
+        # "missing <program>" or "taken" where another audit daemon runs, nothing written on those; "lost <count>", what
+        # the kernel dropped; "again" where on found it stopped or without its rules and brought it back.
+        # AIDEV-NOTE: nothing here can keep anybody out: the queue never makes a program wait
+        # (--backlog_wait_time 0) and sshd knows nothing of it.
+        [ $# -eq 1 ] && [[ "$1" =~ ^(on|off|state)$ ]] || usage
+        exec 9>/run/hohenheim-ssh-recording.lock || refuse "the lock of the SSH recording cannot be opened"
+        flock -w 20 9 || refuse "another change of the SSH recording is under way"
+        if [ "$1" = off ]; then
+            if [ -e "$SSH_RECORDING_UNIT_FILE" ]; then
+                systemctl disable --now --quiet "$SSH_RECORDING_UNIT" 2>/dev/null || true
+                ! systemctl is-active --quiet "$SSH_RECORDING_UNIT" || refuse "the SSH recording did not stop"
+                rm -f -- "$SSH_RECORDING_UNIT_FILE"
+                rm -rf -- "$SSH_RECORDING_CONFIG" "$SSH_RECORDING_RUN"
+                systemctl daemon-reload
+            fi
+            echo 'recording off'
+            exit 0
+        fi
+        if [ "$1" = on ]; then
+            command -v sshd >/dev/null 2>&1 || { echo 'recording none'; exit 0; }
+            command -v systemd-detect-virt >/dev/null 2>&1 \
+                || refuse "systemd-detect-virt is missing, so whether this machine is a container is not known; nothing was written"
+            if systemd-detect-virt --quiet --container 2>/dev/null; then echo 'recording contained'; exit 0; fi
+            for program in auditd auditctl perl; do
+                command -v "$program" >/dev/null 2>&1 || { printf 'recording missing %s\n' "$program"; exit 0; }
+            done
+            stands="$(auditctl -s 2>/dev/null)" || refuse "the kernel's audit does not answer; it may be switched off at boot (audit=0)"
+            daemon="$(printf '%s\n' "$stands" | sed -n 's/^pid //p')"
+            if [ "${daemon:-0}" != 0 ] && ! grep -q "/$SSH_RECORDING_UNIT\$" "/proc/$daemon/cgroup" 2>/dev/null; then
+                echo 'recording taken'
+                exit 0
+            fi
+            case "${SUDO_GID:-0}" in *[!0-9]*) refuse "sudo names no group this runs for" ;; esac
+            ssh_recording_write "${SUDO_GID:-0}"
+        fi
+        if [ ! -e "$SSH_RECORDING_UNIT_FILE" ]; then
+            echo 'recording off'
+        elif ssh_recording_runs; then
+            echo 'recording on'
+        else
+            echo 'recording stopped'
+        fi
+        auditctl -s 2>/dev/null | sed -n 's/^lost /lost /p' || true
         ;;
     backups-own)
         # The backups folder of one storage area (BACKUPS_FOLDER), made when missing and given to the account sudo

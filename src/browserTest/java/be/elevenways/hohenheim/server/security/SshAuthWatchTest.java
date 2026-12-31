@@ -206,8 +206,8 @@ class SshAuthWatchTest {
                 .as("and is passed as a -t filter").isEqualTo("-t");
         }
         assertThat(SshAuthWatcher.COMMAND.subList(0, 6))
-            .as("the follow still starts at now and prints bare messages")
-            .containsExactly("journalctl", "-f", "-n", "0", "-o", "cat");
+            .as("the follow still starts at now and says which process wrote each line")
+            .containsExactly("journalctl", "-f", "-n", "0", "-o", "short-unix");
     }
 
     /** Recognized lines score, unrecognized ones do not, and health follows. */

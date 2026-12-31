@@ -71,8 +71,9 @@ public final class SshAuthLine {
      * @param account the account of this server it was
      * @param key     what opened it: a key's fingerprint, a certificate's by the authority that signed it, else the way
      *                sshd names, such as "password"
+     * @param process the process of sshd that let it in, 0 where the log did not say
      */
-    public record SignIn(@NonNull Connection connection, @NonNull String account, @NonNull String key) {
+    public record SignIn(@NonNull Connection connection, @NonNull String account, @NonNull String key, long process) {
 
         public boolean byKey() {
             return this.key.startsWith(FINGERPRINT);
@@ -82,7 +83,7 @@ public final class SshAuthLine {
     private static final String FINGERPRINT = "SHA256:";
 
     /** @return who a line says signed in and by what, null for every line {@link #accepted} answers null for */
-    public static @Nullable SignIn signIn(@Nullable String line) {
+    public static @Nullable SignIn signIn(@Nullable String line, long process) {
         Connection connection = accepted(line);
         if (connection == null) {
             return null;
@@ -96,7 +97,7 @@ public final class SshAuthLine {
         for (int i = sourceIn(tokens) + 3; i < tokens.length; i++) {
             key = tokens[i].startsWith(FINGERPRINT) ? tokens[i] : key;
         }
-        return new SignIn(connection, tokens[3], key);
+        return new SignIn(connection, tokens[3], key, process);
     }
 
     /**

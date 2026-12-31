@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 88;
+    public static final int VERSION = 89;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -866,6 +866,14 @@ public final class PrivilegedHelper {
          * minute, so an older helper refuses it in words (since 88).
          */
         SSH_KEYS("ssh-keys", 88, false, true),
+
+        /**
+         * {@code on|off|state}: Debian's auditd run in Hohenheim's own unit with its own rules, which writes what is
+         * started after an SSH sign-in to files in memory the service may read ({@code SshRecording}). Prints how it
+         * stands, whether it was brought back, and what the kernel dropped. Asked each minute where the recording is on
+         * and once where it is not, so an older helper refuses it in words (since 89).
+         */
+        SSH_RECORDING("ssh-recording", 89, false, true),
 
         /**
          * {@code <area root> <volume>...}: what file system is at the root and which of the volumes are in it

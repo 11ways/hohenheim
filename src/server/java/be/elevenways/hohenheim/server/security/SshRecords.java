@@ -1,0 +1,590 @@
+package be.elevenways.hohenheim.server.security;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.SshProgramModel;
+import be.elevenways.hohenheim.model.SshRecorderModel;
+import be.elevenways.hohenheim.model.SshSignInModel;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.SshRecordLink;
+import be.elevenways.hohenheim.server.host.SshRecording.Standing;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.security.AuditTrail.Happening;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.BlastCollection;
+import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.registry.Registries;
+import be.elevenways.zenit.common.security.ArgumentMask;
+import be.elevenways.zenit.common.security.KnownValueRedactor;
+import be.elevenways.zenit.common.time.OfficeZone;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+/**
+ * THE store of who signed in over SSH and what was started after it: this server's own, and the copies other servers
+ * send ({@link SshRecordLink}).
+ *
+ * AIDEV-NOTE: a command reaches {@link #blanked} before anything else sees it: nothing unblanked is stored, sent or
+ * logged. Where the secrets this server knows could not be read, no text is kept at all.
+ *
+ * AIDEV-NOTE: every change of a row of this server raises {@link SshSignInModel#SEQ}, one count over both tables, which
+ * is all a keeper needs to get what it lacks. A copy never loses text and its counts never fall, whatever its server
+ * says later: that server may by then be somebody else's.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class SshRecords {
+
+    public static final SshRecords INSTANCE = new SshRecords();
+
+    /** What a row of {@link SshProgramModel} says; its text is stored. */
+    public enum Kind {
+        PROGRAM, WAY_IN, STARTS, SWITCHED;
+
+        public @NonNull String token() {
+            return this.name().toLowerCase(Locale.ROOT);
+        }
+
+        static @Nullable Kind of(@Nullable Object token) {
+            return BlastCollection.first(values(), kind -> kind.token().equals(token));
+        }
+    }
+
+    /** The most different programs of one sign-in kept with their text a day; more are counted. */
+    static final int MOST_A_DAY = 20_000;
+    private static final int LONGEST = 4_000;
+    private static final Duration SECRETS_KEPT = Duration.ofMinutes(5);
+    private static final Duration SAME = Duration.ofSeconds(10);
+    private static final Pattern PLAIN = Pattern.compile("[\\w@%+=:,./\u2039\u203a\u2026-]+");
+
+    private long seq = -1;
+    private @Nullable KnownValueRedactor secrets;
+    private Instant secretsAt = Instant.EPOCH;
+    private Instant sweptAt = Instant.EPOCH;
+    private final Map<Long, UUID> open = new HashMap<>();
+    private Map<Long, String> accounts = Map.of();
+    private Instant accountsAt = Instant.EPOCH;
+
+    private SshRecords() {
+    }
+
+    // -- this server's own -------------------------------------------------------------------------------------------
+
+    /** Somebody signed in, as sshd's own log says; the recorder may have said so a moment before. */
+    synchronized void signedIn(SshAuthLine.@NonNull SignIn signIn, @NonNull Instant at, @NonNull String news,
+                               @Nullable String keyName) {
+        SshSignInModel model = Models.get(SshSignInModel.class);
+        model.getResolvedDatasource().inTransaction(() -> {
+            Row row = signIn.process() == 0 ? null : model.find().where(SshSignInModel.SERVER_ID.isNull())
+                .and(SshSignInModel.SIGNED_IN_AT.gte(at.minus(SAME))).and(SshSignInModel.SIGNED_IN_AT.lte(at.plus(SAME)))
+                .and(SshSignInModel.PROCESS.eq(signIn.process())).and(SshSignInModel.ACCOUNT.eq(signIn.account()))
+                .and(SshSignInModel.ADDRESS.eq(signIn.connection().ip())).first();
+            boolean limited = SshSignIns.limited(signIn);
+            Row ofDay = limited ? this.ofToday(signIn, at) : null;
+            if (ofDay != null && (row == null || !ofDay.get(SshSignInModel.ID).equals(row.get(SshSignInModel.ID)))) {
+                if (row != null) {
+                    this.moveInto(row, ofDay);
+                }
+                ofDay.set(SshSignInModel.TIMES, ofDay.get(SshSignInModel.TIMES) + 1);
+                ofDay.set(SshSignInModel.LAST_AT, at);
+                ofDay.set(SshSignInModel.PROCESS, signIn.process());
+                row = ofDay;
+            } else if (row == null) {
+                row = this.fresh(signIn.account(), signIn.connection().ip(), signIn.process(), at);
+            }
+            row.set(SshSignInModel.WAY, signIn.key());
+            row.set(SshSignInModel.KEY_NAME, keyName);
+            row.set(SshSignInModel.NEWS, news);
+            this.saveOwn(row);
+            return null;
+        });
+        SshRecordLink.INSTANCE.wake();
+    }
+
+    private @Nullable Row ofToday(SshAuthLine.@NonNull SignIn signIn, @NonNull Instant at) {
+        Instant day = LocalDate.ofInstant(at, OfficeZone.office()).atStartOfDay(OfficeZone.office()).toInstant();
+        return Models.get(SshSignInModel.class).find().where(SshSignInModel.SERVER_ID.isNull())
+            .and(SshSignInModel.SIGNED_IN_AT.gte(day)).and(SshSignInModel.WAY.eq(signIn.key()))
+            .and(SshSignInModel.ACCOUNT.eq(signIn.account())).and(SshSignInModel.ADDRESS.eq(signIn.connection().ip()))
+            .orderBy(SshSignInModel.SIGNED_IN_AT, SortOrder.ASC).first();
+    }
+
+    /** The recorder saw a sign-in before the log said it was by a key of one command: it goes into the row of the day. */
+    private void moveInto(@NonNull Row row, @NonNull Row ofDay) {
+        UUID from = row.get(SshSignInModel.ID);
+        UUID to = ofDay.get(SshSignInModel.ID);
+        this.open.replaceAll((session, id) -> from.equals(id) ? to : id);
+        ofDay.set(SshSignInModel.SESSION, row.get(SshSignInModel.SESSION));
+        ofDay.set(SshSignInModel.RECORDED, true);
+        ofDay.set(SshSignInModel.ENDED_AT, row.get(SshSignInModel.ENDED_AT));
+        ofDay.set(SshSignInModel.STARTED, ofDay.get(SshSignInModel.STARTED) + row.get(SshSignInModel.STARTED));
+        ofDay.set(SshSignInModel.FILES, ofDay.get(SshSignInModel.FILES) + row.get(SshSignInModel.FILES));
+        SshProgramModel programs = Models.get(SshProgramModel.class);
+        for (Row program : programs.find().where(SshProgramModel.SIGN_IN_ID.eq(from)).all()) {
+            Row same = programs.find().where(SshProgramModel.SIGN_IN_ID.eq(to))
+                .and(SshProgramModel.DIGEST.eq(program.get(SshProgramModel.DIGEST))).first();
+            if (same == null) {
+                program.set(SshProgramModel.SIGN_IN_ID, to);
+                same = program;
+            } else {
+                same.set(SshProgramModel.TIMES, same.get(SshProgramModel.TIMES) + program.get(SshProgramModel.TIMES));
+                same.set(SshProgramModel.LAST_AT, program.get(SshProgramModel.LAST_AT));
+                programs.find().where(SshProgramModel.ID.eq(program.get(SshProgramModel.ID))).delete();
+            }
+            same.set(SshProgramModel.SEQ, this.next());
+            programs.save(same);
+        }
+        Models.get(SshSignInModel.class).find().where(SshSignInModel.ID.eq(from)).delete();
+    }
+
+    private @NonNull Row fresh(@NonNull String account, @NonNull String address, long process, @NonNull Instant at) {
+        Row row = Models.get(SshSignInModel.class).createEmptyRow();
+        row.set(SshSignInModel.ACCOUNT, account);
+        row.set(SshSignInModel.ADDRESS, address);
+        row.set(SshSignInModel.PROCESS, process);
+        row.set(SshSignInModel.WAY, "");
+        row.set(SshSignInModel.NEWS, "");
+        row.set(SshSignInModel.RECORDED, false);
+        row.set(SshSignInModel.TIMES, 1);
+        row.set(SshSignInModel.SIGNED_IN_AT, at);
+        row.set(SshSignInModel.LAST_AT, at);
+        row.set(SshSignInModel.STARTED, 0);
+        row.set(SshSignInModel.FILES, 0);
+        row.set(SshSignInModel.NOT_KEPT, 0);
+        return row;
+    }
+
+    private void saveOwn(@NonNull Row row) {
+        row.set(SshSignInModel.SEQ, this.next());
+        Models.get(SshSignInModel.class).save(row);
+    }
+
+    /** @return the next number of a change, from the highest stored on */
+    private long next() {
+        if (this.seq < 0) {
+            Row signIn = Models.get(SshSignInModel.class).find().where(SshSignInModel.SERVER_ID.isNull())
+                .orderBy(SshSignInModel.SEQ, SortOrder.DESC).first();
+            Row program = Models.get(SshProgramModel.class).find().where(SshProgramModel.SERVER_ID.isNull())
+                .orderBy(SshProgramModel.SEQ, SortOrder.DESC).first();
+            // What was swept away had numbers too, and a keeper may have them: never one twice.
+            this.seq = Math.max(Now.millis(), Math.max(signIn == null ? 0 : signIn.get(SshSignInModel.SEQ),
+                program == null ? 0 : program.get(SshProgramModel.SEQ)));
+        }
+        return ++this.seq;
+    }
+
+    /**
+     * Keeps what the recorder said, and how far it was read, in one transaction.
+     *
+     * @param readTo null to leave that as it is
+     */
+    synchronized void take(@NonNull List<AuditTrail.Happening> happened, @Nullable String readTo) {
+        try {
+            Models.get(SshSignInModel.class).getResolvedDatasource().inTransaction(() -> {
+                Map<UUID, Row> signIns = new LinkedHashMap<>();
+                Map<String, Row> programs = new LinkedHashMap<>();
+                happened.forEach(each -> this.happened(each, signIns, programs));
+                signIns.values().forEach(this::saveOwn);
+                programs.values().forEach(row -> {
+                    row.set(SshProgramModel.SEQ, this.next());
+                    Models.get(SshProgramModel.class).save(row);
+                });
+                if (readTo != null) {
+                    Row own = recorder(null);
+                    own.set(SshRecorderModel.READ_TO, readTo);
+                    Models.get(SshRecorderModel.class).save(own);
+                }
+                return null;
+            });
+        } catch (RuntimeException unkept) {
+            this.open.clear();
+            throw unkept;
+        }
+        if (!happened.isEmpty()) {
+            SshRecordLink.INSTANCE.wake();
+        }
+    }
+
+    private void happened(AuditTrail.@NonNull Happening each, @NonNull Map<UUID, Row> signIns,
+                          @NonNull Map<String, Row> programs) {
+        if (each instanceof AuditTrail.Opened opened) {
+            this.opened(opened, signIns);
+            return;
+        }
+        Row signIn = this.ofSession(each.session(), signIns);
+        if (signIn == null) {
+            return;
+        }
+        if (each.at().isAfter(signIn.get(SshSignInModel.LAST_AT))) {
+            signIn.set(SshSignInModel.LAST_AT, each.at());
+        }
+        switch (each) {
+            case AuditTrail.Closed closed -> signIn.set(SshSignInModel.ENDED_AT, closed.at());
+            case AuditTrail.Started started -> {
+                signIn.set(SshSignInModel.STARTED, signIn.get(SshSignInModel.STARTED) + 1);
+                this.program(signIn, Kind.PROGRAM, this.accountOf(started.user()), this.blanked(started.arguments()),
+                    started.at(), programs);
+            }
+            case AuditTrail.Changed changed -> {
+                signIn.set(SshSignInModel.FILES, signIn.get(SshSignInModel.FILES) + 1);
+                this.program(signIn, changed.key().equals(AuditTrail.STARTS) ? Kind.STARTS : Kind.WAY_IN,
+                    this.accountOf(changed.user()), ArgumentMask.text(changed.path()), changed.at(), programs);
+            }
+            case AuditTrail.Switched switched -> this.program(signIn, Kind.SWITCHED, "", "", switched.at(), programs);
+            case AuditTrail.Entering ignored -> { }
+            case AuditTrail.Opened ignored -> { }
+        }
+    }
+
+    private void opened(AuditTrail.@NonNull Opened opened, @NonNull Map<UUID, Row> signIns) {
+        SshSignInModel model = Models.get(SshSignInModel.class);
+        String session = sessionKey(opened.session());
+        Row row = opened.process() == 0 ? null : model.find().where(SshSignInModel.SERVER_ID.isNull())
+            .and(SshSignInModel.PROCESS.eq(opened.process())).and(SshSignInModel.LAST_AT.gte(opened.at().minus(SAME)))
+            .and(SshSignInModel.LAST_AT.lte(opened.at().plus(SAME))).orderBy(SshSignInModel.LAST_AT, SortOrder.DESC).first();
+        if (row == null) {
+            row = this.fresh(opened.account(), opened.address(), opened.process(), opened.at());
+        }
+        row.set(SshSignInModel.SESSION, session);
+        row.set(SshSignInModel.RECORDED, true);
+        row.set(SshSignInModel.ENDED_AT, null);
+        this.saveOwn(row);
+        signIns.put(row.get(SshSignInModel.ID), row);
+        this.open.put(opened.session(), row.get(SshSignInModel.ID));
+    }
+
+    private @Nullable Row ofSession(long session, @NonNull Map<UUID, Row> signIns) {
+        SshSignInModel model = Models.get(SshSignInModel.class);
+        UUID id = this.open.get(session);
+        Row row = id == null ? null : signIns.get(id);
+        if (row == null) {
+            row = model.find().where(id != null ? SshSignInModel.ID.eq(id)
+                : SshSignInModel.SESSION.eq(sessionKey(session))).and(SshSignInModel.SERVER_ID.isNull()).first();
+        }
+        if (row != null) {
+            this.open.put(session, row.get(SshSignInModel.ID));
+            signIns.put(row.get(SshSignInModel.ID), row);
+        }
+        return row;
+    }
+
+    /** @return whether a session of this start of the machine has its sign-in here */
+    synchronized boolean knows(long session) {
+        return this.ofSession(session, new HashMap<>()) != null;
+    }
+
+    private void program(@NonNull Row signIn, @NonNull Kind kind, @NonNull String ranAs, @NonNull String text,
+                         @NonNull Instant at, @NonNull Map<String, Row> programs) {
+        UUID id = signIn.get(SshSignInModel.ID);
+        String digest = digest(LocalDate.ofInstant(at, OfficeZone.office()) + "\n" + kind.token() + "\n" + ranAs + "\n" + text);
+        SshProgramModel model = Models.get(SshProgramModel.class);
+        String key = id + digest;
+        Row row = programs.get(key);
+        if (row == null) {
+            row = model.find().where(SshProgramModel.SIGN_IN_ID.eq(id)).and(SshProgramModel.DIGEST.eq(digest)).first();
+        }
+        if (row != null) {
+            row.set(SshProgramModel.TIMES, row.get(SshProgramModel.TIMES) + 1);
+            row.set(SshProgramModel.LAST_AT, at);
+            programs.put(key, row);
+            return;
+        }
+        Instant day = LocalDate.ofInstant(at, OfficeZone.office()).atStartOfDay(OfficeZone.office()).toInstant();
+        // The count is asked only once so many were started that it can be reached.
+        if (kind == Kind.PROGRAM && signIn.get(SshSignInModel.STARTED) > MOST_A_DAY
+                && model.find().where(SshProgramModel.SIGN_IN_ID.eq(id)).and(SshProgramModel.FIRST_AT.gte(day)).count()
+                    + programs.size() >= MOST_A_DAY) {
+            signIn.set(SshSignInModel.NOT_KEPT, signIn.get(SshSignInModel.NOT_KEPT) + 1);
+            return;
+        }
+        row = model.createEmptyRow();
+        row.set(SshProgramModel.SIGN_IN_ID, id);
+        row.set(SshProgramModel.KIND, kind.token());
+        row.set(SshProgramModel.RAN_AS, ranAs);
+        row.set(SshProgramModel.COMMAND, text);
+        row.set(SshProgramModel.DIGEST, digest);
+        row.set(SshProgramModel.TIMES, 1);
+        row.set(SshProgramModel.FIRST_AT, at);
+        row.set(SshProgramModel.LAST_AT, at);
+        programs.put(key, row);
+    }
+
+    // -- secrets -----------------------------------------------------------------------------------------------------
+
+    /** @return the program and its arguments as one line, everything secret in it blanked */
+    @NonNull String blanked(@NonNull List<String> arguments) {
+        KnownValueRedactor known = this.secrets();
+        List<String> without = new ArrayList<>();
+        for (String argument : arguments) {
+            without.add(Objects.requireNonNullElse(known.redactUncut(argument), "")
+                .replace(KnownValueRedactor.PLACEHOLDER, ArgumentMask.MASKED));
+        }
+        StringBuilder line = new StringBuilder();
+        for (String argument : ArgumentMask.mask(without)) {
+            line.append(line.isEmpty() ? "" : " ").append(PLAIN.matcher(argument).matches() ? argument
+                : "\"" + argument.replace("\"", "\\\"") + "\"");
+            if (line.length() > LONGEST) {
+                return line.substring(0, LONGEST) + "\u2026";
+            }
+        }
+        return line.toString();
+    }
+
+    private @NonNull KnownValueRedactor secrets() {
+        Instant now = Now.instant();
+        if (this.secrets == null || !now.isBefore(this.secretsAt.plus(SECRETS_KEPT))) {
+            try {
+                this.secrets = KnownValueRedactor.of(this.known());
+            } catch (RuntimeException unread) {
+                Blast.log("SSH RECORDER: the secrets known here could not be read, so no text is kept for now -", unread);
+                this.secrets = KnownValueRedactor.maskingAll();
+            }
+            this.secretsAt = now;
+        }
+        return this.secrets;
+    }
+
+    /** @return every secret value of a record this server holds, over every model that declares one */
+    private @NonNull Set<String> known() {
+        Set<String> values = new HashSet<>();
+        for (Model model : Registries.MODELS) {
+            var secret = model.getSchema().getFields().values().stream().filter(field -> field.isSecret()).toList();
+            if (secret.isEmpty() || !model.resolvesDatasource()) {
+                continue;
+            }
+            for (Row row : model.find().all()) {
+                secret.forEach(field -> {
+                    if (row.get(field) instanceof String value) {
+                        value.lines().map(String::strip).filter(KnownValueRedactor::accepts).forEach(values::add);
+                    }
+                });
+            }
+        }
+        return values;
+    }
+
+    private static @NonNull String digest(@NonNull String text) {
+        return DigestAlgorithm.SHA_256.hex(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The kernel counts sign-ins from every start of the machine anew. */
+    private static @NonNull String sessionKey(long session) {
+        String start = "";
+        try {
+            start = Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).trim();
+        } catch (IOException unread) {
+            Blast.log("SSH RECORDER: the start of the machine has no name -", unread.getMessage());
+        }
+        return start + ":" + session;
+    }
+
+    private @NonNull String accountOf(long user) {
+        Instant now = Now.instant();
+        if (!now.isBefore(this.accountsAt.plusSeconds(60))) {
+            Map<Long, String> read = new HashMap<>();
+            try {
+                for (String line : Files.readAllLines(Path.of("/etc/passwd"))) {
+                    String[] parts = line.split(":");
+                    if (parts.length > 2 && parts[2].matches("\\d{1,10}")) {
+                        read.putIfAbsent(Long.parseLong(parts[2]), parts[0]);
+                    }
+                }
+                this.accounts = read;
+            } catch (IOException unread) {
+                Blast.log("SSH RECORDER: the accounts could not be read -", unread.getMessage());
+            }
+            this.accountsAt = now;
+        }
+        return this.accounts.getOrDefault(user, String.valueOf(user));
+    }
+
+    // -- how the recording stands ------------------------------------------------------------------------------------
+
+    /** @return the row of this server's own recording, or of a linked server's copy; a new one where there is none */
+    public static @NonNull Row recorder(@Nullable UUID server) {
+        SshRecorderModel model = Models.get(SshRecorderModel.class);
+        Row row = model.find().where(server == null ? SshRecorderModel.SERVER_ID.isNull()
+            : SshRecorderModel.SERVER_ID.eq(server)).first();
+        if (row == null) {
+            row = model.createEmptyRow();
+            row.set(SshRecorderModel.SERVER_ID, server);
+            row.set(SshRecorderModel.STATE, Standing.OFF.token());
+            row.set(SshRecorderModel.HAVE, 0L);
+        }
+        return row;
+    }
+
+    @Nullable String readTo() {
+        return recorder(null).get(SshRecorderModel.READ_TO);
+    }
+
+    public @Nullable Standing standing() {
+        return Standing.of(recorder(null).get(SshRecorderModel.STATE));
+    }
+
+    /** Keeps how this server's own recording stands, and tells people once where it stopped saying all. */
+    public synchronized void stands(@NonNull Standing now) {
+        Row own = recorder(null);
+        own.set(SshRecorderModel.HEARD_AT, Now.instant());
+        tell(own, null, now);
+        Models.get(SshRecorderModel.class).save(own);
+        SshRecordLink.INSTANCE.wake();
+    }
+
+    /** Sets how a recording stands and says it to the administrators where that is news. */
+    public static void tell(@NonNull Row recorder, @Nullable Row server, @NonNull Standing now) {
+        Standing before = Standing.of(recorder.get(SshRecorderModel.STATE));
+        String told = recorder.get(SshRecorderModel.TOLD);
+        recorder.set(SshRecorderModel.STATE, now.token());
+        boolean ended = now == Standing.OFF && before != null && before != Standing.OFF && before != Standing.NONE;
+        boolean back = now == Standing.ON && told != null;
+        if (!back && !(now.trouble() || ended) || now.token().equals(told)) {
+            return;
+        }
+        recorder.set(SshRecorderModel.TOLD, back || ended ? null : now.token());
+        Microcopy title = HohenheimMicrocopy.ALERT.of(back ? "ssh_recording_back" : ended ? "ssh_recording_ended"
+            : "ssh_recording_silent");
+        Microcopy why = HohenheimMicrocopy.SSH_SIGN_IN.of(back ? "stands_back" : "stands_" + now.token());
+        if (server == null) {
+            Alerts.trySend(NotificationEvents.SSH_RECORDING_SILENT, "ssh_recording",
+                title.withArg("server", LinkedServers.ownName()), why);
+        } else {
+            Alerts.trySendOf(server, NotificationEvents.LINKED_SERVER_RECORDING_SILENT,
+                title.withArg("server", server.get(LinkedServerModel.NAME)), why);
+        }
+    }
+
+    /** The minute's work: a copy whose server went quiet, and once an hour what is older than is kept. */
+    public void settle(@NonNull Instant at) {
+        SshRecordLink.INSTANCE.lookForSilence(at);
+        synchronized (this) {
+            if (at.isBefore(this.sweptAt.plus(Duration.ofHours(1)))) {
+                return;
+            }
+            this.sweptAt = at;
+            Integer days = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.SSH_RECORDING_DAYS);
+            Instant oldest = at.minus(Duration.ofDays(Math.max(1, days == null ? 90 : days)));
+            Models.get(SshProgramModel.class).find().where(SshProgramModel.LAST_AT.lt(oldest)).delete();
+            Models.get(SshSignInModel.class).find().where(SshSignInModel.LAST_AT.lt(oldest)).delete();
+        }
+    }
+
+    // -- copies ------------------------------------------------------------------------------------------------------
+
+    /** Forgets all that was kept of a linked server, which is linked no longer. */
+    public synchronized void forget(@NonNull UUID server) {
+        Models.get(SshProgramModel.class).find().where(SshProgramModel.SERVER_ID.eq(server)).delete();
+        Models.get(SshSignInModel.class).find().where(SshSignInModel.SERVER_ID.eq(server)).delete();
+        Models.get(SshRecorderModel.class).find().where(SshRecorderModel.SERVER_ID.eq(server)).delete();
+    }
+
+    /** @return this server's own rows changed after {@code have}, in the order of their changes, at most {@code most} */
+    public @NonNull List<Row> after(long have, int most) {
+        List<Row> rows = new ArrayList<>(Models.get(SshSignInModel.class).find().where(SshSignInModel.SERVER_ID.isNull())
+            .and(SshSignInModel.SEQ.gt(have)).and(SshSignInModel.RECORDED.eq(true))
+            .orderBy(SshSignInModel.SEQ, SortOrder.ASC).limit(most).all());
+        rows.addAll(Models.get(SshProgramModel.class).find().where(SshProgramModel.SERVER_ID.isNull())
+            .and(SshProgramModel.SEQ.gt(have)).orderBy(SshProgramModel.SEQ, SortOrder.ASC).limit(most).all());
+        rows.sort(Comparator.comparingLong(SshRecords::seqOf));
+        return rows.subList(0, Math.min(most, rows.size()));
+    }
+
+    public static long seqOf(@NonNull Row row) {
+        return row.has(SshSignInModel.ACCOUNT) ? row.get(SshSignInModel.SEQ) : row.get(SshProgramModel.SEQ);
+    }
+
+    /** Keeps rows a linked server handed over; what is here already only grows. */
+    public synchronized void copy(@NonNull Row server, @NonNull List<Row> signIns, @NonNull List<Row> programs,
+                                  long have, @NonNull Standing standing) {
+        UUID id = server.get(LinkedServerModel.ID);
+        Models.get(SshSignInModel.class).getResolvedDatasource().inTransaction(() -> {
+            SshSignInModel ofSignIns = Models.get(SshSignInModel.class);
+            for (Row told : signIns) {
+                Row held = ofSignIns.find().where(SshSignInModel.ID.eq(told.get(SshSignInModel.ID))).first();
+                if (held != null && !id.equals(held.get(SshSignInModel.SERVER_ID))) {
+                    continue;   // another server's: never this one's to say anything of
+                }
+                if (held != null) {
+                    if (held.get(SshSignInModel.WAY).isEmpty()) {
+                        held.set(SshSignInModel.WAY, told.get(SshSignInModel.WAY));
+                        held.set(SshSignInModel.KEY_NAME, told.get(SshSignInModel.KEY_NAME));
+                        held.set(SshSignInModel.NEWS, told.get(SshSignInModel.NEWS));
+                    }
+                    for (var count : List.of(SshSignInModel.TIMES, SshSignInModel.STARTED, SshSignInModel.FILES,
+                            SshSignInModel.NOT_KEPT)) {
+                        held.set(count, Math.max(held.get(count), told.get(count)));
+                    }
+                    held.set(SshSignInModel.LAST_AT, later(held.get(SshSignInModel.LAST_AT), told.get(SshSignInModel.LAST_AT)));
+                    held.set(SshSignInModel.ENDED_AT, told.get(SshSignInModel.ENDED_AT));
+                }
+                Row kept = held == null ? told : held;
+                kept.set(SshSignInModel.SERVER_ID, id);
+                kept.set(SshSignInModel.SEQ, told.get(SshSignInModel.SEQ));
+                ofSignIns.save(kept);
+            }
+            SshProgramModel ofPrograms = Models.get(SshProgramModel.class);
+            for (Row told : programs) {
+                Row held = ofPrograms.find().where(SshProgramModel.ID.eq(told.get(SshProgramModel.ID))).first();
+                if (held != null && !id.equals(held.get(SshProgramModel.SERVER_ID))) {
+                    continue;
+                }
+                if (held != null) {
+                    held.set(SshProgramModel.TIMES, Math.max(held.get(SshProgramModel.TIMES), told.get(SshProgramModel.TIMES)));
+                    held.set(SshProgramModel.LAST_AT, later(held.get(SshProgramModel.LAST_AT), told.get(SshProgramModel.LAST_AT)));
+                }
+                Row kept = held == null ? told : held;
+                kept.set(SshProgramModel.SERVER_ID, id);
+                kept.set(SshProgramModel.SEQ, told.get(SshProgramModel.SEQ));
+                ofPrograms.save(kept);
+            }
+            Row recorder = recorder(id);
+            recorder.set(SshRecorderModel.HAVE, Math.max(recorder.get(SshRecorderModel.HAVE), have));
+            recorder.set(SshRecorderModel.HEARD_AT, Now.instant());
+            tell(recorder, server, standing);
+            Models.get(SshRecorderModel.class).save(recorder);
+            return null;
+        });
+    }
+
+    private static @NonNull Instant later(@NonNull Instant one, @NonNull Instant other) {
+        return one.isAfter(other) ? one : other;
+    }
+
+    /** A test's clean start. */
+    synchronized void forgetThisRun() {
+        this.open.clear();
+        this.seq = -1;
+        this.secretsAt = Instant.EPOCH;
+        this.sweptAt = Instant.EPOCH;
+    }
+}

@@ -101,6 +101,12 @@ public interface ServerProgram {
         SERVE(null, true),
 
         /**
+         * The kernel's audit daemon of a server that records what is started after an SSH sign-in: never installed by
+         * the installer's run, only once the recording is switched on.
+         */
+        RECORD(null, true),
+
+        /**
          * Never installed: it comes with the storage it serves (a ZFS pool), which exists before the
          * installer runs; a ZFS place without its tools is refused.
          */

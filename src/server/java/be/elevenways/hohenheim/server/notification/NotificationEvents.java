@@ -207,7 +207,14 @@ public enum NotificationEvents {
      */
     WAY_OUT_SILENT("way_out_silent"),
     /** SshSignIns raises this for a sign-in over SSH with a key, from a place or on an account new to this server. */
-    SSH_SIGN_IN_NEW("ssh_sign_in_new");
+    SSH_SIGN_IN_NEW("ssh_sign_in_new"),
+    /**
+     * SshRecords raises this once when this server stops recording what is started after an SSH sign-in, or lost some of
+     * it, and again, under the same event, when it records it once more.
+     */
+    SSH_RECORDING_SILENT("ssh_recording_silent"),
+    /** {@link #SSH_RECORDING_SILENT} of a linked server whose copy is kept here, as its keeper sees it. */
+    LINKED_SERVER_RECORDING_SILENT("linked_server_recording_silent", true);
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

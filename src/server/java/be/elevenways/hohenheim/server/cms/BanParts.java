@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.zenit.common.routing.BoundEndpoint;
 import be.elevenways.zenit.common.routing.ParameterDefinition;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -161,8 +162,13 @@ public final class BanParts {
 
     /** @return the page that blocks an address by hand, with the address and the reason filled in */
     public static @NonNull String blockUrl(@NonNull String ip, @NonNull String reason) {
+        return blockTarget(ip, reason).toUrl();
+    }
+
+    /** @return {@link #blockUrl} as a place to go to */
+    static @NonNull BoundEndpoint blockTarget(@NonNull String ip, @NonNull String reason) {
         return CmsRoutes.create(HohenheimSlugs.ADMIN, HohenheimSlugs.BANS).with(IP_PREFILL, ip)
-            .with(REASON_PREFILL, reason).toUrl();
+            .with(REASON_PREFILL, reason);
     }
 
     /** @return the admin ban resource */

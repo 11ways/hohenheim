@@ -306,6 +306,18 @@ public final class ClusterEndpoints {
         .keyBy(RateLimitPolicy.KeyBy.IP)
         .named("hh_cluster_sftp_passwords");
 
+    /**
+     * A linked server hands over what was started there after an SSH sign-in, a master to a server it manages as well as
+     * the other way (server SshRecordLink): both ways of a link may, with the link key.
+     */
+    public static final Endpoint<Object> RECORDED = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("cluster_recorded"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("recorded").build())
+        .authenticatesItself()
+        .rateLimit(RECORDS_LIMIT)
+        .build();
+
     private static Endpoint<Object> moveStep(String step) {
         return Endpoint.<Object>builder()
             .identifier(HohenheimIds.id("cluster_move_" + step))

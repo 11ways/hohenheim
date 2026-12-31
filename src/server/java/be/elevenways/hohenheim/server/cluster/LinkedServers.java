@@ -48,6 +48,7 @@ import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
+import be.elevenways.hohenheim.server.security.SshRecords;
 import be.elevenways.zenit.server.http.ExternalUrls;
 import be.elevenways.zenit.server.peer.HeldRows;
 import be.elevenways.zenit.server.orm.command.CommandPayloads;
@@ -1111,6 +1112,7 @@ public final class LinkedServers {
             }
             ServerSight.removed(row);
             ClusterRecords.forget(id);
+            SshRecords.INSTANCE.forget(id);
             HEARD.remove(id);
             // A copy of a Git connection whose home the link no longer reaches is this server's own from now on.
             switch (roleOf(row)) {

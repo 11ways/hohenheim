@@ -442,6 +442,8 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `smbcontrol` | `samba-common-bin` | serve | every server | serving its shared folders to computers |
 | `pdbedit` | `samba` | serve | every server | serving its shared folders to computers |
 | `testparm` | `samba-common-bin` | serve | every server | serving its shared folders to computers |
+| `auditd` | `auditd` | record | every server | recording what is started after an SSH sign-in |
+| `auditctl` | `auditd` | record | every server | recording what is started after an SSH sign-in |
 | `sshd` | `openssh-server` | with its access | every server | keeping the addresses Hohenheim never bans out of sshd's penalties, on a server reached over SSH |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;

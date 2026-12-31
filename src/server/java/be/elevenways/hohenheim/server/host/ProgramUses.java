@@ -88,6 +88,10 @@ public final class ProgramUses {
         () -> HohenheimRoles.enabled(Role.FIREWALL)
             && HohenheimSettings.isOn(HohenheimSettings.Security.SSH_WATCH_ENABLED));
 
+    /** What is started after an SSH sign-in to this server (SshRecording). */
+    public static final ProgramUse SSH_RECORDING = onController("ssh_recording", List.of(ServerPrograms.AUDITD,
+        ServerPrograms.AUDITCTL), SshRecording::wanted);
+
     /** Bans and per-app firewall rules, on the controller's machine and every server reached over ssh. */
     public static final ProgramUse FIREWALL = everywhere("firewall", List.of(ServerPrograms.NFT),
         server -> HohenheimSettings.isOn(HohenheimSettings.Security.NFTABLES_ENABLED)

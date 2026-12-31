@@ -263,6 +263,12 @@ public final class ServerPrograms {
     /** Samba's settings as Samba reads them, files-serve's read of what is in force. */
     public static final ServerProgram TESTPARM = server("testparm", "samba-common-bin", InstallerStep.SERVE);
 
+    /** Writes down what is started after an SSH sign-in, in a unit of Hohenheim's own (ssh-recording). */
+    public static final ServerProgram AUDITD = server("auditd", "auditd", InstallerStep.RECORD);
+
+    /** Sets what auditd is told, and says how it stands (ssh-recording). */
+    public static final ServerProgram AUDITCTL = server("auditctl", "auditd", InstallerStep.RECORD);
+
     /**
      * The SSH server whose per-source penalties exempt the addresses Hohenheim never bans (the helper's ssh-penalties
      * arm checks its configuration with it and reads back what it answers).

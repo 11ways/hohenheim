@@ -277,6 +277,7 @@ public final class SshSignIns {
         Set<News> news = before.newsOf(arrival, place);
         if (news.isEmpty()) {
             this.memory = before.with(arrival, place);
+            SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), "", keyName(arrival.signIn()));
             if (!Now.instant().isBefore(this.keptAt.plus(KEEP_EVERY))) {
                 this.keep();
             }
@@ -290,9 +291,31 @@ public final class SshSignIns {
         }
         this.memory = before.with(arrival, place);
         this.keep();
+        SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), wordsOf(news), keyName(arrival.signIn()));
         if (server != null && HohenheimSettings.isOn(HohenheimSettings.Security.SSH_SIGN_INS_TOLD)) {
             tell(server, arrival, news, before, keys);
         }
+    }
+
+    private static @NonNull String wordsOf(@NonNull Set<News> news) {
+        return String.join(",", news.stream().map(each -> each.name().toLowerCase(Locale.ROOT)).toList());
+    }
+
+    /** @return what the key is called here: the name somebody gave it, else its own comment; null for neither */
+    static @Nullable String keyName(SshAuthLine.@NonNull SignIn signIn) {
+        Row server = server();
+        String given = server == null ? null : SshKeys.nameOf(server, signIn.key());
+        SshKeys.State keys = server == null || given != null ? null : SshKeys.stateOf(server);
+        SshKeys.Key key = keys == null ? null : keys.of(signIn.account(), signIn.key());
+        return given != null ? given : key == null || key.comment().isEmpty() ? null : key.comment();
+    }
+
+    /** @return whether the key may only run its one command here, by the file it stands in */
+    static boolean limited(SshAuthLine.@NonNull SignIn signIn) {
+        Row server = server();
+        SshKeys.State keys = server == null ? null : SshKeys.stateOf(server);
+        SshKeys.Key key = keys == null ? null : keys.of(signIn.account(), signIn.key());
+        return key != null && key.limited();
     }
 
     // -- the message -------------------------------------------------------------------------------------------------

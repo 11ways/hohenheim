@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.host.MemoryGuard;
 import be.elevenways.hohenheim.server.host.SshKeys;
 import be.elevenways.hohenheim.server.host.SshPasswords;
 import be.elevenways.hohenheim.server.host.SshPenalties;
+import be.elevenways.hohenheim.server.host.SshRecording;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
@@ -377,6 +378,7 @@ public final class UsageTrouble {
         // Its sshd made to refuse every password it asks for, where due; never stops the minute.
         settlePasswords(server, at);
         settleKeys(server, at);
+        settleRecording(server, at);
         settleGuard(server, at);
         AtomicReference<Judgement> judged = new AtomicReference<>();
         List<Finding> before = new ArrayList<>();
@@ -415,6 +417,7 @@ public final class UsageTrouble {
         settleGuard(pass.copy(), at);
         Object keys = SshKeys.stateOf(pass.copy());
         settleKeys(pass.copy(), at);
+        settleRecording(pass.copy(), at);
         if (Objects.equals(penalties, SshPenalties.stateOf(pass.copy()))
                 && Objects.equals(passwords, SshPasswords.stateOf(pass.copy()))
                 && Objects.equals(guard, MemoryGuard.stateOf(pass.copy()))
@@ -468,6 +471,15 @@ public final class UsageTrouble {
             SshKeys.settle(server, at);
         } catch (RuntimeException unread) {
             Blast.log("SSH KEYS: could not read those of", server.get(HostModel.NAME), "-", unread);
+        }
+    }
+
+    /** Keeps the recording of what is started after an SSH sign-in as it was chosen; its trouble never stops the minute. */
+    private static void settleRecording(@NonNull Row server, @NonNull Instant at) {
+        try {
+            SshRecording.settle(server, at);
+        } catch (RuntimeException unasked) {
+            Blast.log("SSH RECORDING: could not settle", server.get(HostModel.NAME), "-", unasked);
         }
     }
 

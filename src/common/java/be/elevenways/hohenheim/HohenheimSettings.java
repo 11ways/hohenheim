@@ -1198,6 +1198,41 @@ public class HohenheimSettings {
                 + "first, without a message")
             .build();
 
+        public static final SettingDefinition<Boolean> SSH_RECORDING = GROUP.buildSetting("ssh_recording",
+                Boolean.class)
+            .defaultValue(false)
+            .description("Record every program that is started after an SSH sign-in to this server, with what it was "
+                + "given, and each change of the files that say who gets in or what starts by itself. The kernel does "
+                + "it, so it never stands between anybody and the server. Passwords and keys are blanked in memory, "
+                + "before anything is stored or sent; one given bare, without a name beside it, that Hohenheim does not "
+                + "know cannot be told from other words. What is typed into a program is not seen, and what runs inside "
+                + "a container is not recorded. Needs the SSH watch")
+            .build();
+
+        public static final SettingDefinition<Integer> SSH_RECORDING_DAYS = GROUP.buildSetting("ssh_recording_days",
+                Integer.class)
+            .defaultValue(90)
+            .suffix("days")
+            .description("How long the SSH sign-ins of this server, of the servers whose copy is kept here, and what was "
+                + "started after them are kept")
+            .build();
+
+        public static final SettingDefinition<String> SSH_RECORDING_KEEPER = GROUP.buildSetting("ssh_recording_keeper",
+                String.class)
+            .defaultValue("")
+            .description("The linked server that keeps the copy of this server's recording, by its name on the Servers "
+                + "page: whoever is root here could wipe what is on this server alone. A server that is managed from "
+                + "another one sends it there and does not read this")
+            .build();
+
+        public static final SettingDefinition<Boolean> SSH_RECORDING_SENT_WHILE_KEPT = GROUP.buildSetting(
+                "ssh_recording_sent_while_kept", Boolean.class)
+            .defaultValue(false)
+            .description("Send the recording to the server this one is managed from also while only chosen people may see "
+                + "this server there. Whoever is root on that server can read the copy, whatever its pages hide, so it "
+                + "stays on this server alone until this is switched on")
+            .build();
+
         public static final SettingDefinition<Integer> AUTO_BAN_TTL_HOURS = GROUP.buildSetting("auto_ban_ttl_hours",
                 Integer.class)
             .defaultValue(720)

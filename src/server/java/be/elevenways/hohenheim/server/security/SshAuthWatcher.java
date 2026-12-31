@@ -28,6 +28,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.function.BiConsumer;
 
 /**
@@ -73,7 +75,7 @@ public final class SshAuthWatcher {
 
     private static @NonNull List<String> buildCommand() {
         List<String> command = new java.util.ArrayList<>(List.of(ServerPrograms.JOURNALCTL.command(), "-f", "-n", "0",
-            "-o", "cat"));
+            "-o", "short-unix"));
         for (String identifier : IDENTIFIERS) {
             command.add("-t");
             command.add(identifier);
@@ -341,23 +343,33 @@ public final class SshAuthWatcher {
         }
     }
 
-    /** One line of {@link #PAST_COMMAND}: seconds since 1970, the host, the program, then what sshd wrote. */
+    /**
+     * What journalctl wrote of one line of sshd.
+     *
+     * @param at      null where the line carries no moment, as one written before it was asked for
+     * @param process the process that wrote it, 0 where the line does not say
+     */
+    private record Written(@Nullable Instant at, long process, @NonNull String said) {
+
+        /** Seconds since 1970, the host, the program with its process, then what sshd wrote. */
+        private static final Pattern STAMPED = Pattern.compile("(\\d{1,12})\\.\\d+ \\S+ [\\w-]+\\[(\\d{1,10})\\]: (.*)");
+
+        static @NonNull Written of(@NonNull String line) {
+            Matcher stamped = STAMPED.matcher(line);
+            return stamped.matches() ? new Written(Instant.ofEpochSecond(Long.parseLong(stamped.group(1))),
+                Long.parseLong(stamped.group(2)), stamped.group(3)) : new Written(null, 0, line);
+        }
+    }
+
+    /** One line of {@link #PAST_COMMAND}. */
     private void consumePast(@NonNull String line, @NonNull Map<String, LocalDate> lastSignIns) {
-        int said = line.indexOf("]: ");
-        int dot = line.indexOf('.');
-        if (said < 0 || dot < 1 || dot > said) {
+        Written written = Written.of(line);
+        if (written.at() == null) {
             return;   // journalctl's own words, such as that nothing matched
         }
-        Instant at;
-        try {
-            at = Instant.ofEpochSecond(Long.parseLong(line.substring(0, dot)));
-        } catch (NumberFormatException unreadable) {
-            Blast.log("SSH WATCH: a line without a readable moment was passed over");
-            return;
-        }
-        SshAuthLine.Connection in = this.tell(line.substring(said + 3), at, false);
+        SshAuthLine.Connection in = this.tell(written, written.at(), false);
         if (in != null) {
-            lastSignIns.merge(in.ip(), LocalDate.ofInstant(at, OfficeZone.office()),
+            lastSignIns.merge(in.ip(), LocalDate.ofInstant(written.at(), OfficeZone.office()),
                 (one, other) -> one.isAfter(other) ? one : other);
         }
     }
@@ -367,11 +379,12 @@ public final class SshAuthWatcher {
      *
      * @return the connection it says somebody signed in over, null for every other line
      */
-    private SshAuthLine.@Nullable Connection tell(@NonNull String line, @NonNull Instant at, boolean live) {
+    private SshAuthLine.@Nullable Connection tell(@NonNull Written written, @NonNull Instant at, boolean live) {
+        String line = written.said();
         SshAuthLine.Connection in = SshAuthLine.accepted(line);
         if (in != null) {
             this.logins.signedIn(in, at, live);
-            SshAuthLine.SignIn signIn = SshAuthLine.signIn(line);
+            SshAuthLine.SignIn signIn = SshAuthLine.signIn(line, written.process());
             if (signIn != null) {
                 this.logins.signedInAs(signIn, at, live);
             }
@@ -444,15 +457,17 @@ public final class SshAuthWatcher {
 
     /** Score one journal line; unrecognized lines are ignored silently by design. */
     void consume(@Nullable String line) {
-        SshAuthLine.Signal signal = SshAuthLine.parse(line);
+        if (line == null) {
+            return;
+        }
+        Written written = Written.of(line);
+        SshAuthLine.Signal signal = SshAuthLine.parse(written.said());
         if (signal != null) {
             this.signals.incrementAndGet();
             clearProblem();
             this.sink.accept(signal.eventType(), signal.ip());
         }
-        if (line != null) {
-            this.tell(line, Now.instant(), true);
-        }
+        this.tell(written, Now.instant(), true);
     }
 
     /**
