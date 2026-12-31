@@ -4488,11 +4488,13 @@ ssh_passwords_alone() {
 # One line for each key that opens the account $1 by its file $2: "key <account> <fingerprint> <type> <whole|limited>
 # <when the file last changed, seconds since 1970> <the key's own comment>". A key with options of its own is limited.
 # AIDEV-NOTE: the file is its account's own, so what is in it is anybody's text: read as sshd does, through links, for
-# at most 5 seconds and 1 MB, and only what ssh-keygen takes for a public key is said, never a line itself.
+# its first 1 MB and 200 lines that could hold a key, as each costs a program run as root, and only what ssh-keygen
+# takes for a public key is said, never a line itself.
 ssh_keys_in() {
-    local line said print kind comment changed limited
+    local line said print kind comment changed limited lines=0
     changed="$(stat -L -c %Y -- "$2")" || return 1
     while IFS= read -r line || [ -n "$line" ]; do
+        lines=$((lines + 1))
         line="${line#"${line%%[![:space:]]*}"}"
         case "$line" in ''|'#'*) continue ;; esac
         said="$(printf '%s\n' "$line" | timeout 5 ssh-keygen -lf - 2>/dev/null)" || continue
@@ -4509,7 +4511,9 @@ ssh_keys_in() {
         limited=limited
         case "$line" in ssh-*|ecdsa-*|sk-*) limited=whole ;; esac
         printf 'key %s %s %s %s %s %s\n' "$1" "$print" "${kind%\)}" "$limited" "$changed" "${comment:0:120}"
-    done < <(timeout 5 head -c 1048576 -- "$2" 2>/dev/null | tr -d '\000')
+    done < <(timeout 5 head -c 1048576 -- "$2" 2>/dev/null | tr -d '\000' | grep -a 'AAAA' | head -n 200 || true)
+    # As many as are read at most: there may be more, so the account counts as not read.
+    [ "$lines" -lt 200 ]
 }
 
 ssh_passwords_text() {
