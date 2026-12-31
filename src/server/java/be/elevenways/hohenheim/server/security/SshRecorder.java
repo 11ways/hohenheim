@@ -50,6 +50,9 @@ public final class SshRecorder {
     private static final long STOP_MS = 5_000;
     private static final int MOST_AT_ONCE = 1024 * 1024;
 
+    /** What the recorder writes where it had no room for what came before. */
+    static final String NO_ROOM = "lost";
+
     /** Who a session is that began before the recorder did. */
     interface Sessions {
 
@@ -121,7 +124,10 @@ public final class SshRecorder {
      * @return whether there is more to read at once
      */
     boolean readOnce() throws IOException {
-        String stored = SshRecords.INSTANCE.readTo();
+        String told = SshRecords.INSTANCE.readTo();
+        String start = SshRecords.startOfMachine() + "/";
+        boolean anew = told != null && !told.startsWith(start);
+        String stored = told == null || anew ? null : told.substring(start.length());
         int colon = stored == null ? -1 : stored.lastIndexOf(':');
         String file = colon < 0 ? null : stored.substring(0, colon);
         long from = colon < 0 ? 0 : Long.parseLong(stored.substring(colon + 1));
@@ -136,7 +142,7 @@ public final class SshRecorder {
         }
         boolean gone = file != null && !files.contains(file);
         if (file == null || gone) {
-            // The machine started anew, or more was written than is held: what stood there is not known any more.
+            // The machine started anew, or more was written than is held.
             this.forget();
             this.known.clear();
             this.others.clear();
@@ -159,9 +165,13 @@ public final class SshRecorder {
             end = read.length;   // no line is this long: passed over rather than waited for
         }
         List<Happening> happened = new ArrayList<>();
+        boolean noRoom = false;
         if (end > 0) {
             this.idle = 0;
-            new String(read, 0, end, StandardCharsets.UTF_8).lines().forEach(line -> happened.addAll(this.trail.read(line)));
+            for (String line : new String(read, 0, end, StandardCharsets.UTF_8).lines().toList()) {
+                noRoom |= line.equals(NO_ROOM);
+                happened.addAll(this.trail.read(line));
+            }
         } else if (++this.idle == 3) {
             happened.addAll(this.trail.flush());
         }
@@ -177,13 +187,15 @@ public final class SshRecorder {
         List<Happening> ofSsh = happened.stream().filter(this::isOfSsh).toList();
         if (!ofSsh.isEmpty() || !to.equals(stored)) {
             try {
-                SshRecords.INSTANCE.take(ofSsh, to);
+                SshRecords.INSTANCE.take(ofSsh, start + to);
             } catch (RuntimeException unkept) {
                 this.forget();   // what was half read is read again from where the store stands
                 throw unkept;
             }
         }
-        if (gone && SshRecording.wanted()) {
+        // A start of the machine ends every sign-in, and what they did was read as they did it: no loss to tell of.
+        SshRecording.Standing stands = gone || noRoom ? SshRecords.INSTANCE.standing() : null;
+        if (stands != null && stands != SshRecording.Standing.OFF) {
             SshRecords.INSTANCE.stands(SshRecording.Standing.LOST);
         }
         return onward || from + end < length && end > 0;

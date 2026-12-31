@@ -45,6 +45,9 @@ public class SshRecorderModel extends Model {
     /** Up to which change a copy is complete. */
     public static final LongField HAVE = SCHEMA.addField(LongField.builder().name("have").build());
 
+    /** How many records the kernel had dropped when it was last asked, counted from the start of the machine. */
+    public static final LongField DROPPED = SCHEMA.addField(LongField.builder().name("dropped").build());
+
     /** When it last said anything. */
     public static final DateTimeField HEARD_AT = SCHEMA.addField(DateTimeField.builder().name("heard_at").build());
 

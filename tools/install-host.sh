@@ -4467,6 +4467,8 @@ SSH_RECORDING_SPOOL=/usr/local/libexec/hohenheim/ssh-spool
 # Whether the recorder runs with every rule it was given.
 ssh_recording_runs() {
     systemctl is-active --quiet "$SSH_RECORDING_UNIT" || return 1
+    # auditd lives on without its plugin, which it brings back ten times and no more.
+    [ "$(grep -c . "/sys/fs/cgroup$(systemctl show -p ControlGroup --value "$SSH_RECORDING_UNIT")/cgroup.procs" 2>/dev/null)" -ge 2 ] || return 1
     [ "$(auditctl -l 2>/dev/null | grep -c 'hohenheim-')" = "$(grep -c 'hohenheim-' "$SSH_RECORDING_CONFIG/rules")" ] \
         && auditctl -s 2>/dev/null | grep -qx 'enabled [12]'
 }
@@ -4560,15 +4562,32 @@ use strict; use warnings;
 my ($dir) = @ARGV; my ($each, $most) = (8388608, 8);
 umask 0027; $SIG{HUP} = 'IGNORE';
 open(my $up, '<', '/proc/uptime') or exit 1; my ($since) = split / /, <$up>; close $up;
-my $born = sprintf('%012d', $since * 100); my ($part, $size, $buffer) = (0, 0, ''); my $out;
+my $born = sprintf('%012d', $since * 100); my ($part, $size, $buffer, $short) = (0, 0, '', 0); my $out;
 my (%run, @run, %long);
+sub all {
+    opendir(my $all, $dir) or return ();
+    my @all = sort grep { /^\d+-\d+$/ } readdir $all; closedir $all;
+    return @all;
+}
 sub fresh {
-    close $out if $out;
-    open($out, '>', sprintf('%s/%s-%06d', $dir, $born, $part++)) or exit 1;
+    close $out if $out; undef $out;
+    open($out, '>', sprintf('%s/%s-%06d', $dir, $born, $part++)) or do { undef $out; return; };
     $size = 0;
-    opendir(my $all, $dir) or return;
-    my @old = sort grep { /^\d+-\d+$/ } readdir $all; closedir $all;
+    my @old = all();
     unlink $dir . '/' . shift @old while @old > $most;
+}
+# Whether all of it was written; with no room left in memory the older files go first.
+sub put {
+    my ($text) = @_; my $at = 0;
+    fresh() if !$out || $size + length($text) > $each;
+    return 0 unless $out;
+    while ($at < length $text) {
+        my $wrote = syswrite($out, $text, length($text) - $at, $at);
+        if ($wrote) { $at += $wrote; $size += $wrote; next; }
+        my @old = all(); pop @old;
+        return 0 unless @old && unlink(map { "$dir/$_" } @old);
+    }
+    return 1;
 }
 fresh();
 while (my $got = sysread(STDIN, $buffer, 65536, length $buffer)) {
@@ -4589,10 +4608,7 @@ while (my $got = sysread(STDIN, $buffer, 65536, length $buffer)) {
     substr($buffer, 0, $from) = '';
     $buffer = '' if length($buffer) > 1048576;
     next if $say eq '';
-    fresh() if $size + length($say) > $each;
-    my $at = 0;
-    while ($at < length $say) { my $wrote = syswrite($out, $say, length($say) - $at, $at) or last; $at += $wrote; }
-    $size += length $say;
+    $short = put($short ? "\nlost\n$say" : $say) ? 0 : 1;
 }
 PERL
 )"

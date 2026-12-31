@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.host;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
+import be.elevenways.hohenheim.server.cluster.SshRecordLink;
 import be.elevenways.hohenheim.server.security.SshRecorder;
 import be.elevenways.hohenheim.server.security.SshRecords;
 import be.elevenways.protoblast.common.Blast;
@@ -74,7 +75,6 @@ public final class SshRecording {
     }
 
     private static @Nullable Instant installedAt;
-    private static long lost;
 
     private SshRecording() {
     }
@@ -95,14 +95,16 @@ public final class SshRecording {
         boolean wanted = wanted();
         Standing before = SshRecords.INSTANCE.standing();
         if (!wanted && (before == null || before == Standing.OFF)) {
+            SshRecordLink.INSTANCE.wakeWhereOwed();
             return;
         }
         HostShell shell = HostShell.forHost(server);
-        Standing now = asked(server, shell, wanted ? "on" : "off");
+        boolean ran = before != null && before != Standing.OFF;
+        Standing now = asked(server, shell, wanted ? "on" : "off", ran);
         if (now == Standing.MISSING && (installedAt == null || !at.isBefore(installedAt.plus(INSTALL_AGAIN)))) {
             installedAt = at;
             ServerProgramInstall.Done done = ServerProgramInstall.run(shell, List.of(ServerPrograms.AUDITD.command()));
-            now = done.complete() ? asked(server, shell, "on") : now;
+            now = done.complete() ? asked(server, shell, "on", ran) : now;
         }
         if (Thread.currentThread().isInterrupted()) {
             return;
@@ -115,7 +117,8 @@ public final class SshRecording {
         SshRecords.INSTANCE.stands(now);
     }
 
-    private static @NonNull Standing asked(@NonNull Row server, @NonNull HostShell shell, @NonNull String verb) {
+    private static @NonNull Standing asked(@NonNull Row server, @NonNull HostShell shell, @NonNull String verb,
+                                           boolean ran) {
         HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell, VERB, verb), ASK_SECONDS);
         HelperRefusals.heard(server, VERB, result.ok() ? null : result.text());
         Standing said = result.ok() ? standingIn(result.text()) : null;
@@ -123,10 +126,8 @@ public final class SshRecording {
             Blast.log("SSH RECORDING:", PrivilegedHelper.saidBy(result.text()));
             return Standing.STOPPED;
         }
-        long now = lostIn(result.text());
-        boolean more = said == Standing.ON && now > lost && lost > 0 || said == Standing.ON && now > 0 && lost == 0;
-        lost = now;
-        return more ? Standing.LOST : said;
+        boolean dropped = SshRecords.INSTANCE.dropped(droppedIn(result.text()), ran);
+        return dropped && said == Standing.ON ? Standing.LOST : said;
     }
 
     static @Nullable Standing standingIn(@NonNull String text) {
@@ -141,7 +142,7 @@ public final class SshRecording {
         return again && said == Standing.ON ? Standing.AGAIN : said;
     }
 
-    static long lostIn(@NonNull String text) {
+    static long droppedIn(@NonNull String text) {
         return text.lines().map(String::trim).filter(line -> line.matches("lost \\d{1,15}"))
             .mapToLong(line -> Long.parseLong(line.substring(5))).findFirst().orElse(0);
     }

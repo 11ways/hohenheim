@@ -31,6 +31,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,27 +80,45 @@ public final class SshRecordLink {
     private final AtomicBoolean asked = new AtomicBoolean();
     private @Nullable UUID keeper;
     private long have;
-    private boolean mayHave;
+    private boolean kept;
     private Instant askedAt = Instant.EPOCH;
     private volatile Instant failedAt = Instant.EPOCH;
+
+    /** Since when the server of each copy here answers without a break, as this process saw it. */
+    private final Map<UUID, Instant> answering = new HashMap<>();
 
     private SshRecordLink() {
     }
 
-    /** Something changed: it leaves within a second, together with what comes right after it. */
+    /**
+     * Something changed: it leaves within a second, together with what comes right after it, or once a keeper that did
+     * not answer is asked again.
+     */
     public void wake() {
-        if (Now.instant().isBefore(this.failedAt.plus(AGAIN)) || !this.asked.compareAndSet(false, true)) {
+        if (!this.asked.compareAndSet(false, true)) {
             return;
         }
+        long left = Duration.between(Now.instant(), this.failedAt.plus(AGAIN)).toMillis();
         WORK.get().schedule(() -> {
             this.asked.set(false);
+            this.failedAt = Instant.EPOCH;
             try {
                 ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.SSH_RECORDING, this::handOver);
             } catch (RuntimeException failed) {
                 this.failedAt = Now.instant();
                 Blast.log("SSH RECORDS: could not be handed over, and are again later -", failed.getMessage());
             }
-        }, TOGETHER_MS);
+            if (!this.failedAt.equals(Instant.EPOCH)) {
+                this.wake();
+            }
+        }, Math.max(TOGETHER_MS, left));
+    }
+
+    /** Tries again where the server that keeps the copy was away when the recording here was switched off. */
+    public void wakeWhereOwed() {
+        if (SshRecords.recorder(null).get(SshRecorderModel.KEPT_ON) != null) {
+            this.wake();
+        }
     }
 
     /** @return the linked server that keeps this one's copy: its master, else the one its settings name; null for none */
@@ -130,18 +149,17 @@ public final class SshRecordLink {
             if (answer == null) {
                 return;
             }
-            boolean kept = !Boolean.FALSE.equals(answer.get("kept"));
-            this.mayHave = !kept || HohenheimSettings.isOn(HohenheimSettings.Security.SSH_RECORDING_SENT_WHILE_KEPT);
+            this.kept = !Boolean.FALSE.equals(answer.get("kept"));
             this.have = answer.get("have") instanceof Number number ? number.longValue() : 0;
             this.keeper = id;
             this.askedAt = Now.instant();
         }
-        if (!this.mayHave) {
-            keptOn(own, null);
-            return;
-        }
         List<Row> rows;
         do {
+            if (this.kept && !HohenheimSettings.isOn(HohenheimSettings.Security.SSH_RECORDING_SENT_WHILE_KEPT)) {
+                keptOn(own, null);
+                return;
+            }
             rows = SshRecords.INSTANCE.after(this.have, MOST_ROWS);
             long last = rows.isEmpty() ? this.have : SshRecords.seqOf(rows.getLast());
             List<Map<String, Object>> signIns = new ArrayList<>();
@@ -157,6 +175,7 @@ public final class SshRecordLink {
                 return;
             }
             this.have = number.longValue();
+            this.kept = !Boolean.FALSE.equals(answer.get("kept"));
         } while (rows.size() == MOST_ROWS);
         keptOn(own, standing == Standing.OFF ? null : to.get(LinkedServerModel.NAME));
     }
@@ -213,7 +232,7 @@ public final class SshRecordLink {
         } catch (IllegalArgumentException unreadable) {
             return null;
         }
-        return Map.of("have", SshRecords.recorder(id).get(SshRecorderModel.HAVE));
+        return Map.of("kept", ServerSight.kept(server), "have", SshRecords.recorder(id).get(SshRecorderModel.HAVE));
     }
 
     /** @throws IllegalArgumentException where a value is not of its field's kind */
@@ -250,15 +269,23 @@ public final class SshRecordLink {
         return row;
     }
 
-    /** Says of each copy whose server went quiet, while the link itself answers, that it says nothing any more. */
+    /**
+     * Says of each copy whose server went quiet, while the link itself answers, that it says nothing any more. The time
+     * the link was down, or this process was, is no silence of the recorder.
+     */
     public void lookForSilence(@NonNull Instant at) {
         for (Row recorder : Models.get(SshRecorderModel.class).find().where(SshRecorderModel.SERVER_ID.isNotNull()).all()) {
             Instant heard = recorder.get(SshRecorderModel.HEARD_AT);
             Row server = LinkedServers.all().stream().filter(each -> recorder.get(SshRecorderModel.SERVER_ID)
                 .equals(each.get(LinkedServerModel.ID))).findFirst().orElse(null);
+            if (server == null || heard == null || LinkState.of(server) != LinkState.REACHABLE) {
+                this.answering.remove(recorder.get(SshRecorderModel.SERVER_ID));
+                continue;
+            }
+            Instant since = this.answering.computeIfAbsent(recorder.get(SshRecorderModel.SERVER_ID), each -> at);
             Standing before = Standing.of(recorder.get(SshRecorderModel.STATE));
-            if (server != null && heard != null && before != Standing.OFF && before != Standing.SILENT
-                    && heard.isBefore(at.minus(SILENT_AFTER)) && LinkState.of(server) == LinkState.REACHABLE) {
+            Instant quiet = at.minus(SILENT_AFTER);
+            if (before != Standing.OFF && before != Standing.SILENT && heard.isBefore(quiet) && since.isBefore(quiet)) {
                 SshRecords.tell(recorder, server, Standing.SILENT);
                 Models.get(SshRecorderModel.class).save(recorder);
             }

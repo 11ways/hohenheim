@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
+import be.elevenways.hohenheim.server.security.KernelRecords;
 import be.elevenways.zenit.traffic.common.HitFacts;
 import be.elevenways.zenit.traffic.common.TrafficHit;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
@@ -30,6 +31,7 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.ServerRecords;
+import be.elevenways.hohenheim.server.host.SshRecording;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -218,6 +220,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.UnaryOperator;
+import java.util.Arrays;
 
 /**
  * A second, real Hohenheim in a child JVM on this JVM's classpath, for the journeys of two linked servers: its own
@@ -530,6 +533,8 @@ public final class ForkedHohenheim implements AutoCloseable {
                 return "error " + failed;
             }
         }
+
+        private static KernelRecords kernel;
 
         /** Runs one command through the server's own entry points; answers its outcome. */
         private static @NonNull String run(@NonNull String command) {
@@ -2084,6 +2089,32 @@ public final class ForkedHohenheim implements AutoCloseable {
                     ServerRecords.change(HostModel.localHostId(), record -> HostPreflight.recordKeyed(record,
                         Map.of("ssh_keys", Map.of("asked", at, "read", at, "keys", List.of(Map.of("account", words[1],
                             "key", words[2], "type", "ED25519", "changed", at, "seen", at)))), Now.instant()));
+                    yield "ok";
+                }
+                // "ssh-recording STANDING": its recorder stands so, as its minute says it: "ok".
+                case "ssh-recording" -> {
+                    KernelRecords.stands(Objects.requireNonNull(SshRecording.Standing.of(words[1])));
+                    yield "ok";
+                }
+                // "ssh-sign-in FOLDER SESSION ADDRESS": root signs in, by its log and by the kernel's records: "ok".
+                case "ssh-sign-in" -> {
+                    kernel = new KernelRecords(Path.of(words[1]), Now.instant());
+                    kernel.signIn(Long.parseLong(words[2]), "root", words[3]);
+                    yield "ok";
+                }
+                // "ssh-run SESSION WORD...": that sign-in starts a program: "ok".
+                case "ssh-run" -> {
+                    kernel.write(kernel.run(Long.parseLong(words[1]), Arrays.copyOfRange(words, 2, words.length)));
+                    kernel.follow();
+                    yield "ok";
+                }
+                // "ssh-hand-over": hands over what is not yet, and answers once that was tried: "ok".
+                case "ssh-hand-over" -> {
+                    SshRecordLink.INSTANCE.handOver();
+                    yield "ok";
+                }
+                case "ssh-sent-while-kept" -> {
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SSH_RECORDING_SENT_WHILE_KEPT, true);
                     yield "ok";
                 }
                 // "speed-runs": its own machine's runs, newest first: "runs <outcome>/<reason>,...".

@@ -13,11 +13,13 @@ import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.security.AuditTrail.Happening;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -83,6 +85,7 @@ public final class SshRecords {
     /** The most different programs of one sign-in kept with their text a day; more are counted. */
     static final int MOST_A_DAY = 20_000;
     private static final int LONGEST = 4_000;
+    private static final int MOST_LOGGED = 1_000;
     private static final Duration SECRETS_KEPT = Duration.ofMinutes(5);
     private static final Duration SAME = Duration.ofSeconds(10);
     private static final Pattern PLAIN = Pattern.compile("[\\w@%+=:,./\u2039\u203a\u2026-]+");
@@ -92,6 +95,8 @@ public final class SshRecords {
     private Instant secretsAt = Instant.EPOCH;
     private Instant sweptAt = Instant.EPOCH;
     private final Map<Long, UUID> open = new HashMap<>();
+    /** The row of each sign-in the log said and the recorder did not yet, by sshd's process. */
+    private final Cache<Long, UUID> logged = new Cache<>(MOST_LOGGED, Duration.ofMinutes(10).toMillis());
     private Map<Long, String> accounts = Map.of();
     private Instant accountsAt = Instant.EPOCH;
 
@@ -105,16 +110,9 @@ public final class SshRecords {
                                @Nullable String keyName) {
         SshSignInModel model = Models.get(SshSignInModel.class);
         model.getResolvedDatasource().inTransaction(() -> {
-            Row row = signIn.process() == 0 ? null : model.find().where(SshSignInModel.SERVER_ID.isNull())
-                .and(SshSignInModel.SIGNED_IN_AT.gte(at.minus(SAME))).and(SshSignInModel.SIGNED_IN_AT.lte(at.plus(SAME)))
-                .and(SshSignInModel.PROCESS.eq(signIn.process())).and(SshSignInModel.ACCOUNT.eq(signIn.account()))
-                .and(SshSignInModel.ADDRESS.eq(signIn.connection().ip())).first();
-            boolean limited = SshSignIns.limited(signIn);
-            Row ofDay = limited ? this.ofToday(signIn, at) : null;
-            if (ofDay != null && (row == null || !ofDay.get(SshSignInModel.ID).equals(row.get(SshSignInModel.ID)))) {
-                if (row != null) {
-                    this.moveInto(row, ofDay);
-                }
+            Row row = this.saidBefore(signIn, at);
+            Row ofDay = row == null && SshSignIns.limited(signIn) ? this.ofToday(signIn, at) : null;
+            if (ofDay != null) {
                 ofDay.set(SshSignInModel.TIMES, ofDay.get(SshSignInModel.TIMES) + 1);
                 ofDay.set(SshSignInModel.LAST_AT, at);
                 ofDay.set(SshSignInModel.PROCESS, signIn.process());
@@ -126,9 +124,26 @@ public final class SshRecords {
             row.set(SshSignInModel.KEY_NAME, keyName);
             row.set(SshSignInModel.NEWS, news);
             this.saveOwn(row);
+            this.logged.set(signIn.process(), row.get(SshSignInModel.ID));
             return null;
         });
         SshRecordLink.INSTANCE.wake();
+    }
+
+    /**
+     * AIDEV-NOTE: a sign-in the recorder saw before the log named its key keeps a row of its own, also where that key
+     * has one row a day: its keeper may have that row by now, and a row is never taken back.
+     *
+     * @return the row this very sign-in has already, by the recorder or by an earlier reading of the log
+     */
+    private @Nullable Row saidBefore(SshAuthLine.@NonNull SignIn signIn, @NonNull Instant at) {
+        Instant from = at.minus(SAME);
+        Instant to = at.plus(SAME);
+        return signIn.process() == 0 ? null : Models.get(SshSignInModel.class).find()
+            .where(SshSignInModel.SERVER_ID.isNull()).and(SshSignInModel.PROCESS.eq(signIn.process()))
+            .and(SshSignInModel.ACCOUNT.eq(signIn.account())).and(SshSignInModel.ADDRESS.eq(signIn.connection().ip()))
+            .and(Criteria.or(SshSignInModel.SIGNED_IN_AT.between(from, to), SshSignInModel.LAST_AT.between(from, to)))
+            .first();
     }
 
     private @Nullable Row ofToday(SshAuthLine.@NonNull SignIn signIn, @NonNull Instant at) {
@@ -137,34 +152,6 @@ public final class SshRecords {
             .and(SshSignInModel.SIGNED_IN_AT.gte(day)).and(SshSignInModel.WAY.eq(signIn.key()))
             .and(SshSignInModel.ACCOUNT.eq(signIn.account())).and(SshSignInModel.ADDRESS.eq(signIn.connection().ip()))
             .orderBy(SshSignInModel.SIGNED_IN_AT, SortOrder.ASC).first();
-    }
-
-    /** The recorder saw a sign-in before the log said it was by a key of one command: it goes into the row of the day. */
-    private void moveInto(@NonNull Row row, @NonNull Row ofDay) {
-        UUID from = row.get(SshSignInModel.ID);
-        UUID to = ofDay.get(SshSignInModel.ID);
-        this.open.replaceAll((session, id) -> from.equals(id) ? to : id);
-        ofDay.set(SshSignInModel.SESSION, row.get(SshSignInModel.SESSION));
-        ofDay.set(SshSignInModel.RECORDED, true);
-        ofDay.set(SshSignInModel.ENDED_AT, row.get(SshSignInModel.ENDED_AT));
-        ofDay.set(SshSignInModel.STARTED, ofDay.get(SshSignInModel.STARTED) + row.get(SshSignInModel.STARTED));
-        ofDay.set(SshSignInModel.FILES, ofDay.get(SshSignInModel.FILES) + row.get(SshSignInModel.FILES));
-        SshProgramModel programs = Models.get(SshProgramModel.class);
-        for (Row program : programs.find().where(SshProgramModel.SIGN_IN_ID.eq(from)).all()) {
-            Row same = programs.find().where(SshProgramModel.SIGN_IN_ID.eq(to))
-                .and(SshProgramModel.DIGEST.eq(program.get(SshProgramModel.DIGEST))).first();
-            if (same == null) {
-                program.set(SshProgramModel.SIGN_IN_ID, to);
-                same = program;
-            } else {
-                same.set(SshProgramModel.TIMES, same.get(SshProgramModel.TIMES) + program.get(SshProgramModel.TIMES));
-                same.set(SshProgramModel.LAST_AT, program.get(SshProgramModel.LAST_AT));
-                programs.find().where(SshProgramModel.ID.eq(program.get(SshProgramModel.ID))).delete();
-            }
-            same.set(SshProgramModel.SEQ, this.next());
-            programs.save(same);
-        }
-        Models.get(SshSignInModel.class).find().where(SshSignInModel.ID.eq(from)).delete();
     }
 
     private @NonNull Row fresh(@NonNull String account, @NonNull String address, long process, @NonNull Instant at) {
@@ -269,7 +256,10 @@ public final class SshRecords {
     private void opened(AuditTrail.@NonNull Opened opened, @NonNull Map<UUID, Row> signIns) {
         SshSignInModel model = Models.get(SshSignInModel.class);
         String session = sessionKey(opened.session());
-        Row row = opened.process() == 0 ? null : model.find().where(SshSignInModel.SERVER_ID.isNull())
+        // The row of the day of a key of one command holds the process of its last sign-in alone.
+        UUID said = this.logged.remove(opened.process());
+        Row row = said != null ? model.find().where(SshSignInModel.ID.eq(said)).first()
+            : opened.process() == 0 ? null : model.find().where(SshSignInModel.SERVER_ID.isNull())
             .and(SshSignInModel.PROCESS.eq(opened.process())).and(SshSignInModel.LAST_AT.gte(opened.at().minus(SAME)))
             .and(SshSignInModel.LAST_AT.lte(opened.at().plus(SAME))).orderBy(SshSignInModel.LAST_AT, SortOrder.DESC).first();
         if (row == null) {
@@ -399,13 +389,17 @@ public final class SshRecords {
 
     /** The kernel counts sign-ins from every start of the machine anew. */
     private static @NonNull String sessionKey(long session) {
-        String start = "";
+        return startOfMachine() + ":" + session;
+    }
+
+    /** @return the name of this start of the machine, empty where it has none */
+    static @NonNull String startOfMachine() {
         try {
-            start = Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).trim();
+            return Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).trim();
         } catch (IOException unread) {
             Blast.log("SSH RECORDER: the start of the machine has no name -", unread.getMessage());
+            return "";
         }
-        return start + ":" + session;
     }
 
     private @NonNull String accountOf(long user) {
@@ -440,6 +434,7 @@ public final class SshRecords {
             row.set(SshRecorderModel.SERVER_ID, server);
             row.set(SshRecorderModel.STATE, Standing.OFF.token());
             row.set(SshRecorderModel.HAVE, 0L);
+            row.set(SshRecorderModel.DROPPED, 0L);
         }
         return row;
     }
@@ -452,10 +447,29 @@ public final class SshRecords {
         return Standing.of(recorder(null).get(SshRecorderModel.STATE));
     }
 
+    /**
+     * Keeps how many records the kernel says it dropped since the machine started.
+     *
+     * @param tells whether more than was kept is a loss, false where nothing was recorded before
+     * @return whether it dropped some since the last time
+     */
+    public synchronized boolean dropped(long count, boolean tells) {
+        Row own = recorder(null);
+        long before = own.get(SshRecorderModel.DROPPED);
+        if (count != before) {
+            own.set(SshRecorderModel.DROPPED, count);
+            Models.get(SshRecorderModel.class).save(own);
+        }
+        return tells && (count > before || count < before && count > 0);
+    }
+
     /** Keeps how this server's own recording stands, and tells people once where it stopped saying all. */
     public synchronized void stands(@NonNull Standing now) {
         Row own = recorder(null);
         own.set(SshRecorderModel.HEARD_AT, Now.instant());
+        if (now == Standing.OFF) {
+            own.set(SshRecorderModel.READ_TO, null);   // its files go with it
+        }
         tell(own, null, now);
         Models.get(SshRecorderModel.class).save(own);
         SshRecordLink.INSTANCE.wake();
@@ -508,8 +522,13 @@ public final class SshRecords {
         Models.get(SshRecorderModel.class).find().where(SshRecorderModel.SERVER_ID.eq(server)).delete();
     }
 
-    /** @return this server's own rows changed after {@code have}, in the order of their changes, at most {@code most} */
-    public @NonNull List<Row> after(long have, int most) {
+    /**
+     * AIDEV-NOTE: under the lock of the writers: a sign-in read before a change and its programs after it would tell the
+     * keeper it has a change it was never given.
+     *
+     * @return this server's own rows changed after {@code have}, in the order of their changes, at most {@code most}
+     */
+    public synchronized @NonNull List<Row> after(long have, int most) {
         List<Row> rows = new ArrayList<>(Models.get(SshSignInModel.class).find().where(SshSignInModel.SERVER_ID.isNull())
             .and(SshSignInModel.SEQ.gt(have)).and(SshSignInModel.RECORDED.eq(true))
             .orderBy(SshSignInModel.SEQ, SortOrder.ASC).limit(most).all());
@@ -583,6 +602,7 @@ public final class SshRecords {
     /** A test's clean start. */
     synchronized void forgetThisRun() {
         this.open.clear();
+        this.logged.clear();
         this.seq = -1;
         this.secretsAt = Instant.EPOCH;
         this.sweptAt = Instant.EPOCH;

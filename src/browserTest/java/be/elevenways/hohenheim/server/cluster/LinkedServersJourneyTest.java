@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -31,6 +32,9 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.SshProgramModel;
+import be.elevenways.hohenheim.model.SshRecorderModel;
+import be.elevenways.hohenheim.model.SshSignInModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.cms.AppKindWrites;
@@ -53,7 +57,9 @@ import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.hohenheim.server.security.SshRecords;
 import be.elevenways.hohenheim.server.host.system.SystemHeld;
+import be.elevenways.hohenheim.server.host.SshRecording;
 import be.elevenways.hohenheim.server.speed.SpeedHeld;
 import be.elevenways.hohenheim.server.speed.SpeedKnown;
 import be.elevenways.hohenheim.server.speed.SpeedMachines;
@@ -156,6 +162,7 @@ import be.elevenways.zenit.common.security.CredentialPresets;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.security.SystemPrincipal;
 import be.elevenways.zenit.common.security.ZenitPrincipalKind;
+import be.elevenways.zenit.common.security.ArgumentMask;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
 import be.elevenways.zenit.common.task.orm.SystemTaskModel;
 import be.elevenways.zenit.common.validation.Violation;
@@ -2527,6 +2534,107 @@ class LinkedServersJourneyTest {
                 forgetLinks();
             }
         }
+    }
+
+    /**
+     * What is started over SSH on Kuifje stands on its master within a second, is made up for after a time apart without
+     * a row missed or counted twice, stays on Kuifje while the master keeps Kuifje to chosen people, and goes with the
+     * link. What a record says and how it is stored is SshRecorderJourneyTest's.
+     */
+    @Test
+    void whatIsStartedOverSshOnKuifjeStandsOnItsMaster(@TempDir Path directory, TestReporter reporter) throws Exception {
+        Path recorded = Files.createDirectories(directory.resolve("recorded"));
+        ForkedHohenheim kuifje = boot(directory, directory.resolve("kuifje.db"), true, reporter);
+        relay.retarget(kuifje.port());
+        try {
+            add(codeOf(kuifje.ask("offer")));
+            awaitSyncs();
+            UUID id = only().get(LinkedServerModel.ID);
+
+            // 1. Kuifje records: a sign-in and its programs are here within a second, with nothing secret in them.
+            assertThat(kuifje.ask("ssh-recording on")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-sign-in " + recorded + " 3 185.220.101.47")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-run 3 mysql -phunter2hunter2")).isEqualTo("ok");
+            Poll.until("step 1: here", Duration.ofSeconds(5), () -> startedOnKuifje().size() == 1);
+            assertThat(startedOnKuifje()).as("step 1").containsExactly("mysql -p" + ArgumentMask.MASKED + " x1");
+            assertThat(signInsOfKuifje()).as("step 1").containsExactly("root 185.220.101.47 started 1");
+
+            // 2. The master is away for a while, one program is started again and another anew: nothing is lost and
+            //    nothing counted twice, also when all is handed over once more.
+            assertThat(kuifje.ask("cut")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-run 3 mysql -phunter2hunter2")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-run 3 uname -a")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-hand-over")).isEqualTo("ok");
+            assertThat(startedOnKuifje()).as("step 2: away").containsExactly("mysql -p" + ArgumentMask.MASKED + " x1");
+            assertThat(kuifje.ask("mend")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-hand-over")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-hand-over")).isEqualTo("ok");
+            assertThat(startedOnKuifje()).as("step 2: back").containsExactly("mysql -p" + ArgumentMask.MASKED + " x2",
+                "uname -a x1");
+            assertThat(signInsOfKuifje()).as("step 2").containsExactly("root 185.220.101.47 started 3");
+
+            // 3. The master comes to keep Kuifje to chosen people: once Kuifje heard that, nothing more leaves it until
+            //    its own setting says so, and then all of it does.
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(id))
+                .assign(LinkedServerModel.KEPT_SINCE, Now.instant()).updateAll();
+            assertThat(kuifje.ask("ssh-hand-over")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-run 3 id")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-hand-over")).isEqualTo("ok");
+            assertThat(startedOnKuifje()).as("step 3: kept").hasSize(2);
+            assertThat(kuifje.ask("ssh-sent-while-kept")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-hand-over")).isEqualTo("ok");
+            assertThat(startedOnKuifje()).as("step 3: its own word").hasSize(3).contains("id x1");
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(id))
+                .assign(LinkedServerModel.KEPT_SINCE, null).updateAll();
+
+            // 4. Kuifje's link answers and its recorder says nothing: told once after five minutes of that, never for
+            //    the time this master was not there to hear it; and its next word ends it.
+            Instant later = Now.instant().plus(Duration.ofMinutes(30));
+            SshRecordLink.INSTANCE.lookForSilence(later);
+            assertThat(standingOf(id)).as("step 4: just started looking").isEqualTo(SshRecording.Standing.ON);
+            SshRecordLink.INSTANCE.lookForSilence(later.plus(SshRecordLink.SILENT_AFTER).plusSeconds(1));
+            SshRecordLink.INSTANCE.lookForSilence(later.plus(SshRecordLink.SILENT_AFTER).plusSeconds(61));
+            assertThat(standingOf(id)).as("step 4: silent").isEqualTo(SshRecording.Standing.SILENT);
+            assertThat(countOnce("ssh_recording_silent", 1)).as("step 4: told once").isEqualTo(1);
+            assertThat(kuifje.ask("ssh-recording on")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-hand-over")).isEqualTo("ok");
+            assertThat(standingOf(id)).as("step 4: heard again").isEqualTo(SshRecording.Standing.ON);
+
+            // 5. Switched off on Kuifje: the master is told, and holds what it has.
+            assertThat(kuifje.ask("ssh-recording off")).isEqualTo("ok");
+            assertThat(kuifje.ask("ssh-hand-over")).isEqualTo("ok");
+            assertThat(standingOf(id)).as("step 5: off").isEqualTo(SshRecording.Standing.OFF);
+            assertThat(countOnce("ssh_recording_ended", 1)).as("step 5: told").isEqualTo(1);
+            assertThat(startedOnKuifje()).as("step 5").hasSize(3);
+
+            // 6. The link goes, and with it all that was kept of Kuifje.
+            assertThat(remove(only())).isEqualTo(LinkedServers.Removal.LEFT.token());
+            assertThat(startedOnKuifje()).as("step 6").isEmpty();
+            assertThat(signInsOfKuifje()).as("step 6").isEmpty();
+        } finally {
+            try {
+                kuifje.close();
+            } finally {
+                forgetLinks();
+            }
+        }
+    }
+
+    /** @return each program the master holds of a linked server, with how often it was started */
+    private static List<String> startedOnKuifje() {
+        return Models.get(SshProgramModel.class).find().noCache().where(SshProgramModel.SERVER_ID.isNotNull())
+            .orderBy(SshProgramModel.FIRST_AT, SortOrder.ASC).all().stream()
+            .map(row -> row.get(SshProgramModel.COMMAND) + " x" + row.get(SshProgramModel.TIMES)).toList();
+    }
+
+    private static List<String> signInsOfKuifje() {
+        return Models.get(SshSignInModel.class).find().noCache().where(SshSignInModel.SERVER_ID.isNotNull()).all().stream()
+            .map(row -> row.get(SshSignInModel.ACCOUNT) + " " + row.get(SshSignInModel.ADDRESS) + " started "
+                + row.get(SshSignInModel.STARTED)).toList();
+    }
+
+    private static SshRecording.Standing standingOf(UUID server) {
+        return SshRecording.Standing.of(SshRecords.recorder(server).get(SshRecorderModel.STATE));
     }
 
     /** @return the one machine the master shows of Kuifje beside its own */

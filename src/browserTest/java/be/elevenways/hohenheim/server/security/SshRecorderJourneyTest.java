@@ -44,24 +44,21 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
     private static final Path SHOTS = Path.of("build", "ssh-recordings");
     private static final String KEY = "SHA256:Qm3xT0bV0000000000000000000000000000000000";
 
-    private int serial = 100;
-    private Instant clock;
-
     @Test
     void whatIsStartedAfterASignInIsKeptUnderItWithNothingSecretInIt(@TempDir Path folder) throws Exception {
         TenantConduits.operatorUser();
         SshRecorder recorder = new SshRecorder(folder, (session, seen) -> session == 58
             ? new AuditTrail.Opened(58, seen.minus(Duration.ofDays(9)), 77, "root", "77.109.82.95") : null);
-        this.clock = Now.instant().minusSeconds(3_600);
+        KernelRecords kernel = new KernelRecords(folder, Now.instant().minusSeconds(3_600), recorder);
         Path first = folder.resolve("000000001000-000000");
         try {
             // 1. sshd's own work before anybody is in, a cron job and a failed try leave nothing; the sign-in and its
             //    programs do, in the words they were started with.
-            write(first, login(3, 17972), run(3, "run-parts", "--lsbsysinit", "/etc/update-motd.d"),
-                sshd("USER_START", 3, 17972, "root", "185.220.101.47"),
-                run(3, "uname", "-a"), run(3, "sh", "-c", "echo \"a b\" > /tmp/x"),
-                login(11, 39334), cron(11, 39334), run(11, "/usr/bin/id", "-u"));
-            this.readAll(recorder);
+            kernel.write(kernel.login(3, 17972), kernel.run(3, "run-parts", "--lsbsysinit", "/etc/update-motd.d"),
+                kernel.sshd("USER_START", 3, 17972, "root", "185.220.101.47"),
+                kernel.run(3, "uname", "-a"), kernel.run(3, "sh", "-c", "echo \"a b\" > /tmp/x"),
+                kernel.login(11, 39334), kernel.cron(11, 39334), kernel.run(11, "/usr/bin/id", "-u"));
+            kernel.follow();
             Row signIn = only();
             SshRecords.INSTANCE.signedIn(new SshAuthLine.SignIn(new SshAuthLine.Connection("185.220.101.47", "4000"), "root",
                 KEY, 17972), signIn.get(SshSignInModel.SIGNED_IN_AT), "key,place", null);
@@ -72,17 +69,17 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             assertThat(commands(signIn)).as("step 1").containsExactly("uname -a", "sh -c \"echo \\\"a b\\\" > /tmp/x\"");
 
             // 2. What is secret is blanked before it is kept, by its name and by its value.
-            write(first, run(3, "mysql", "-u", "root", "-phunter2hunter2", "-e", "show databases"),
-                run(3, "curl", "-H", "Authorization: Bearer abcdef", "https://x.be"));
-            this.readAll(recorder);
+            kernel.write(kernel.run(3, "mysql", "-u", "root", "-phunter2hunter2", "-e", "show databases"),
+                kernel.run(3, "curl", "-H", "Authorization: Bearer abcdef", "https://x.be"));
+            kernel.follow();
             assertThat(commands(signIn)).as("step 2").contains(
                 "mysql -u root -p" + ArgumentMask.MASKED + " -e \"show databases\"");
             assertThat(String.join("\n", commands(signIn))).as("step 2").doesNotContain("hunter2", "abcdef");
 
             // 3. The same again is one row with how often; a watched file is said by its whole path, however it was named.
-            write(first, run(3, "uname", "-a"), run(3, "uname", "-a"), changed(3, "/root/.ssh", "authorized_keys", "hohenheim-in"),
-                changed(3, "/", "/etc/cron.d/x", "hohenheim-starts"));
-            this.readAll(recorder);
+            kernel.write(kernel.run(3, "uname", "-a"), kernel.run(3, "uname", "-a"), kernel.changed(3, "/root/.ssh", "authorized_keys", "hohenheim-in"),
+                kernel.changed(3, "/", "/etc/cron.d/x", "hohenheim-starts"));
+            kernel.follow();
             Row uname = programs(signIn).getFirst();
             assertThat(uname.get(SshProgramModel.TIMES)).as("step 3").isEqualTo(3);
             assertThat(commands(signIn)).as("step 3").contains("/root/.ssh/authorized_keys", "/etc/cron.d/x");
@@ -93,17 +90,26 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             Files.writeString(first, "type=SYSCALL msg=au", StandardOpenOption.APPEND);
             SshRecords.INSTANCE.forgetThisRun();
             SshRecorder again = new SshRecorder(folder, (session, seen) -> null);
-            this.readAll(again);
+            new KernelRecords(folder, Now.instant(), again).follow();
             assertThat(only().get(SshSignInModel.STARTED)).as("step 4").isEqualTo(6);
 
             // 5. A sign-in from before the recorder, that a multiplexer lives on in, is found; the end of one is kept.
-            Files.writeString(folder.resolve("000000001000-000001"), run(58, "git", "status"));
+            Files.writeString(folder.resolve("000000001000-000001"), kernel.run(58, "git", "status"));
             Files.writeString(first, "dit(1.000:1): x\n", StandardOpenOption.APPEND);
-            write(first, sshd("USER_END", 3, 17972, "root", "185.220.101.47"));
-            this.readAll(recorder);
+            kernel.write(kernel.sshd("USER_END", 3, 17972, "root", "185.220.101.47"));
+            kernel.follow();
             assertThat(Models.get(SshSignInModel.class).find().where(SshSignInModel.PROCESS.eq(77L)).first()
                 .get(SshSignInModel.STARTED)).as("step 5").isEqualTo(1);
             assertThat(find(signIn).get(SshSignInModel.ENDED_AT)).as("step 5").isNotNull();
+
+            // 5b. What the recorder had no room for is told, once it has room again.
+            SshRecords.INSTANCE.stands(Standing.ON);
+            Files.writeString(folder.resolve("000000001000-000001"), "type=EXECVE msg=aud\nlost\n", StandardOpenOption.APPEND);
+            kernel.follow();
+            assertThat(SshRecords.INSTANCE.standing()).as("step 5b").isEqualTo(Standing.LOST);
+            assertThat(List.of(SshRecords.INSTANCE.dropped(4, false), SshRecords.INSTANCE.dropped(4, true),
+                SshRecords.INSTANCE.dropped(6, true), SshRecords.INSTANCE.dropped(0, true)))
+                .as("step 5b: the kernel's own count, which starts anew with the machine").containsExactly(false, false, true, false);
 
             // 6. A copy: its text and first moment stay, its counts only rise, and another server's row is not its to change.
             Row link = link("Feeny");
@@ -149,66 +155,6 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             Models.get(SshRecorderModel.class).find().delete();
             Models.get(LinkedServerModel.class).find().where(LinkedServerModel.NAME.eq("Feeny")).delete();
             SshRecords.INSTANCE.forgetThisRun();
-        }
-    }
-
-    // -- the kernel's records ----------------------------------------------------------------------------------------
-
-    private String stamp() {
-        this.clock = this.clock.plusMillis(40);
-        return "msg=audit(" + this.clock.getEpochSecond() + "." + String.format("%03d", this.clock.toEpochMilli() % 1000) + ":" + ++this.serial + "): ";
-    }
-
-    private String login(long session, long process) {
-        return "type=LOGIN " + this.stamp() + "pid=" + process + " uid=0 subj=unconfined old-auid=4294967295 auid=0 tty=(none) "
-            + "old-ses=4294967295 ses=" + session + " res=1\n";
-    }
-
-    private String sshd(String type, long session, long process, String account, String ip) {
-        return "type=" + type + " " + this.stamp() + "pid=" + process + " uid=0 auid=0 ses=" + session + " subj=unconfined "
-            + "msg='op=PAM:session_open grantors=pam_selinux,pam_env acct=\"" + account + "\" exe=\"/usr/lib/openssh/sshd-session\" "
-            + "hostname=" + ip + " addr=" + ip + " terminal=ssh res=success'\n";
-    }
-
-    private String cron(long session, long process) {
-        return "type=USER_START " + this.stamp() + "pid=" + process + " uid=0 auid=0 ses=" + session + " subj=unconfined "
-            + "msg='op=PAM:session_open grantors=pam_env acct=\"root\" exe=\"/usr/sbin/cron\" hostname=? addr=? terminal=cron res=success'\n";
-    }
-
-    private String call(String stamp, long session, String key) {
-        return "type=SYSCALL " + stamp + "arch=c000003e syscall=59 success=yes exit=0 a0=5594 a1=5594 a2=5594 a3=0 items=3 "
-            + "ppid=17995 pid=21999 auid=0 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=" + session
-            + " comm=\"x\" exe=\"/usr/bin/x\" subj=unconfined key=\"" + key + "\"\n";
-    }
-
-    private String run(long session, String... arguments) {
-        String stamp = this.stamp();
-        StringBuilder said = new StringBuilder("type=EXECVE " + stamp + "argc=" + arguments.length);
-        for (int i = 0; i < arguments.length; i++) {
-            // The kernel writes a word with a space or a quote in it as the digits of its bytes.
-            boolean plain = arguments[i].chars().allMatch(each -> each > 0x20 && each < 0x7f && each != '"');
-            said.append(" a").append(i).append('=').append(plain ? "\"" + arguments[i] + "\"" : java.util.HexFormat.of()
-                .withUpperCase().formatHex(arguments[i].getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        }
-        return this.call(stamp, session, "hohenheim-run") + said + "\ntype=EOE " + stamp + "\n";
-    }
-
-    private String changed(long session, String from, String name, String key) {
-        String stamp = this.stamp();
-        return this.call(stamp, session, key) + "type=CWD " + stamp + "cwd=\"" + from + "\"\n"
-            + "type=PATH " + stamp + "item=0 name=\"/etc\" inode=74 dev=08:02 mode=040755 nametype=PARENT cap_fp=0\n"
-            + "type=PATH " + stamp + "item=1 name=\"" + name + "\" inode=75 dev=08:02 mode=0100644 nametype=CREATE cap_fp=0\n"
-            + "type=EOE " + stamp + "\n";
-    }
-
-    private static void write(Path file, String... records) throws Exception {
-        Files.writeString(file, String.join("", records), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-    }
-
-    /** Reads until nothing is left, and once more as long as an open record is waited for. */
-    private void readAll(SshRecorder recorder) throws Exception {
-        for (int quiet = 0; quiet < 4;) {
-            quiet = recorder.readOnce() ? 0 : quiet + 1;
         }
     }
 
