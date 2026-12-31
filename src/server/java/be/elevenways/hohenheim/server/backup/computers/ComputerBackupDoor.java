@@ -119,7 +119,7 @@ public final class ComputerBackupDoor implements SshService {
         if (login == null) {
             Integer former = ComputerBackups.placeOfFormerKey(fingerprint);
             return former == null ? new Offered.Unknown(false, false)
-                : new Offered.Closed(former, ComputerBackups.words("refused_key_ended"));
+                : new Offered.Closed(former, ofPlace(former, ComputerBackups.words("refused_key_ended")));
         }
         Integer place = InstanceModel.MODEL_ID.equals(login.record().model())
             ? RawValues.parsedInt(login.record().recordId()) : null;
@@ -128,15 +128,21 @@ public final class ComputerBackupDoor implements SshService {
         }
         Instant filesUntil = ComputerBackups.filesUntil(fingerprint);
         if (filesUntil != null && filesUntil.isBefore(Now.instant())) {
-            return new Offered.Closed(place, ComputerBackups.words("refused_key_ended_on").withArg("at", filesUntil));
+            return new Offered.Closed(place, ofPlace(place, ComputerBackups.words("refused_key_ended_on")
+                .withArg("at", filesUntil)));
         }
         return switch (login) {
             case SshKeys.BoundLogin.Open open -> new Offered.Opens(place, open.login(), filesUntil != null);
             case SshKeys.BoundLogin.Ended ended -> new Offered.Closed(place,
-                ComputerBackups.words("refused_key_ended_on").withArg("at", ended.at()));
+                ofPlace(place, ComputerBackups.words("refused_key_ended_on").withArg("at", ended.at())));
             case SshKeys.BoundLogin.AccountDisabled closed -> new Offered.Closed(place,
-                ComputerBackups.words("refused_account"));
+                ofPlace(place, ComputerBackups.words("refused_account")));
         };
+    }
+
+    /** @return the words, which say that its backups are still there, only of a place that is */
+    private static @NonNull Microcopy ofPlace(int instanceId, @NonNull Microcopy words) {
+        return Models.get(InstanceModel.class).findById(instanceId) == null ? ComputerBackups.words("refused_gone") : words;
     }
 
     @Override
@@ -200,7 +206,8 @@ public final class ComputerBackupDoor implements SshService {
             AtomicReference<BorgPlaceServe.Admission> admission = new AtomicReference<>();
             asSystem(() -> admission.set(ComputerBackups.keyStillOpens(opens.instanceId(), opens.login())
                 ? ComputerBackups.admit(opens.instanceId(), opens.onlyFiles())
-                : new BorgPlaceServe.Admission.Refused(ComputerBackups.words("refused_key_ended"))));
+                : new BorgPlaceServe.Admission.Refused(ofPlace(opens.instanceId(),
+                    ComputerBackups.words("refused_key_ended")))));
             return admission.get();
         };
         if (report) {

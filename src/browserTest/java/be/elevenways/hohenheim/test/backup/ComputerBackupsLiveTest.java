@@ -353,6 +353,11 @@ class ComputerBackupsLiveTest {
                 assertThat(this.on(linesFor(home) + "borg list").said()).as("step 10: why")
                     .contains("key was ended in Hohenheim");
                 this.settled(++known);
+                // Its place in the trash, nobody claims that its backups are still there.
+                Models.get(InstanceModel.class).delete(Models.get(InstanceModel.class).findById(this.place));
+                assertThat(this.on(linesFor(home) + "borg list").said()).as("step 10: the place is gone")
+                    .contains("no longer here").doesNotContain("still there");
+                known = this.connections().size();
                 for (int serverId : List.of(server.get(HostModel.ID), other)) {
                     Row taking = Models.get(HostModel.class).findById(serverId);
                     taking.set(HostModel.TAKES_BACKUPS, false);
