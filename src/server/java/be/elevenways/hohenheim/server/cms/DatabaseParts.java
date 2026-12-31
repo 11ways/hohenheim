@@ -1729,11 +1729,16 @@ public final class DatabaseParts {
      * @return when a database's nightly dump runs next and when its last complete one was taken, in words
      */
     static @NonNull Microcopy nightlyDumpWords(@Nullable Instant next, DatabaseBackups.@Nullable Stored last) {
+        return nightlyWords(next, last == null ? null : last.at());
+    }
+
+    /** @return when a nightly backup comes next, null for not known, and when the last complete one was made */
+    static @NonNull Microcopy nightlyWords(@Nullable Instant next, @Nullable Instant last) {
         return HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_value")
             .withArg("next", next == null ? HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_next_unknown")
                 : HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_at").withArg("at", next))
             .withArg("last", last == null ? HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_last_none")
-                : HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_at").withArg("at", last.at()));
+                : HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_at").withArg("at", last));
     }
 
     private static @NonNull String ago(DatabaseBackups.@NonNull Stored dump, @NonNull Conduit conduit) {

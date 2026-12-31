@@ -212,8 +212,8 @@ proxy backends, Git connections, apps (instances) with their attached databases,
 quotas, variables and volumes, app templates with their databases, files, variables and volumes, notification
 channels, projects, protected paths,
 runtime images, hosts with their storage areas, site sign-in providers, sites with their addresses and redirects,
-stacks with their files and services, and the backups, snapshots and database dumps (which say what exists of an
-app's data). Not shared: what the system produces (artifact and build operations, artifact sources, blocked
+stacks with their files and services, and the backups, snapshots, database dumps and backups of addresses' own files
+(which say what exists of an app's or address's data). Not shared: what the system produces (artifact and build operations, artifact sources, blocked
 addresses, certificates and their hand-overs to apps, install media fetches, app logs, port allocations, preview
 deployments, reconcile findings, release operations, released
 addresses, site outages and sessions, stack deployments, webhook deliveries, task sandboxes and their keys' records,

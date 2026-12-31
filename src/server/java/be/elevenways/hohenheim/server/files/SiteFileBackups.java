@@ -28,6 +28,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.validation.Violations;
@@ -43,11 +44,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The backups of a static address's own files ({@link SiteFiles}): each night's and a person's own, and their restore
@@ -73,12 +76,19 @@ public final class SiteFileBackups {
     private static final Retention.InstanceCaptures RETENTION = new Retention.InstanceCaptures(
         SiteFileBackupModel.class, SiteFileBackupModel.ID, SiteFileBackupModel.SITE_ID, SiteFileBackupModel.STATUS,
         BackupStatus.COMPLETE.key(), HohenheimSettings.Database.BACKUP_RETENTION, "FILE BACKUP");
+    private static final AtomicInteger SENDING = new AtomicInteger();
+
+    /** What a run asks before it sends each file: it may wait, or end the run with a {@link BackupStorages.Failure}. */
+    @FunctionalInterface
+    public interface Way {
+        void open() throws IOException;
+    }
 
     private SiteFileBackups() {
     }
 
     /** @return the name of the storage the site chose for the backups of its files, null for this server's default */
-    static @Nullable String chosenStorageOf(@Nullable Map<String, Object> settings) {
+    public static @Nullable String chosenStorageOf(@Nullable Map<String, Object> settings) {
         String named = RawValues.trimmed(settings == null ? null
             : settings.get(StaticUpstreamKind.BACKUP_STORAGE.getName()));
         return named.isEmpty() ? null : named;
@@ -103,6 +113,18 @@ public final class SiteFileBackups {
         }
     }
 
+    /** @return whether a backup of an address's files is being made now by this Hohenheim */
+    public static boolean sending() {
+        return SENDING.get() > 0;
+    }
+
+    /** @return the storage the backups of the site's files go to, its own choice or the default; null for none */
+    public static @Nullable Row targetOf(@NonNull Row site) {
+        String chosen = chosenStorageOf(RawValues.map(site.get(SiteModel.SETTINGS)));
+        String name = chosen != null ? chosen : DatabaseBackups.configuredTargetName();
+        return name == null ? null : DatabaseBackups.targetRow(name);
+    }
+
     /** @return why the site's files cannot be backed up now, null when they can */
     public static @Nullable Microcopy refusal(@NonNull Row site) {
         if (!SiteFiles.servesOwnFiles(site)) {
@@ -123,14 +145,19 @@ public final class SiteFileBackups {
     }
 
     /**
-     * Backs the site's files up, sending what is new, then keeps the newest as this server's setting says.
+     * Backs the site's files up at once, sending what is new, then keeps the newest as this server's setting says.
      *
      * @return the complete backup's row
      * @throws Violations in words when it could not; the row stays as FAILED
      */
     public static @NonNull Row backUp(int siteId, @NonNull ProgressSink progress) {
+        return backUp(siteId, progress, () -> { });
+    }
+
+    /** {@link #backUp(int, ProgressSink)}, asking {@code way} before each file it sends. */
+    public static @NonNull Row backUp(int siteId, @NonNull ProgressSink progress, @NonNull Way way) {
         try (KeyedLocks.Held turn = turnOf(siteId)) {
-            Row made = backUpHeld(SiteFiles.requireSite(siteId), progress);
+            Row made = backUpHeld(SiteFiles.requireSite(siteId), progress, way);
             keep(siteId);
             return made;
         }
@@ -144,15 +171,13 @@ public final class SiteFileBackups {
         return turn;
     }
 
-    private static @NonNull Row backUpHeld(@NonNull Row site, @NonNull ProgressSink progress) {
+    private static @NonNull Row backUpHeld(@NonNull Row site, @NonNull ProgressSink progress, @NonNull Way way) {
         Microcopy refused = refusal(site);
         if (refused != null) {
             throw Violations.ofForm(refused);
         }
         int siteId = site.get(SiteModel.ID);
-        String chosen = chosenStorageOf(RawValues.map(site.get(SiteModel.SETTINGS)));
-        Row target = Objects.requireNonNull(DatabaseBackups.targetRow(chosen != null ? chosen
-            : Objects.requireNonNull(DatabaseBackups.configuredTargetName())), "the storage was there a moment ago");
+        Row target = Objects.requireNonNull(targetOf(site), "the storage was there a moment ago");
         int targetId = target.get(BackupTargetModel.ID);
         SiteFileBackupModel backups = Models.get(SiteFileBackupModel.class);
         Row backup = backups.createEmptyRow();
@@ -161,6 +186,7 @@ public final class SiteFileBackups {
         backup.set(SiteFileBackupModel.TARGET_ID, targetId);
         backup.set(SiteFileBackupModel.STATUS, BackupStatus.UPLOADING.key());
         backups.save(backup);
+        SENDING.incrementAndGet();
         try {
             StorageAdapter storage = BackupStorages.of(target);
             BackupStorages.requireUsable(storage);
@@ -169,12 +195,24 @@ public final class SiteFileBackups {
             Path journal = InstanceBackups.stagingRoot().resolve("file-sets")
                 .resolve("site-" + siteId + "-" + targetId + ".journal");
             FileSets.Made made = setsOf(storage, siteId).send(new Source(siteId),
-                before == null ? null : before.get(SiteFileBackupModel.REMOTE_KEY), journal, progress::reportProgress,
-                (key, sha256) -> {
-                    // On its row before anything can lie under the key: a run cut off here is looked for by it.
-                    backup.set(SiteFileBackupModel.REMOTE_KEY, key);
-                    backup.set(SiteFileBackupModel.SHA256, sha256);
-                    backups.saveWritten(backup);
+                before == null ? null : before.get(SiteFileBackupModel.REMOTE_KEY), journal, new FileSets.Watch() {
+                    @Override
+                    public void beforeSending() throws IOException {
+                        way.open();
+                    }
+
+                    @Override
+                    public void sent(double part) {
+                        progress.reportProgress(part);
+                    }
+
+                    @Override
+                    public void listed(@NonNull String key, @NonNull String sha256) {
+                        // On its row before anything can lie under the key: a run cut off here is looked for by it.
+                        backup.set(SiteFileBackupModel.REMOTE_KEY, key);
+                        backup.set(SiteFileBackupModel.SHA256, sha256);
+                        backups.saveWritten(backup);
+                    }
                 });
             backup.set(SiteFileBackupModel.REMOTE_KEY, made.listKey());
             backup.set(SiteFileBackupModel.SHA256, made.listSha());
@@ -190,6 +228,8 @@ public final class SiteFileBackups {
             backup.set(SiteFileBackupModel.ERROR, StoredRefusalWords.line(why));
             backups.saveWritten(backup);
             throw refused(why, failed);
+        } finally {
+            SENDING.decrementAndGet();
         }
     }
 
@@ -222,6 +262,21 @@ public final class SiteFileBackups {
             .where(SiteFileBackupModel.STATUS.eq(BackupStatus.COMPLETE.key()));
         if (targetId != null) query = query.where(SiteFileBackupModel.TARGET_ID.eq(targetId));
         return query.orderBy(SiteFileBackupModel.ID, SortOrder.DESC).first();
+    }
+
+    /** @return each listed site's newest complete backup, in one read; a site without one is absent */
+    public static @NonNull Map<Integer, Row> newestOf(@NonNull Collection<Integer> siteIds) {
+        return newestFirst().where(SiteFileBackupModel.STATUS.eq(BackupStatus.COMPLETE.key()))
+            .firstOfEach(SiteFileBackupModel.SITE_ID, siteIds);
+    }
+
+    /** @return each listed site's newest backup row whatever its status, in one read; one without any is absent */
+    public static @NonNull Map<Integer, Row> latestAttemptOf(@NonNull Collection<Integer> siteIds) {
+        return newestFirst().firstOfEach(SiteFileBackupModel.SITE_ID, siteIds);
+    }
+
+    private static @NonNull QueryBuilder<Row> newestFirst() {
+        return Models.get(SiteFileBackupModel.class).find().noCache().orderBy(SiteFileBackupModel.ID, SortOrder.DESC);
     }
 
     private static @NonNull FileSets setsOf(@NonNull StorageAdapter storage, int siteId) {
@@ -340,7 +395,7 @@ public final class SiteFileBackups {
             sets.requireThere(entries);
             boolean whole = inPlace && wanted.isEmpty();
             requireRoom(site, entries, whole);
-            Row before = inPlace ? backUpHeld(site, ProgressSink.SILENT) : null;
+            Row before = inPlace ? backUpHeld(site, ProgressSink.SILENT, () -> { }) : null;
             int written = write(siteId, sets, entries, progress);
             int removed = whole ? removeOthers(siteId, entries) : 0;
             if (inPlace) keep(siteId);

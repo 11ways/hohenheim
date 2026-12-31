@@ -273,7 +273,10 @@ public class CheckBackupsDue extends ScheduledTask {
         }
     }
 
-    /** The own files of static addresses, by the nightly backup's own schedule. */
+    /**
+     * The own files of static addresses, by the nightly backup's own schedule: never due before that schedule was made
+     * here, as the addresses are older than their backups.
+     */
     private static void sweepSites(@NonNull Instant now) {
         Map<Integer, Row> judged = new LinkedHashMap<>();
         for (Row site : SiteFileBackups.covered()) {
@@ -285,13 +288,23 @@ public class CheckBackupsDue extends ScheduledTask {
                 markSite(site.get(SiteModel.ID), null);
             }
         }
+        List<Integer> ids = List.copyOf(judged.keySet());
+        Map<Integer, Row> complete = SiteFileBackups.newestOf(ids);
+        Map<Integer, Row> attempts = SiteFileBackups.latestAttemptOf(ids);
         Function<Instant, @Nullable Instant> nextRuns = BackUpSiteFiles.nextRuns();
+        Instant began = TaskDue.since(new BackUpSiteFiles());
         for (Row site : judged.values()) {
             int id = site.get(SiteModel.ID);
-            Row newest = SiteFileBackups.newest(id, null);
+            Row attempt = attempts.get(id);
+            if (attempt != null && BackupStatus.FAILED.key().equals(attempt.get(SiteFileBackupModel.STATUS))) {
+                // Its failure was told by its own alert (BACKUP_FAILED); the mark, if any, stands.
+                continue;
+            }
+            Row newest = complete.get(id);
             Instant mark = site.get(SiteModel.FILES_BACKUP_OVERDUE_AT);
             Instant last = newest == null ? null : newest.get(SiteFileBackupModel.CREATED_AT);
-            Instant from = later(last, site.get(SiteModel.CREATED_AT));
+            Instant made = site.get(SiteModel.CREATED_AT);
+            Instant from = later(last, later(began, made));
             Instant due = from == null ? null : nextRuns.apply(from);
             boolean overdue = due != null && !now.isBefore(due.plus(GRACE)) && SiteFileBackups.owes(id);
             Microcopy subject = Microcopy.literal(String.valueOf((Object) site.get(SiteModel.NAME)));
@@ -313,7 +326,8 @@ public class CheckBackupsDue extends ScheduledTask {
     }
 
     private static void markSite(int id, @Nullable Instant at) {
-        Models.get(SiteModel.class).find().where(SiteModel.ID.eq(id))
+        // A mark of ours: no revision of the address, whose settings nobody changed.
+        Models.get(SiteModel.class).find().bypassBehaviours().where(SiteModel.ID.eq(id))
             .assign(SiteModel.FILES_BACKUP_OVERDUE_AT, at).updateAll();
     }
 

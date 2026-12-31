@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.database.DatabaseContentLock;
+import be.elevenways.hohenheim.server.files.SiteFileBackups;
 import be.elevenways.hohenheim.server.instance.BackupTurn;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
@@ -23,7 +24,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * What a night's install of a server's own updates waits for: a backup, a dump or a deploy that works now.
+ * What large work of a night waits for: a night's install of a server's own updates for a backup, a dump or a deploy
+ * that works now, and the sending of the addresses' own files (BackUpSiteFiles) for a backup or a dump.
  *
  * AIDEV-NOTE: a row that says "uploading" is no evidence of work: a killed process leaves one, and one whose storage
  * is closed keeps saying it (UploadLedger). A backup or dump counts only while something shows it is alive: the claim
@@ -33,13 +35,22 @@ import java.util.List;
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-final class NightWaits {
+public final class NightWaits {
 
     private NightWaits() {
     }
 
     /** @return "backup", "dump" or "deploy"; null when none works */
     static @Nullable String busy() {
+        if (SiteFileBackups.sending()) {
+            return "backup";
+        }
+        String sending = sending();
+        return sending != null ? sending : deploying() ? "deploy" : null;
+    }
+
+    /** @return "backup" or "dump" while one of an app or a database is made or sent; null when none is */
+    public static @Nullable String sending() {
         List<Integer> apps = new ArrayList<>();
         for (Row backup : Models.get(InstanceBackupModel.class).find().noCache()
                 .only(InstanceBackupModel.INSTANCE_ID)
@@ -62,15 +73,16 @@ final class NightWaits {
                 databases.add(dump.get(DatabaseDumpModel.DATABASE_ID));
             }
         }
-        if (DatabaseContentLock.anyHeld(databases)) {
-            return "dump";
-        }
+        return DatabaseContentLock.anyHeld(databases) ? "dump" : null;
+    }
+
+    private static boolean deploying() {
         return deploys(Models.get(ReleaseOperationModel.class), ReleaseOperationModel.STATUS.in(
                 ReleaseOperationModel.IN_FLIGHT_STATUSES), ReleaseOperationModel.CREATED_AT,
                 ReleaseOperationModel.UPDATED_AT)
             || deploys(Models.get(StackDeploymentModel.class), StackDeploymentModel.STATUS.in(
                 StackDeploymentModel.LIFECYCLE.stored(OperationStatus::inFlight)), StackDeploymentModel.CREATED_AT,
-                StackDeploymentModel.UPDATED_AT) ? "deploy" : null;
+                StackDeploymentModel.UPDATED_AT);
     }
 
     private static boolean deploys(@NonNull Model model, @NonNull Criteria inFlight, @NonNull DateTimeField created,

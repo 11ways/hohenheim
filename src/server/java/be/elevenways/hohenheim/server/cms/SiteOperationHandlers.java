@@ -198,7 +198,8 @@ public final class SiteOperationHandlers {
                                                                              @NonNull AccessContext reader) {
         Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
         for (Map<String, List<RecordReadLines.Line>> part : List.of(SiteFiles.readLines(keys, reader),
-                SiteRegistrationTokens.readLines(keys, reader), AppAddressReach.readLines(keys, reader))) {
+                SiteBackupParts.readLines(keys, reader), SiteRegistrationTokens.readLines(keys, reader),
+                AppAddressReach.readLines(keys, reader))) {
             part.forEach((key, said) -> lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(said));
         }
         return lines;

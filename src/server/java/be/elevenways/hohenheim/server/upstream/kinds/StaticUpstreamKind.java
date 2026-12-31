@@ -1,6 +1,6 @@
-package be.elevenways.hohenheim.server.upstream.kinds;import org.checkerframework.checker.nullness.qual.NonNull;
+package be.elevenways.hohenheim.server.upstream.kinds;
 
-
+import org.checkerframework.checker.nullness.qual.NonNull;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineGroup;

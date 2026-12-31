@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.backup;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
@@ -9,9 +10,12 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.files.SiteFileBackups;
+import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -506,6 +510,32 @@ public final class AreaStorages {
     }
 
     /**
+     * {@link #besideData} for a static address's own files: the storage their backups go to against where they stand.
+     *
+     * @return the words, null when no storage takes them, or it is no folder of this machine and not their own storage
+     */
+    public static @Nullable Microcopy besideFiles(@NonNull Row site) {
+        Row storage = SiteFileBackups.targetOf(site);
+        if (storage == null) {
+            return null;
+        }
+        String named = String.valueOf((Object) storage.get(BackupTargetModel.NAME));
+        Beside beside = Beside.SAME;
+        if (!named.equals(SiteFiles.storageNameOf(RawValues.map(site.get(SiteModel.SETTINGS))))) {
+            Path folder = folderOf(storage);
+            if (folder == null) {
+                return null;
+            }
+            Path files = SiteFiles.folderOf(site);
+            Row local = HostModel.localHostRow();
+            StorageAreas.Area area = files == null ? null : lyingOn(files, StorageAreas.of(local));
+            beside = files == null ? Beside.UNKNOWN
+                : besideOn(folder, local, List.of(area != null ? area.root() : files.toString()));
+        }
+        return besideWords(beside, named);
+    }
+
+    /**
      * What the settings page and its read say of where this Hohenheim's own recovery archive goes against where its
      * database lies, as {@link #besideData} says it of an app.
      *
@@ -558,13 +588,17 @@ public final class AreaStorages {
                 places.add(StorageAreas.ofVolume(volume, appServer).root());
             }
         }
-        String key = switch (besideOn(folder, appServer, places)) {
+        return besideWords(besideOn(folder, appServer, places), named);
+    }
+
+    private static @NonNull Microcopy besideWords(@NonNull Beside beside, @NonNull String storage) {
+        String key = switch (beside) {
             case SAME -> "backup_beside_same";
             case OTHER -> "backup_beside_other";
             case ELSEWHERE -> "backup_beside_elsewhere";
             case UNKNOWN -> "backup_beside_unknown";
         };
-        return HohenheimMicrocopy.INSTANCE.of(key).withArg("storage", named);
+        return HohenheimMicrocopy.INSTANCE.of(key).withArg("storage", storage);
     }
 
     /** Where a storage folder of this machine lies against the data whose copies it keeps. */

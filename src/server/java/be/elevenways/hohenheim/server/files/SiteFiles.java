@@ -3,9 +3,11 @@ package be.elevenways.hohenheim.server.files;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -549,6 +551,16 @@ public final class SiteFiles {
             HohenheimSettings.Files.SITE_FILES_DIRECTORY), "the site files folder has a default"))
             .toAbsolutePath().normalize().toString() : storage;
         return new Room(limitBytesOf(settings), ownLimitMbOf(settings) != null, used, place, free);
+    }
+
+    /** @return the folder of this machine the site's own files are written to, null when their storage is none */
+    public static @Nullable Path folderOf(@NonNull Row site) {
+        String named = storageNameOf(RawValues.map(site.get(SiteModel.SETTINGS)));
+        if (STORAGE.equals(named)) {
+            return Storages.localDirectory(HohenheimSettings.Files.SITE_FILES_DIRECTORY).toAbsolutePath().normalize();
+        }
+        Row storage = Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(named)).first();
+        return storage == null ? null : AreaStorages.folderOf(storage);
     }
 
     /**

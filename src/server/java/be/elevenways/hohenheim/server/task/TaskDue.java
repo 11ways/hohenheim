@@ -58,6 +58,21 @@ public final class TaskDue {
         };
     }
 
+    /**
+     * @return when the first of the task's stored schedules was made on this installation: nothing it does was due
+     *         before; null when none is stored
+     */
+    public static @Nullable Instant since(@NonNull ScheduledTask task) {
+        Instant first = null;
+        if (Models.get(SystemTaskModel.MODEL_ID) != null) {
+            for (Row schedule : Models.get(SystemTaskModel.class).find()
+                    .where(SystemTaskModel.TYPE.eq(task.id().toString())).all()) {
+                first = earlier(first, schedule.get(SystemTaskModel.CREATED_AT));
+            }
+        }
+        return first;
+    }
+
     private static @Nullable Instant earlier(@Nullable Instant a, @Nullable Instant b) {
         return a == null ? b : b == null || a.isBefore(b) ? a : b;
     }

@@ -75,7 +75,7 @@ final class SiteActions {
             disableAction(), cloneAction(), movePortsAction(),
             rollbackAction(), deployFromRepositoryAction(), protectPathAction(), fixHttpsAction(),
             stopForcingHttpsAction(), addAddressAction(), fixProtectionAction(), changeConfigurationAction(),
-            regenerateRegistrationTokenAction(), moveFilesAction());
+            regenerateRegistrationTokenAction(), moveFilesAction(), SiteBackupParts.backUpNow());
     }
 
     /**

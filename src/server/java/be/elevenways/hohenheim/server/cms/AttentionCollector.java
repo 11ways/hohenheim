@@ -123,6 +123,7 @@ public final class AttentionCollector {
             ProxyAttention.routingProblems(items);
             ProxyAttention.outsideLogRotations(items);
             ProxyAttention.letsEncryptOff(items);
+            SiteFileAttention.backups(items);
             InstanceAttention.failedDeployments(items, sitesHeld);
         }
         items.addAll(databases());

@@ -128,12 +128,11 @@ public final class FileSets {
      *
      * @param newestList the key of the owner's newest complete backup's list, null for none
      * @param journal    where objects sent are noted until the list stands, so an interrupted run is taken up again
-     * @param progress   told the part of the bytes to send that was sent
-     * @param named      told the list's key and checksum before anything can lie under the key
+     * @param watch      asked before each file is sent, and told how far the run is and what its list is called
      * @throws BackupStorages.Failure in words when a file would not stand still, or the storage fails
      */
     public @NonNull Made send(@NonNull FileSource source, @Nullable String newestList, @NonNull Path journal,
-                              @NonNull DoubleConsumer progress, @NonNull Named named) throws IOException {
+                              @NonNull Watch watch) throws IOException {
         Map<String, Long> there = this.objectSizes();
         Run run = new Run();
         Map<String, FileSetList.Entry> before = newestList == null ? Map.of() : this.readOrNothing(newestList);
@@ -146,7 +145,7 @@ public final class FileSets {
 
         // Twice: what changed while the first pass sent (the hours of a first run) is sent again by the second.
         for (int pass = 0; pass < 2; pass++) {
-            this.pass(source, run, journal, progress);
+            this.pass(source, run, journal, watch);
         }
         List<String> restless = new ArrayList<>();
         for (FileSource.Found now : source.list()) {
@@ -170,20 +169,32 @@ public final class FileSets {
         BackupStorages.Sent list = BackupStorages.storeWriting(this.storage, key, 256L * (run.held.size() + 1),
             out -> BackupCipher.encryptDeflatedTo(LIST_MAGIC, out, this.keys,
                 plain -> FileSetList.write(run.held.values(), plain)),
-            sent -> named.as(key, sent.sha256()));
+            sent -> watch.listed(key, sent.sha256()));
         this.requireStored(key, list.sha256());
         Files.deleteIfExists(journal);
         return new Made(key, list.sha256(), run.held.size(), bytes, run.sent, run.sentBytes, gone);
     }
 
-    /** Told what a list will be called, before it can lie in the storage. */
-    @FunctionalInterface
-    public interface Named {
-        void as(@NonNull String key, @NonNull String sha256) throws IOException;
+    /** What a run asks and tells while it sends. */
+    public interface Watch {
+
+        /**
+         * Asked before each file is sent; it may wait.
+         *
+         * @throws BackupStorages.Failure to end the run here: what it sent is taken up by the owner's next one
+         */
+        default void beforeSending() throws IOException {
+        }
+
+        /** Told the part of the bytes to send that was sent. */
+        void sent(double part);
+
+        /** Told what the list will be called, before it can lie in the storage. */
+        void listed(@NonNull String key, @NonNull String sha256) throws IOException;
     }
 
-    private void pass(@NonNull FileSource source, @NonNull Run run, @NonNull Path journal,
-                      @NonNull DoubleConsumer progress) throws IOException {
+    private void pass(@NonNull FileSource source, @NonNull Run run, @NonNull Path journal, @NonNull Watch watch)
+            throws IOException {
         List<FileSource.Found> found = source.list();
         Set<String> paths = new HashSet<>();
         List<FileSource.Found> open = new ArrayList<>();
@@ -205,7 +216,7 @@ public final class FileSets {
         run.unsettled.clear();
         long done = 0;
         for (FileSource.Found file : open) {
-            FileSetList.Entry entry = this.hold(source, file, run);
+            FileSetList.Entry entry = this.hold(source, file, run, watch);
             if (entry == null) {
                 run.unsettled.add(file.path());
             } else {
@@ -214,13 +225,13 @@ public final class FileSets {
                 note(journal, entry);
             }
             done += file.size();
-            progress.accept(all == 0 ? 1 : (double) done / all);
+            watch.sent(all == 0 ? 1 : (double) done / all);
         }
     }
 
     /** Has the storage hold one file: an object of the same bytes there already, else a new one, read back. */
     private FileSetList.@Nullable Entry hold(@NonNull FileSource source, FileSource.@NonNull Found file,
-                                             @NonNull Run run) throws IOException {
+                                             @NonNull Run run, @NonNull Watch watch) throws IOException {
         List<FileSetList.Entry> alike = run.bySize.getOrDefault(file.size(), List.of());
         if (!alike.isEmpty()) {
             // Renamed, copied, or only touched: its digest says so, and nothing is sent.
@@ -233,6 +244,7 @@ public final class FileSets {
                 }
             }
         }
+        watch.beforeSending();
         String name = Uuids.v7().toString();
         Read[] read = new Read[1];
         BackupStorages.Sent sent;

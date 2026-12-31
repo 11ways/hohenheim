@@ -7,8 +7,10 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
@@ -31,21 +33,36 @@ import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.hohenheim.model.SiteFileBackupModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.files.SiteFileBackups;
+import be.elevenways.hohenheim.server.files.SiteFiles;
+import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
+import be.elevenways.hohenheim.server.task.BackUpSiteFiles;
+import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.widget.common.WidgetTree;
+import be.elevenways.zenit.widget.common.builtin.FactListWidget;
+import be.elevenways.zenit.widget.common.data.WidgetFact;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -153,6 +170,7 @@ public final class SiteBackupParts {
 
     static {
         OperationHandlers.attach(BACK_UP_NOW)
+            .applies(SiteFiles::servesOwnFiles)
             .availability(Availability.batch((sites, access) -> {
                 List<@Nullable Microcopy> refusals = new ArrayList<>();
                 for (Row site : sites) refusals.add(SiteFileBackups.refusal(site));
@@ -245,14 +263,63 @@ public final class SiteBackupParts {
             .label(HohenheimMicrocopy.DATABASE_DUMP.of("dump_tab"))
             .icon(Icon.of("box-archive"))
             .lead(HohenheimMicrocopy.SITE.of("backup_lead"))
+            // An address that stopped serving files of its own keeps the backups it has.
+            .visibleWhen((site, access) -> SiteFiles.servesOwnFiles(site)
+                || SiteFileBackups.newest(site.get(SiteModel.ID), null) != null)
+            .widgets((site, access) -> SiteFiles.servesOwnFiles(site) ? new WidgetTree(List.of(FactListWidget.of(List.of(
+                WidgetFact.of(access.text(HohenheimMicrocopy.SITE.of("backup_nightly")), access.text(nightlyWords(site))),
+                WidgetFact.of(access.text(HohenheimMicrocopy.HOHENHEIM_FIELD.of("backup_target")),
+                    access.text(goesToWords(site))))))) : null)
             .hide(HohenheimSlugs.FILE_BACKUPS, SiteFileBackupModel.SITE_NAME.getName())
             .parentActions(HohenheimSlugs.FILE_BACKUPS, BACK_UP_NOW.id());
+    }
+
+    /** The read line saying when an address's own files were and will be backed up. */
+    public static final String NIGHTLY_LINE = "nightly backup of its files";
+
+    /** @return what an operator's read of each address with files of its own says of their backups */
+    static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                      @NonNull AccessContext reader) {
+        Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
+        List<Integer> ids = keys.stream().map(RawValues::parsedInt).filter(Objects::nonNull).toList();
+        if (ids.isEmpty() || !HohenheimAccess.isAdmin(reader)) return lines;
+        for (Row site : Models.get(SiteModel.class).find().where(SiteModel.ID.in(ids)).all()) {
+            if (!SiteFiles.servesOwnFiles(site)) continue;
+            lines.put(String.valueOf((Object) site.get(SiteModel.ID)), List.of(
+                new RecordReadLines.Line(NIGHTLY_LINE, reader.text(nightlyWords(site))),
+                new RecordReadLines.Line(InstanceOperationHandlers.BESIDE_DATA, reader.text(goesToWords(site)))));
+        }
+        return lines;
+    }
+
+    /** @return when the address's files are backed up next and were last, or that a person said they need none */
+    private static @NonNull Microcopy nightlyWords(@NonNull Row site) {
+        if (RawValues.isOn(RawValues.map(site.get(SiteModel.SETTINGS)), StaticUpstreamKind.BACKUP_NOT_NEEDED)) {
+            return HohenheimMicrocopy.INSTANCE.of("backup_not_needed_line");
+        }
+        Row last = SiteFileBackups.newest(site.get(SiteModel.ID), null);
+        return DatabaseParts.nightlyWords(BackUpSiteFiles.nextRuns().apply(Now.instant()),
+            last == null ? null : last.get(SiteFileBackupModel.CREATED_AT));
+    }
+
+    /** @return the storage the backups go to and whether it shares drives with the files, or why none takes them */
+    private static @NonNull Microcopy goesToWords(@NonNull Row site) {
+        Microcopy refusal = SiteFileBackups.refusal(site);
+        if (refusal != null) return refusal;
+        Microcopy beside = AreaStorages.besideFiles(site);
+        return beside != null ? beside : Microcopy.literal(String.valueOf((Object) Objects.requireNonNull(
+            SiteFileBackups.targetOf(site), "no refusal means a storage").get(BackupTargetModel.NAME)));
     }
 
     private static @NonNull Microcopy title(@NonNull Row backup) {
         Instant at = backup.get(SiteFileBackupModel.CREATED_AT);
         return at == null ? Microcopy.literal(codeOf(backup))
             : HohenheimMicrocopy.SITE.of("backup_title").withArg("at", at);
+    }
+
+    /** @return "Back up now" of an address with files of its own, which its Backups tab offers above its list */
+    static @NonNull PanelAction<Row> backUpNow() {
+        return PanelAction.<Row, Integer>placesRun(BACK_UP_NOW, ActionPlacement.ROW).build();
     }
 
     private static @NonNull PanelAction<Row> restoreInto() {

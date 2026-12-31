@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.hohenheim.server.files.SiteFileBackups;
 import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -210,6 +211,11 @@ final class StorageUsage {
         }
         for (Row site : SiteFiles.liveFileSites()) {
             Map<String, Object> settings = RawValues.map(site.get(SiteModel.SETTINGS));
+            if (name.equals(SiteFileBackups.chosenStorageOf(settings))) {
+                facts.add(WidgetFact.link(access.text(HohenheimMicrocopy.BACKUP_TARGET.of("keeps_site_backups")),
+                    String.valueOf((Object) site.get(SiteModel.NAME)), CmsRoutes.subpage(panelSlug,
+                        HohenheimSlugs.SITES, site.get(SiteModel.ID), HohenheimSlugs.Tab.BACKUPS).toUrl()));
+            }
             if (!SiteFiles.readStorageNamesOf(settings).contains(name)) {
                 continue;
             }
