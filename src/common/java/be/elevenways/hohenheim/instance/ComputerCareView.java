@@ -27,8 +27,7 @@ import java.util.List;
  * @param makeRoom      gives those up and frees the room
  * @param leave         leaves a removal as it is
  * @param settings      where the limit and what it keeps are changed
- * @param filesLine     makes the line for a computer that only gets files back
- * @param takeOver      makes the line for a computer that takes over
+ * @param restore       how its files are got back, null while there are none or for a reader who may not
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -39,8 +38,7 @@ public record ComputerCareView(@NonNull Microcopy keeps, @Nullable Microcopy hel
                                @Nullable Microcopy damaged, @Nullable Microcopy putBackNote, @Nullable String forget,
                                @NonNull List<Copy> copies, @NonNull String newest, @Nullable InvokeActionState putBack,
                                @Nullable InvokeActionState makeRoom, @Nullable InvokeActionState leave,
-                               @Nullable String settings, @Nullable InvokeActionState filesLine,
-                               @Nullable InvokeActionState takeOver) {
+                               @Nullable String settings, @Nullable ComputerRestoreView restore) {
 
     /** One copy: its id, and when it was taken with what it holds. */
     @HawkeyeClass

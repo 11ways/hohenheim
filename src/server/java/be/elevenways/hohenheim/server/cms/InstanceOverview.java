@@ -10,6 +10,7 @@ import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.instance.ComputerBackupsView;
+import be.elevenways.hohenheim.instance.ComputerRestoreView;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
@@ -239,15 +240,27 @@ public final class InstanceOverview {
         return AppOverview.compose(top, main, side);
     }
 
+    /** @return the press as words alone, as the dialog of a place's page draws it; null for one that is not offered */
+    private static @Nullable InvokeActionState inWords(@Nullable InvokeActionState press) {
+        return press == null ? null : press.inHeading();
+    }
+
     /** The page of a place one computer backs up into, with the presses this reader is offered on it. */
     private static @NonNull ComputerBackupsView placeView(@NonNull Row place, int instanceId,
                                                           @NonNull String panelSlug, @NonNull AccessContext access) {
-        Endpoint.declareQueryOn(access.conduit(), MalformedQuery.ABSENT, List.of(HohenheimParams.CONNECT));
+        Endpoint.declareQueryOn(access.conduit(), MalformedQuery.ABSENT, List.of(HohenheimParams.CONNECT,
+            HohenheimParams.FILES_BACK));
         PanelRequest request = new PanelRequest(Objects.requireNonNull(PanelRegistry.getBySlug(panelSlug),
             "the page's panel"), access.conduit(), access, null);
         RouteTarget page = CmsRoutes.subpage(panelSlug, HohenheimSlugs.INSTANCES, instanceId, RecordOverview.SLUG);
         Function<Identifier, @Nullable InvokeActionState> offered = action -> CmsSupport.rowOffers(request,
             HohenheimSlugs.INSTANCES, List.of(place), page.toUrl(), action).apply(place);
+        // What is pressed in the dialog comes back to it, where the line it made then stands.
+        String dialog = page.with(HohenheimParams.FILES_BACK, InstanceActions.filesBackWord(true)).toUrl();
+        Function<Identifier, @Nullable InvokeActionState> inside = action -> CmsSupport.rowOffers(request,
+            HohenheimSlugs.INSTANCES, List.of(place), dialog, action).apply(place);
+        String asked = Objects.requireNonNullElse(access.conduit().getParameter(HohenheimParams.FILES_BACK), "");
+        InvokeActionState files = inside.apply(InstanceOperations.MAKE_FILES_LINE.id());
         return ComputerBackups.view(place, offered.apply(InstanceOperations.MAKE_COMPUTER_LINE.id()),
             () -> ComputerConnectPart.at(access, panelSlug, place), offered.apply(InstanceOperations.CONNECT_COMPUTER.id()),
             page.with(HohenheimParams.CONNECT, "1").toUrl(),
@@ -257,8 +270,10 @@ public final class InstanceOverview {
             new ComputerBackups.Presses(offered.apply(InstanceOperations.PUT_PLACE_BACK.id()),
                 offered.apply(InstanceOperations.MAKE_PLACE_ROOM.id()),
                 offered.apply(InstanceOperations.LEAVE_REMOVAL.id()),
-                offered.apply(InstanceOperations.MAKE_FILES_LINE.id()),
-                offered.apply(InstanceOperations.MAKE_COMPUTER_LINE.id()),
+                files == null ? null : new ComputerRestoreView(asked, InstanceActions.isForAnother(asked),
+                    files.inHeading(), inWords(inside.apply(InstanceOperations.MAKE_COMPUTER_LINE.id())),
+                    ComputerBackups.keyOf(instanceId) == null ? null
+                        : inWords(inside.apply(InstanceOperations.DISCONNECT_COMPUTER.id()))),
                 HohenheimAccess.canManageInstance(access, instanceId)
                     ? CmsRoutes.detail(panelSlug, HohenheimSlugs.INSTANCES, instanceId).toUrl() : null));
     }

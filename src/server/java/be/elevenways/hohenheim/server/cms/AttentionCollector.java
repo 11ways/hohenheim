@@ -195,6 +195,7 @@ public final class AttentionCollector {
             MemoryAttention.appMemory(items);
             MemoryAttention.killedForMemory(items);
             InstanceAttention.failedCertificateHandOvers(items);
+            ComputerAttention.places(items, ADMIN, place -> true);
         }
         return items;
     }

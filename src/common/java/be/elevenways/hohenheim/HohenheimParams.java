@@ -203,4 +203,10 @@ public final class HohenheimParams {
         .name("connect")
         .stringResolver(value -> value)
         .build();
+
+    /** On the page of a place for backups: open how its files are got back, a new word at each press. */
+    public static final ParameterDefinition<String> FILES_BACK = ParameterDefinition.builder(String.class)
+        .name("files_back")
+        .stringResolver(value -> value)
+        .build();
 }

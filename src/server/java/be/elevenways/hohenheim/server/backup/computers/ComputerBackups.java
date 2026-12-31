@@ -12,6 +12,7 @@ import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.hohenheim.instance.ComputerPresence;
+import be.elevenways.hohenheim.instance.ComputerRestoreView;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.ComputerBackupLine;
 import be.elevenways.hohenheim.instance.ComputerBackupsView;
@@ -759,11 +760,11 @@ public final class ComputerBackups {
      * @param settings where its limit and what it keeps are changed
      */
     public record Presses(@Nullable InvokeActionState putBack, @Nullable InvokeActionState makeRoom,
-                          @Nullable InvokeActionState leave, @Nullable InvokeActionState filesLine,
-                          @Nullable InvokeActionState takeOver, @Nullable String settings) {
+                          @Nullable InvokeActionState leave, @Nullable ComputerRestoreView restore,
+                          @Nullable String settings) {
 
         /** Nothing to press: a read in words. */
-        public static final Presses NONE = new Presses(null, null, null, null, null, null);
+        public static final Presses NONE = new Presses(null, null, null, null, null);
     }
 
     /** @return whether the storage of a place keeps instant copies, so what is removed can be put back */
@@ -818,7 +819,7 @@ public final class ComputerBackups {
                 + "\nrm -rf ~/.config/borg/security/" + repository,
             goes, goes.isEmpty() ? "" : goes.getFirst().id(), goes.isEmpty() ? null : presses.putBack(), full == null && until == null ? null : presses.makeRoom(),
             removedAt == null ? null : presses.leave(), presses.settings(),
-            begun(instanceId) ? presses.filesLine() : null, begun(instanceId) ? presses.takeOver() : null);
+            repository == null ? null : presses.restore());
     }
 
     /** @return what a read tells an assistant of a place: what its page shows, the newest connections alone */

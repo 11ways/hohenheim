@@ -2,7 +2,11 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimParams;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
@@ -86,7 +90,7 @@ final class InstanceActions {
             rollbackAction(),
             dropKeptReleaseAction(), installAction(), reinstallAction(), captureTemplateAction(), connectComputerAction(),
             makeComputerLineAction(),
-            filesLineAction(), putPlaceBackAction(), makePlaceRoomAction(), leaveRemovalAction(),
+            getFilesBackAction(), filesLineAction(), putPlaceBackAction(), makePlaceRoomAction(), leaveRemovalAction(),
             disconnectComputerAction(), moveVolumesAction(),
             migrateAction(), heldMigrateAction(), destroyWithDataAction(), checkHostAction(), dropOldVolumesAction());
     }
@@ -99,7 +103,9 @@ final class InstanceActions {
         return List.of(SiteActions.openSiteAction(OPEN_SITE, AppHealth::openInstances, InstanceModel.ID),
             deployAction(true), restartAction(true),
             stopAction(), snapshotAction(), backupAction(), appUpdateAction(true), consoleCommandAction(), gameAction(),
-            arrangeCardsAction());
+            arrangeCardsAction(), connectComputerAction(), makeComputerLineAction(), getFilesBackAction(),
+            filesLineAction(), putPlaceBackAction(), makePlaceRoomAction(), leaveRemovalAction(),
+            disconnectComputerAction());
     }
 
     /**
@@ -426,6 +432,35 @@ final class InstanceActions {
             .style(ActionStyle.OUTLINE)
             .inlineOnRecord(false)
             .inlineInRow(false)
+            .build();
+    }
+
+    /** How the word that opens the dialog begins where it opens at the part for another computer. */
+    private static final String FOR_ANOTHER = "another-";
+
+    /** @return a word that opens the dialog on a place's page, new at each call: the same one would not open it again */
+    static @NonNull String filesBackWord(boolean forAnother) {
+        return (forAnother ? FOR_ANOTHER : "") + Long.toString(Now.instant().toEpochMilli(), Character.MAX_RADIX);
+    }
+
+    /** @return whether the dialog opens at the part for another computer */
+    static boolean isForAnother(@NonNull String word) {
+        return word.startsWith(FOR_ANOTHER);
+    }
+
+    /** How files are got back, in the heading of a place that holds backups: its page opens the dialog that says it. */
+    private static @NonNull PanelAction<Row> getFilesBackAction() {
+        return PanelAction.<Row>link(HohenheimIds.id("instance_get_files_back"), ActionPlacement.ROW)
+            .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("get_files_back"))
+            .icon(Icon.of("box-archive"))
+            .style(ActionStyle.PRIMARY)
+            .inlineInRow(false)
+            .shownWhen((row, ctx) -> !(row instanceof HeldRow) && ComputerBackupsKind.isPlace(row)
+                && HohenheimAccess.hasInstanceCapability(ctx, row.get(InstanceModel.ID), HohenheimCapabilities.BACKUPS)
+                && ComputerBackups.begun(row.get(InstanceModel.ID)))
+            .route((row, request) -> CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.INSTANCES,
+                row.get(InstanceModel.ID), RecordOverview.SLUG)
+                .with(HohenheimParams.FILES_BACK, filesBackWord(false)))
             .build();
     }
 

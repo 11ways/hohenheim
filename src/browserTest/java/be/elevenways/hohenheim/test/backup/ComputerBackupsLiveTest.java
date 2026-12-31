@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.backup;
 
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.instance.ComputerBackupsView;
 import be.elevenways.hohenheim.model.BackupConnectionModel;
@@ -504,10 +505,15 @@ class ComputerBackupsLiveTest {
             "sh", image, "-c", command)).code()).as(command).isZero();
     }
 
-    /** @return the helper containers that serve the place now */
+    /**
+     * @return the helper containers that serve the place now; of this test's own Hohenheim alone, as another live test
+     *         beside it has a place with the same number
+     */
     private @NonNull String helpers() {
         try {
-            return run(List.of("docker", "ps", "-a", "--no-trunc", "--format", "{{.Names}} {{.Status}} {{.Command}}", "--filter", "label=hohenheim.borg-place=" + this.place)).said();
+            return run(List.of("docker", "ps", "-a", "--no-trunc", "--format", "{{.Names}} {{.Status}} {{.Command}}",
+                "--filter", "label=hohenheim.borg-place=" + this.place, "--filter", "name=" + ControllerScope.handle(
+                    ControllerScope.KIND_BORG, HostModel.localHostId() + "-in" + this.place + "-"))).said();
         } catch (IOException | InterruptedException failed) {
             throw new IllegalStateException(failed);
         }

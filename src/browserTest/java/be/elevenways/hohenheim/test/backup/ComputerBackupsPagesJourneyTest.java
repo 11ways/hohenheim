@@ -1,5 +1,23 @@
 package be.elevenways.hohenheim.test.backup;
 
+import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.zenit.auth.cms.SubjectTag;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
+import be.elevenways.zenit.notifications.server.NotificationInboxOwners;
+import be.elevenways.hohenheim.model.BackupConnectLinkModel;
+import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.server.backup.computers.ComputerCare;
+import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.project.ProjectPeople;
+import be.elevenways.hohenheim.server.project.ProjectRoles;
+import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.SshKeyModel;
+import be.elevenways.zenit.common.security.AccessContext;
+import java.util.UUID;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.ComputerPresence;
@@ -202,6 +220,10 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             // 4a. What Hohenheim keeps watch of, and what can be done about it, in words and in the two dialogs.
             this.careOf(placeId, placePage, "en");
 
+            // 4d. Silent for too long, its people are told once: who connected it, and who manages the project it is in.
+            //     Nobody else hears of it, an administrator who has nothing to do with it neither.
+            this.toldOf(placeId);
+
             // 4b. The server's card counts it, and "Show them" opens the computers of this server alone.
             this.open(serverPage);
             assertThat(page.locator("[data-server-backups]").textContent()).as("step 4b").contains("1 computer,");
@@ -315,13 +337,27 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
         assertThat(page.locator("[data-computer-held-back]").textContent()).as("step 4a").contains("6.2 GB".replace('.', english ? '.' : ','));
         this.shoot("care-full-" + language, null);
 
-        page.locator("[data-computer-restore]").click();
+        Locator back = page.locator("main pl-page-header").getByText(english ? "Get files back" : "Bestanden terughalen");
+        back.click();
         Locator dialog = page.locator("[role=dialog]:visible").first();
         dialog.getByText("hohenheim-backup restore").first().waitFor();
         this.shoot("care-restore-itself-" + language, dialog);
         dialog.getByText(english ? "On another computer" : "Op een andere computer").first().click();
         dialog.locator("[data-computer-files-line]").waitFor();
         this.shoot("care-restore-other-" + language, dialog);
+        // The press makes the line, and the dialog comes back with it.
+        dialog.locator("[data-computer-files-line]").getByRole(AriaRole.BUTTON).click();
+        page.locator("[data-computer-other-line] [data-computer-line]").waitFor();
+        assertThat(page.locator("[data-computer-other-line] [data-computer-line]").textContent())
+            .as("step 4a: the line for another computer").contains("/connect/", "| sh");
+        this.shoot("care-restore-line-" + language, dialog);
+        // Closed, the same press in the heading opens it again, at the computer itself.
+        page.keyboard().press("Escape");
+        page.waitForCondition(() -> page.locator("[role=dialog]:visible").count() == 0);
+        back.click();
+        page.locator("[role=dialog]:visible").getByText("hohenheim-backup list").first().waitFor();
+        page.keyboard().press("Escape");
+        Models.get(BackupConnectLinkModel.class).find().where(BackupConnectLinkModel.INSTANCE_ID.eq(placeId)).delete();
 
         known.set(BackupPlaceModel.HELD_BYTES, 25_000_000_000L);
         known.set(BackupPlaceModel.REMOVED_AT, Now.instant().minus(Duration.ofHours(2)));
@@ -346,6 +382,56 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
         Models.get(BackupPlaceModel.class).save(known);
         copies.delete(copy);
         this.open(placePage);
+    }
+
+    /** Tells the people of a place in a project that its computer is silent, and shows it on both dashboards. */
+    private void toldOf(int placeId) {
+        UUID manager = ApiSupport.user("manager@backups.test", "Manager of the project");
+        UUID stranger = ApiSupport.user("stranger@backups.test", "Manager of another project");
+        UUID administrator = ApiSupport.user("admin@backups.test", "Another administrator");
+        TenantConduits.grantOperator(administrator);
+        Row project = Models.get(ProjectModel.class).findById(ApiSupport.project("Laptops"));
+        Row other = Models.get(ProjectModel.class).findById(ApiSupport.project("Elsewhere"));
+        ProjectPeople.setRole(TenantConduits.operator(), project, new SubjectTag(GrantSubjectType.USER, manager),
+            ProjectRoles.MANAGER, List.of());
+        ProjectPeople.setRole(TenantConduits.operator(), other, new SubjectTag(GrantSubjectType.USER, stranger),
+            ProjectRoles.MANAGER, List.of());
+        Projects.adoptRecord(project, InstanceModel.MODEL_ID, placeId);
+        ComputerCare.tellSilence(Now.instant());
+        ComputerCare.tellSilence(Now.instant());
+        UUID connected = Objects.requireNonNull(ComputerBackups.keyOf(placeId)).get(SshKeyModel.USER_ID);
+        String about = NotificationEvents.COMPUTER_SILENT.token() + ":" + Alerts.about(InstanceModel.MODEL_ID, placeId);
+        Poll.until("its people were told", Duration.ofSeconds(10), () -> Models.get(NotificationInboxModel.class).find()
+            .where(NotificationInboxModel.REPEAT_KEY.eq(about)).count() >= 2);
+        List<Row> told = Models.get(NotificationInboxModel.class).find().where(NotificationInboxModel.REPEAT_KEY.eq(about))
+            .all();
+        assertThat(told).as("step 4d: who heard it, once each").extracting(item -> item.get(NotificationInboxModel.RECIPIENT))
+            .containsExactlyInAnyOrder(NotificationInboxOwners.userKey(connected), NotificationInboxOwners.userKey(manager));
+        assertThat(ComputerCare.isTold(AccessContext.detached(new UserPrincipal(manager, "manager")), placeId))
+            .as("step 4d: his dashboard says it").isTrue();
+        assertThat(ComputerCare.isTold(AccessContext.detached(new UserPrincipal(stranger, "stranger")), placeId))
+            .as("step 4d: nobody else's does").isFalse();
+
+        Row known = Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(placeId)).first();
+        known.set(BackupPlaceModel.FULL_TOLD, ComputerCare.Fullness.FULL.token());
+        known.set(BackupPlaceModel.DAMAGED_AT, Now.instant());
+        Models.get(BackupPlaceModel.class).save(known);
+        for (String panel : List.of(HohenheimSlugs.ADMIN, HohenheimSlugs.MANAGE)) {
+            this.open(CmsRoutes.list(panel, HohenheimSlugs.DASHBOARD).toUrl());
+            assertThat(page.locator("main").textContent()).as("step 4d: needs attention on /%s", panel)
+                .contains("Jelle's ThinkPad: no backup for 9 days", "Jelle's ThinkPad: its place for backups is full",
+                    "Damage found in the backups of Jelle's ThinkPad").doesNotContain("no schedule backs up");
+            this.shoot("attention-" + panel, null);
+        }
+        page.setExtraHTTPHeaders(Map.of("Accept-Language", "nl"));
+        this.open(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.DASHBOARD).toUrl());
+        this.shoot("attention-nl", null);
+        page.setExtraHTTPHeaders(Map.of());
+        for (Field<?, ?> field : List.of(BackupPlaceModel.FULL_TOLD, BackupPlaceModel.DAMAGED_AT,
+                BackupPlaceModel.SILENT_TOLD_AT)) {
+            known.set(field, null);
+        }
+        Models.get(BackupPlaceModel.class).save(known);
     }
 
     private void open(@NonNull String url) {

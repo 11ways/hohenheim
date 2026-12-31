@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimWidgets;
 import be.elevenways.hohenheim.app.TenantUsageCard;
 import be.elevenways.hohenheim.app.UsageLine;
+import be.elevenways.hohenheim.server.backup.computers.ComputerCare;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.panel.Panel;
@@ -85,7 +86,7 @@ public final class ManageDashboard extends PanelDashboard {
             attended.addAll(AppDirectory.websites(manage, accessContext));
         }
         widgets.add(AdminDashboard.section(new WidgetInstance(HohenheimWidgets.ATTENTION.id(), Map.of())
-            .withData(attention(attended))));
+            .withData(attention(attended, accessContext))));
         List<WidgetInstance> lead = new ArrayList<>(2);
         lead.add(new WidgetInstance(HohenheimWidgets.APPS.id(), Map.of()).withData(AdminDashboard.appsBand(
             HohenheimMicrocopy.MANAGE_DASHBOARD.of("apps"), apps, accessContext)));
@@ -117,6 +118,13 @@ public final class ManageDashboard extends PanelDashboard {
      * Each app whose verdict is not fine, worded as its record page leads with it and titled by its name (the band
      * lists many apps; a bare "Visitors get an error page" named none), linked to that page.
      */
+    private static @NonNull List<AttentionItem> attention(@NonNull List<AppDirectory.App> apps,
+                                                          @NonNull AccessContext access) {
+        List<AttentionItem> items = attention(apps);
+        ComputerAttention.places(items, HohenheimSlugs.MANAGE, place -> ComputerCare.isTold(access, place));
+        return items;
+    }
+
     static @NonNull List<AttentionItem> attention(@NonNull List<AppDirectory.App> apps) {
         List<AttentionItem> items = new ArrayList<>();
         for (AppDirectory.App app : apps) {

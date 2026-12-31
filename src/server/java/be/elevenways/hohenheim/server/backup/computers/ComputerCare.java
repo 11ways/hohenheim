@@ -6,9 +6,11 @@ import be.elevenways.hohenheim.model.BackupPlaceCopyModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.borg.BorgPlaceKeeper;
 import be.elevenways.hohenheim.server.backup.borg.BorgPlaceServe;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -17,6 +19,8 @@ import be.elevenways.hohenheim.server.instance.AreaData;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.project.ProjectPeople;
+import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.protoblast.common.util.BlastString;
@@ -24,15 +28,19 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
-import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.model.SshKeyModel;
-import be.elevenways.zenit.auth.server.GrantAdministration;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.CapabilityHolders;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.security.PrincipalRef;
+import be.elevenways.zenit.common.security.RecordCapabilities;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.security.SecureTokens;
@@ -43,8 +51,11 @@ import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -81,6 +92,9 @@ public final class ComputerCare {
     /** Between these the check reads nothing: other work of the night has the drives. */
     private static final LocalTime QUIET_FROM = LocalTime.of(3, 0);
     private static final LocalTime QUIET_UNTIL = LocalTime.of(5, 30);
+
+    /** More people than this are not told one by one: every administrator is instead. */
+    private static final int MOST_PEOPLE = 200;
 
     /** The servers a round is under way on, in this process. */
     private static final Set<Integer> UNDER_WAY = ConcurrentHashMap.newKeySet();
@@ -538,26 +552,123 @@ public final class ComputerCare {
         return last == null ? key.get(SshKeyModel.CREATED_AT) : last;
     }
 
-    /** Tells whoever a place belongs to; every administrator where nobody does. */
+    /**
+     * What is wrong with one place, as its people were told of it.
+     *
+     * @param grave whether backups are refused or damaged
+     */
+    public record Trouble(@NonNull Row place, boolean grave, @NonNull Microcopy title, @Nullable Microcopy detail) {
+    }
+
+    /** @return what is wrong with any place now, as stored: four reads at most, whatever their number */
+    public static @NonNull List<Trouble> troubles(@NonNull Instant now) {
+        Map<Integer, Row> places = new LinkedHashMap<>();
+        Set<Integer> removedFrom = new HashSet<>();
+        for (Row place : Models.get(BackupPlaceModel.class).find().noCache().where(Criteria.anyOf(List.of(
+                BackupPlaceModel.SILENT_TOLD_AT.isNotNull(), BackupPlaceModel.FULL_TOLD.eq(Fullness.FULL.token()),
+                BackupPlaceModel.DAMAGED_AT.isNotNull(), BackupPlaceModel.REMOVED_AT.isNotNull()))).all()) {
+            places.put(place.get(BackupPlaceModel.INSTANCE_ID), place);
+            if (place.get(BackupPlaceModel.REMOVED_AT) != null) {
+                removedFrom.add(place.get(BackupPlaceModel.INSTANCE_ID));
+            }
+        }
+        if (places.isEmpty()) {
+            return List.of();
+        }
+        Set<Integer> canGoBack = new HashSet<>();
+        if (!removedFrom.isEmpty()) {
+            for (Row copy : Models.get(BackupPlaceCopyModel.class).find().noCache()
+                    .where(BackupPlaceCopyModel.INSTANCE_ID.in(removedFrom)).all()) {
+                int its = copy.get(BackupPlaceCopyModel.INSTANCE_ID);
+                if (isBeforeRemoval(copy, places.get(its))) {
+                    canGoBack.add(its);
+                }
+            }
+        }
+        List<Trouble> troubles = new ArrayList<>();
+        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(places.keySet()))
+                .orderBy(InstanceModel.NAME, SortOrder.ASC).all()) {
+            int id = app.get(InstanceModel.ID);
+            Row place = places.get(id);
+            if (place.get(BackupPlaceModel.DAMAGED_AT) != null) {
+                troubles.add(new Trouble(app, true, named("damaged_told", app), ComputerBackups.words("damaged_detail")));
+            }
+            if (Fullness.FULL.token().equals(place.get(BackupPlaceModel.FULL_TOLD))) {
+                troubles.add(new Trouble(app, true, named("full_told_full", app), ComputerBackups.words("full_told_body")));
+            }
+            Instant removed = place.get(BackupPlaceModel.REMOVED_AT);
+            if (removed != null) {
+                troubles.add(new Trouble(app, false, named("removed_title", app)
+                    .withArg("removed", place.get(BackupPlaceModel.REMOVED_BYTES))
+                    .withArg("of", place.get(BackupPlaceModel.REMOVED_OF)), removedDetail(removed,
+                    place.get(BackupPlaceModel.REMOVED_FROM), canGoBack.contains(id) ? removed.plus(COPIES_FOR) : null)));
+            }
+            if (place.get(BackupPlaceModel.SILENT_TOLD_AT) != null) {
+                Instant last = place.get(BackupPlaceModel.LAST_BACKUP_AT);
+                troubles.add(last == null ? new Trouble(app, false, named("never_told", app), null)
+                    : new Trouble(app, false, named("silent_told", app).withArg("days", daysOf(last, now)),
+                        ComputerBackups.words("silent_since").withArg("at", last)));
+            }
+        }
+        return troubles;
+    }
+
+    /** @return whether somebody is told what is wrong with a place: who can do something about it */
+    public static boolean isTold(@NonNull AccessContext reader, int instanceId) {
+        return HohenheimAccess.hasInstanceCapability(reader, instanceId, HohenheimCapabilities.BACKUPS)
+            || HohenheimAccess.canManageInstance(reader, instanceId);
+    }
+
+    /**
+     * Tells whoever a place belongs to: who connected its computer while he may still see the place, and everybody it is
+     * shared with or whose project it is in who can do something about it; every administrator where that is nobody.
+     *
+     * AIDEV-NOTE: this Hohenheim tells its own people of its own places alone, and names no server in it, so nobody hears
+     * through it of a linked server kept from him (ServerSight): that server tells of its own places itself.
+     */
     private static void tell(@NonNull Row app, @NonNull NotificationEvents event, @NonNull Microcopy subject,
                              @Nullable Microcopy message) {
         int instanceId = app.get(InstanceModel.ID);
         Set<UUID> people = new HashSet<>();
-        Row key = ComputerBackups.keyOf(instanceId);
-        if (key != null) {
-            people.add(key.get(SshKeyModel.USER_ID));
-        }
-        for (Row grant : GrantAdministration.liveRecordGrantRows(InstanceModel.MODEL_ID, instanceId)) {
-            if (GrantSubjectType.USER.key().equals(grant.get(RecordGrantModel.SUBJECT_TYPE))
-                    && Boolean.TRUE.equals(grant.get(RecordGrantModel.VALUE))) {
-                people.add(grant.get(RecordGrantModel.SUBJECT_ID));
+        boolean known = true;
+        for (String capability : List.of(HohenheimCapabilities.BACKUPS, HohenheimCapabilities.MANAGE)) {
+            CapabilityHolders holders = RecordCapabilities.recordScopedHolders(Zenit.getRecordCapabilityChecker(),
+                InstanceModel.MODEL_ID, instanceId, capability, MOST_PEOPLE);
+            known &= holders.bounded();
+            if (holders.bounded()) {
+                holders.holders().stream().filter(one -> one.equals(PrincipalRef.account(one.id())))
+                    .forEach(one -> people.add(one.id()));
             }
         }
-        if (people.isEmpty()) {
+        // AIDEV-NOTE: who holds a project's things through his role there is in no grant of the app, so the lookup above
+        // does not name him: he is asked himself, as whoever connected the computer is.
+        Set<PrincipalRef> asked = new HashSet<>();
+        Row project = Projects.projectOf(InstanceModel.MODEL_ID, instanceId);
+        for (ProjectPeople.Person person : project == null ? List.<ProjectPeople.Person>of()
+                : ProjectPeople.peopleOf(List.of(project)).getFirst()) {
+            if (!person.invited() && person.subject().type() == GrantSubjectType.USER) {
+                asked.add(PrincipalRef.account(person.subject().id()));
+            }
+        }
+        AccessContext.livePrincipals(asked).forEach((one, person) -> {
+            if (isTold(AccessContext.detached(person), instanceId)) {
+                people.add(one.id());
+            }
+        });
+        Row key = ComputerBackups.keyOf(instanceId);
+        if (key != null && maySee(key.get(SshKeyModel.USER_ID), instanceId)) {
+            people.add(key.get(SshKeyModel.USER_ID));
+        }
+        if (people.isEmpty() || !known) {
             Alerts.trySend(event, about(instanceId), subject, message);
         } else {
             Alerts.tryTell(people, event, about(instanceId), subject, message);
         }
+    }
+
+    private static boolean maySee(@NonNull UUID account, int instanceId) {
+        return AccessContext.livePrincipals(Set.of(PrincipalRef.account(account))).values().stream().anyMatch(person ->
+            HohenheimAccess.hasInstanceCapability(person, instanceId, HohenheimCapabilities.VIEW));
     }
 
     private static @NonNull String about(int instanceId) {

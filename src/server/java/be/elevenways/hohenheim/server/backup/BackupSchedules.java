@@ -140,7 +140,9 @@ public final class BackupSchedules {
     /** @return whether the app may owe a backup: a person's own (no generated row) nobody said needs none */
     private static boolean mayOwe(@NonNull Row app) {
         return app.get(InstanceModel.GENERATED_BY) == null
-            && !Boolean.TRUE.equals(app.get(InstanceModel.BACKUP_NOT_NEEDED));
+            && !Boolean.TRUE.equals(app.get(InstanceModel.BACKUP_NOT_NEEDED))
+            // What runs nothing holds the backups of something else (a place a computer backs up into).
+            && !InstanceKinds.runsNothing(app);
     }
 
     /**

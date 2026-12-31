@@ -13,6 +13,7 @@
 </pl-alert>
 {% /if %}
 {% let care = data.care %}
+{% if care.restore != null %}<hh-computer-restore name={% data.name %} restore={% care.restore %} part={% data.connecting %}></hh-computer-restore>{% /if %}
 {% if care.damaged != null %}
 <pl-alert variant="destructive" data-computer-damaged>
     <pl-alert-title>{{ care.damaged }}</pl-alert-title>
@@ -108,18 +109,6 @@
     </pl-card-content>
 </pl-card>
 {% /if %}
-{% if data.connect == null && data.connecting != null %}
-<pl-card data-computer-other-line>
-    <pl-card-header><pl-card-title>{{ t("other_computer") }}</pl-card-title></pl-card-header>
-    <pl-card-content>
-        <div class="hh-computer-lines">
-            <p>{{ t("other_line_lead") }}</p>
-            <hh-computer-line part={% data.connecting %}></hh-computer-line>
-            <p>{{ t("other_passphrase", name: data.name) }}</p>
-        </div>
-    </pl-card-content>
-</pl-card>
-{% /if %}
 {% if data.connecting != null %}<hh-computer-steps part={% data.connecting %}></hh-computer-steps>{% /if %}
 {% if !data.fresh %}
 <pl-property-list variant="strip" data-computer-facts>
@@ -130,7 +119,7 @@
         <pl-card-header><pl-card-title>{{ t("size") }}</pl-card-title></pl-card-header>
         <pl-card-content>
             {% if data.usedPercent != null %}
-            <pl-progress value={% data.usedPercent %} max={% 100 %} ariaLabel={% t("size") %}></pl-progress>
+            <pl-usage-bar value={% data.usedPercent %} max={% 100 %} warningAt={% 80 %} dangerAt={% 98 %} size="sm" ariaLabel={% t("size") %}></pl-usage-bar>
             {% /if %}
             <div class="hh-computer-lines">
                 <p data-computer-backups-used>{{ data.used }}</p>
@@ -150,10 +139,9 @@
         <pl-card-content>
             <div class="hh-computer-lines">{% each data.safe as sentence %}<p>{{ sentence }}</p>{% /each %}</div>
         </pl-card-content>
-        {% if care.filesLine != null || (care.putBack != null && care.removed == null) %}
+        {% if care.putBack != null && care.removed == null %}
         <pl-card-footer>
-            {% if care.filesLine != null %}<hh-computer-restore name={% data.name %} files={% care.filesLine %} takes={% care.takeOver %} lost={% data.lost %}></hh-computer-restore>{% /if %}
-            {% if care.putBack != null && care.removed == null %}<hh-computer-put-back press={% care.putBack %} proof={% data.proof %} copies={% care.copies %} chosen={% care.newest %} primary={% false %}></hh-computer-put-back>{% /if %}
+            <hh-computer-put-back press={% care.putBack %} proof={% data.proof %} copies={% care.copies %} chosen={% care.newest %} primary={% false %}></hh-computer-put-back>
         </pl-card-footer>
         {% /if %}
     </pl-card>

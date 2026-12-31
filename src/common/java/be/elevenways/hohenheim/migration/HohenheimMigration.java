@@ -10,6 +10,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * AIDEV-NOTE: zenit chains every stream in version order (a115be18), so a migration declares
  * only its cross-stream edges, never its predecessor. The stream starts with ONE baseline, M001_HohenheimBaseline,
  * which squashed 001..019 on 2026-10-21 and is published (kuifje, robbedoes). The last published version is
+ * M034_KeptServers (the live servers take it on 2026-12-31, the coordinator's word; pinned with the digest its unchanged
+ * code computes), after M033_SystemUpdates and
  * M032_BansOverEverything (the live servers take it on 2026-12-29 with origin b1b2c6c61, the coordinator's word;
  * pinned with the digest that commit's snapshot names), after
  * M031_UploadRefusals (applied by the six live servers on 2026-12-25 with origin cd7698031; pinned with the digest the
