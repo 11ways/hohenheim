@@ -11405,7 +11405,7 @@ case "$verb" in
         # runs Debian's auditd in it, never the distribution's service; off takes all of it away; state only says. Prints
         # "recording on|off|stopped", "recording none" (no sshd), "contained" (a container has no audit of its own),
         # "missing <program>" or "taken" where another audit daemon runs, nothing written on those; "lost <count>", what
-        # the kernel dropped; "again" where on found it stopped or without its rules and brought it back.
+        # the kernel and auditd dropped since the machine started; "again" where on found it stopped or without its rules and brought it back.
         # AIDEV-NOTE: nothing here can keep anybody out: the queue never makes a program wait
         # (--backlog_wait_time 0) and sshd knows nothing of it.
         [ $# -eq 1 ] && [[ "$1" =~ ^(on|off|state)$ ]] || usage
@@ -11446,7 +11446,10 @@ case "$verb" in
         else
             echo 'recording stopped'
         fi
-        auditctl -s 2>/dev/null | sed -n 's/^lost /lost /p' || true
+        # What auditd itself had no room for the kernel does not count: only auditd's own log says it.
+        missed="$(journalctl -b -u "$SSH_RECORDING_UNIT" -o cat --no-pager 2>/dev/null \
+            | grep -cE 'No buffer space available|queue to plugins is full' || true)"
+        auditctl -s 2>/dev/null | awk -v missed="${missed:-0}" '$1 == "lost" { print "lost " $2 + missed }' || true
         ;;
     backups-own)
         # The backups folder of one storage area (BACKUPS_FOLDER), made when missing and given to the account sudo
