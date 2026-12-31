@@ -100,6 +100,8 @@
 # 1126502 -> 1180736, gzip 236305 -> 249326.
 # 2026-12-31 raised: plumage's chart draws lying and stacked bars row by row (cms.plumage-chart.js raw 99716 -> 114003,
 # gzip 29392 -> 33263). Nothing of Hohenheim's own code grew past its limit.
+# 2026-12-31 raised: zenit-cms' palette leads with its best hit and stands in columns (79399f088): cms.zenitcms-find.js raw
+# 16668 -> 24139, gzip 6084 -> 7768. Nothing of Hohenheim's own code grew past its limit.
 cms.js.raw=2639220 measured=2513542
 cms.js.gzip=781659 measured=744437
 cms.app.js.raw=1804603 measured=1718669
@@ -126,8 +128,8 @@ cms.zenitcms.js.raw=383320 measured=365066
 cms.zenitcms.js.gzip=92621 measured=88210
 cms.zenitcms-dashboard.js.raw=67216 measured=64015
 cms.zenitcms-dashboard.js.gzip=20674 measured=19689
-cms.zenitcms-find.js.raw=17502 measured=16668
-cms.zenitcms-find.js.gzip=6389 measured=6084
+cms.zenitcms-find.js.raw=25346 measured=24139
+cms.zenitcms-find.js.gzip=8157 measured=7768
 cms.zenitcms-lists.js.raw=263481 measured=250934
 cms.zenitcms-lists.js.gzip=58104 measured=55337
 cms.zenitcms-on-page.js.raw=230000 measured=180611
