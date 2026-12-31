@@ -98,6 +98,8 @@
 # linked server: cms.hohenheim.js raw 1117149 -> 1126502, gzip 224838 -> 236305. The other files are measured anew.
 # 2026-12-31 raised: the sheets of the world map, a press on it and the attacks in Activity: cms.hohenheim.js raw
 # 1126502 -> 1180736, gzip 236305 -> 249326.
+# 2026-12-31 raised: plumage's chart draws lying and stacked bars row by row (cms.plumage-chart.js raw 99716 -> 114003,
+# gzip 29392 -> 33263). Nothing of Hohenheim's own code grew past its limit.
 cms.js.raw=2639220 measured=2513542
 cms.js.gzip=781659 measured=744437
 cms.app.js.raw=1804603 measured=1718669
@@ -108,8 +110,8 @@ cms.plumage.js.raw=1598951 measured=1522810
 cms.plumage.js.gzip=368128 measured=350598
 cms.plumage-calendar.js.raw=148853 measured=141764
 cms.plumage-calendar.js.gzip=40288 measured=38369
-cms.plumage-chart.js.raw=104702 measured=99716
-cms.plumage-chart.js.gzip=30862 measured=29392
+cms.plumage-chart.js.raw=119704 measured=114003
+cms.plumage-chart.js.gzip=34927 measured=33263
 cms.plumage-media.js.raw=97799 measured=93141
 cms.plumage-media.js.gzip=29605 measured=28195
 cms.plumage-nav-menu-editor.js.raw=68162 measured=64916
