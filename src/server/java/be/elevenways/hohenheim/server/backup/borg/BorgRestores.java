@@ -325,7 +325,8 @@ public final class BorgRestores {
             manifest.settings(), manifest.imageReference(), manifest.imageId(), manifest.installMedia(),
             manifest.extraNics(), manifest.ownership(), manifest.containerPort(), manifest.portProtocol(),
             List.copyOf(volumesSized), manifest.disks(), List.copyOf(sized), manifest.profile(), manifest.application(),
-            List.copyOf(ownedSized), manifest.moved(), manifest.notKept(), guestEntry);
+            List.copyOf(ownedSized), manifest.moved(), manifest.notKept(), guestEntry,
+            manifest.writeOnce());
         Map<String, Long> volumeEntries = new LinkedHashMap<>();
         manifest.volumes().forEach(volume -> volumeEntries.put(volume.file(),
             entries.get(BackupArchive.VOLUME_PREFIX + volume.file())));

@@ -2371,7 +2371,7 @@ BACKUPS_FOLDER=.hohenheim-backups
 PLACES_FOLDER=.hohenheim-places
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=86
+HELPER_VERSION=87
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -7916,6 +7916,37 @@ case "$verb" in
         below "$VOLUME_ROOT/.snapshots" "$1" 2 2
         enter "$VOLUME_ROOT" ".snapshots/$BELOW"
         tar --numeric-owner --acls -cf - .
+        ;;
+    volume-fixed)
+        # (since 87) A volume whose files never change once written, read and added to while its app runs. tar walks the
+        # folder itself and follows no link in it; what is added is unpacked as the user owning the folder, without a
+        # capability, so a link the app puts there leads only where that user may write.
+        [ $# -ge 2 ] || usage
+        volume "$1"
+        enter "$VOLUME_ROOT" "$BELOW"
+        case "$2" in
+            list)
+                [ $# -eq 2 ] || usage
+                find . -xdev -ignore_readdir_race -printf '%y\t%s\t%T@\t%C@\t%U:%G:%m\t%p\0'
+                ;;
+            read)
+                [ $# -eq 3 ] || usage
+                [[ "$3" =~ ^[0-9]{1,12}$ ]] || refuse "'$3' is not a time in seconds"
+                # 1: a file changed or went while it was read, which the caller judges by its listing.
+                tar --numeric-owner --one-file-system --newer="@$3" -cf - . || [ $? -eq 1 ]
+                ;;
+            add)
+                [ $# -eq 2 ] || usage
+                owner="$(stat -c %u .)"
+                group="$(stat -c %g .)"
+                [ "$owner" -gt 0 ] || refuse "'$1' belongs to root: its files are put back only into a new folder"
+                link="$(find . -xdev -type l -print -quit)"
+                [ -z "$link" ] || refuse "'$1' holds a link, $link: nothing was changed"
+                command -v setpriv >/dev/null 2>&1 || refuse "setpriv is missing (package util-linux); nothing was changed"
+                setpriv --reuid="$owner" --regid="$group" --clear-groups -- tar --no-same-owner -xpf -
+                ;;
+            *) usage ;;
+        esac
         ;;
     volume-write)
         # A volume's or a shared folder's content put back from its archive: only into an empty folder, as GNU tar

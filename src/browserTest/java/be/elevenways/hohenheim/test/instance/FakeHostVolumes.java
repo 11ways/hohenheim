@@ -24,6 +24,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PushbackInputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -654,6 +655,37 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             return answer != null ? answer : new AccessReach(List.of(), "no answer the test scripted");
         }
 
+        /** Runs a real find or tar in the folder, its streams joined to the caller's. */
+        private static void in(@NonNull Path folder, @NonNull String script, java.io.@Nullable InputStream in,
+                               @Nullable OutputStream out) {
+            try {
+                Process ran = new ProcessBuilder("sh", "-c", script).directory(folder.toFile())
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+                try (OutputStream fed = ran.getOutputStream()) {
+                    if (in != null) in.transferTo(fed);
+                }
+                if (out != null) ran.getInputStream().transferTo(out);
+                if (ran.waitFor() != 0) throw new IllegalStateException("The fake's " + script + " failed");
+            } catch (IOException | InterruptedException failed) {
+                throw new IllegalStateException(failed);
+            }
+        }
+
+        @Override
+        public void listFiles(@NonNull String hostPath, @NonNull OutputStream sink, long maxBytes) {
+            in(dir(hostPath), "find . -printf '%y\\t%s\\t%T@\\t%C@\\t%U:%G:%m\\t%p\\0'", null, sink);
+        }
+
+        @Override
+        public void readFiles(@NonNull String hostPath, long changedSince, @NonNull OutputStream sink) {
+            in(dir(hostPath), "tar --numeric-owner --newer=@" + changedSince + " -cf - .", null, sink);
+        }
+
+        @Override
+        public void addFiles(@NonNull String hostPath, java.io.@NonNull InputStream tar) {
+            in(dir(hostPath), "tar --no-same-owner -xpf -", tar, null);
+        }
+
         @Override
         public long archive(@NonNull String snapshotPath, @NonNull OutputStream sink, long maxBytes) {
             SEEN.add("archive " + snapshotPath);
@@ -736,7 +768,20 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             boolean fails = RESTORE_FAILS.removeIf(path -> hostPath.equals(path)
                 || hostPath.startsWith(path + "@unpack-"));
             int written = 0;
-            try (ZipInputStream zip = new ZipInputStream(source)) {
+            PushbackInputStream given = new PushbackInputStream(source, 1);
+            try {
+                int first = given.read();
+                if (first >= 0) given.unread(first);
+                if (first >= 0 && first != 'P') {
+                    // A real tar: this fake's own archives are zips, which start with a P.
+                    Files.createDirectories(directory);
+                    in(directory, "tar --no-same-owner -xpf -", given, null);
+                    return;
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            try (ZipInputStream zip = new ZipInputStream(given)) {
                 for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                     if (fails && written > 0) {
                         throw new IllegalStateException("tar: ./dev/null: Cannot mknod: Operation not permitted");

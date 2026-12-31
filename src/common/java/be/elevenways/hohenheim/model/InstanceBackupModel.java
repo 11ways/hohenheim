@@ -218,6 +218,26 @@ public class InstanceBackupModel extends Model {
     public static final String SUMMARY_NOT_KEPT = "not_kept";
 
     /**
+     * The folders whose files never change, each a map of its name, the key of its list, its files and bytes, what of
+     * them this backup sent and how many changed or went; absent when the app has none.
+     */
+    public static final String SUMMARY_WRITE_ONCE = "write_once";
+
+    /** @return the summary as a map, empty for a backup that has none */
+    public static @NonNull Map<String, Object> summaryOf(@NonNull Row backup) {
+        return RawValues.map((Object) backup.get(SUMMARY));
+    }
+
+    /** @return the folders whose files never change as this backup holds them ({@link #SUMMARY_WRITE_ONCE}) */
+    public static @NonNull List<Map<String, Object>> writeOnceOf(@NonNull Row backup) {
+        List<Map<String, Object>> folders = new ArrayList<>();
+        for (Object folder : RawValues.list(summaryOf(backup).get(SUMMARY_WRITE_ONCE))) {
+            folders.add(RawValues.map(folder));
+        }
+        return folders;
+    }
+
+    /**
      * The summary key naming the managed databases the app used when the backup was taken, each with the facts that
      * name it without a secret ({@link UsedDatabase}); absent in a backup of an older build, whose databases are not
      * known from it.

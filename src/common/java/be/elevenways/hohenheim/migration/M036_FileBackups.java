@@ -46,12 +46,15 @@ public final class M036_FileBackups extends HohenheimMigration {
             table.timestamps();
             table.addIndex("site_file_backups_site_id_index", List.of("site_id"));
         });
+        builder.alterTable("instance_volumes", table ->
+            table.addColumn("write_once", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false)));
         StoredGenerations.birthStep(builder, SITE_FILE_BACKUP);
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
         StoredGenerations.unbirthStep(builder, SITE_FILE_BACKUP);
+        builder.alterTable("instance_volumes", table -> table.dropColumn("write_once"));
         builder.dropTable("site_file_backups");
         builder.alterTable("sites", table -> table.dropColumn("files_backup_overdue_at"));
     }

@@ -95,7 +95,7 @@ public record BackupManifest(int version,
                              @NonNull List<FolderEntry> folders,
                              @Nullable Map<String, Object> moved,
                              @NonNull List<VolumeDeclaration> notKept,
-                             @Nullable GuestEntry guest) {
+                             @Nullable GuestEntry guest, @NonNull List<WriteOnceEntry> writeOnce) {
 
     /**
      * A backup's manifest, carrying nothing of a move.
@@ -114,7 +114,7 @@ public record BackupManifest(int version,
                           @Nullable ApplicationEntry application) {
         this(version, created, controllerVersion, instanceName, kind, payload, settings, imageReference, imageId,
             installMedia, extraNics, ownership, containerPort, portProtocol, volumes, disks, hostVolumes, profile,
-            application, List.of(), null, List.of(), null);
+            application, List.of(), null, List.of(), null, List.of());
     }
 
     /** @return this manifest carrying a move's part */
@@ -122,7 +122,7 @@ public record BackupManifest(int version,
         return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
-            this.profile, this.application, this.folders, carried, this.notKept, this.guest);
+            this.profile, this.application, this.folders, carried, this.notKept, this.guest, this.writeOnce);
     }
 
     /** @return this manifest carrying these payloads, its folders aside ({@link #withFolders}) */
@@ -131,7 +131,7 @@ public record BackupManifest(int version,
         return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, List.copyOf(captured), List.copyOf(exported),
-            List.copyOf(held), this.profile, this.application, this.folders, this.moved, this.notKept, this.guest);
+            List.copyOf(held), this.profile, this.application, this.folders, this.moved, this.notKept, this.guest, this.writeOnce);
     }
 
     /** @return this manifest carrying the folders its app owns, written as {@link #VERSION_FOLDERS} when it holds any */
@@ -140,7 +140,7 @@ public record BackupManifest(int version,
             this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
-            this.profile, this.application, List.copyOf(owned), this.moved, this.notKept, this.guest);
+            this.profile, this.application, List.copyOf(owned), this.moved, this.notKept, this.guest, this.writeOnce);
     }
 
     /**
@@ -154,7 +154,37 @@ public record BackupManifest(int version,
         return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
-            this.profile, this.application, this.folders, this.moved, List.copyOf(declared), this.guest);
+            this.profile, this.application, this.folders, this.moved, List.copyOf(declared), this.guest,
+            this.writeOnce);
+    }
+
+    /**
+     * This manifest naming the lists of the folders whose files never change, each complete in the same storage.
+     *
+     * AIDEV-NOTE: written as {@link #VERSION_WRITE_ONCE}, so an older build refuses the archive: it would restore the
+     * app without those files and say nothing.
+     */
+    public @NonNull BackupManifest withWriteOnce(@NonNull List<WriteOnceEntry> listed) {
+        return new BackupManifest(listed.isEmpty() ? this.version : VERSION_WRITE_ONCE, this.created,
+            this.controllerVersion, this.instanceName, this.kind, this.payload, this.settings, this.imageReference,
+            this.imageId, this.installMedia, this.extraNics, this.ownership, this.containerPort, this.portProtocol,
+            this.volumes, this.disks, this.hostVolumes, this.profile, this.application, this.folders, this.moved,
+            this.notKept, this.guest, List.copyOf(listed));
+    }
+
+    /**
+     * A folder whose files never change, kept beside the archive as a list of files (FileSets).
+     *
+     * @param listKey the list's key in the archive's own storage
+     * @param listSha the checksum of the stored list
+     */
+    public record WriteOnceEntry(@NonNull VolumeDeclaration declaration, @NonNull String listKey,
+                                 @NonNull String listSha, int files, long bytes) {
+    }
+
+    /** @return what the folders whose files never change hold together */
+    public long writeOnceBytes() {
+        return this.writeOnce.stream().mapToLong(WriteOnceEntry::bytes).reduce(0L, Math::addExact);
     }
 
     /** @return this manifest carrying a guest held whole ({@link #PAYLOAD_BORG_GUEST}) */
@@ -162,7 +192,7 @@ public record BackupManifest(int version,
         return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
-            this.profile, this.application, this.folders, this.moved, this.notKept, held);
+            this.profile, this.application, this.folders, this.moved, this.notKept, held, this.writeOnce);
     }
 
     /** The key of a move's part listing the files it carries beside the app, each as {@link #movedPayload} says it. */
@@ -199,7 +229,10 @@ public record BackupManifest(int version,
     }
 
     /** The newest manifest format this build writes ({@link #withFolders} says when); it reads every version down to 1. */
-    public static final int FORMAT_VERSION = 5;
+    public static final int FORMAT_VERSION = 6;
+
+    /** The first format that may name {@link #writeOnce} lists. */
+    public static final int VERSION_WRITE_ONCE = 6;
 
     /** The first format that may carry {@link #folders}: an older build refuses such an archive rather than drop them. */
     public static final int VERSION_FOLDERS = 5;
@@ -761,6 +794,18 @@ public record BackupManifest(int version,
             }
             root.put(NOT_KEPT_KEY, notKeptList);
         }
+        if (!this.writeOnce.isEmpty()) {
+            List<Map<String, Object>> listed = new ArrayList<>();
+            for (WriteOnceEntry folder : this.writeOnce) {
+                Map<String, Object> entry = new LinkedHashMap<>(declarationMap(folder.declaration()));
+                entry.put("list_key", folder.listKey());
+                entry.put("list_sha256", folder.listSha());
+                entry.put("files", folder.files());
+                entry.put("bytes", folder.bytes());
+                listed.add(entry);
+            }
+            root.put(WRITE_ONCE_KEY, listed);
+        }
         if (this.guest != null) {
             Map<String, Object> held = new LinkedHashMap<>();
             held.put("type", this.guest.type());
@@ -1016,6 +1061,7 @@ public record BackupManifest(int version,
         Map<String, Object> moved = root.get("moved") instanceof Map<?, ?> carried
             ? (Map<String, Object>) carried : null;
         BackupManifest kept = manifest.withNotKept(notKeptFrom(root.get(NOT_KEPT_KEY)));
+        kept = kept.withWriteOnce(writeOnceFrom(root.get(WRITE_ONCE_KEY)));
         GuestEntry guest = guestFrom(root.get(GUEST_KEY), PAYLOAD_BORG_GUEST.equals(payload));
         BackupManifest carrying = guest == null ? kept : kept.withGuest(guest);
         return moved == null ? carrying : carrying.withMoved(moved);
@@ -1153,6 +1199,29 @@ public record BackupManifest(int version,
 
     /** The key of the declarations of the folders that are not kept; absent when there are none. */
     private static final String NOT_KEPT_KEY = "not_kept_volumes";
+
+    /** The key of the lists of the folders whose files never change; absent when there are none. */
+    private static final String WRITE_ONCE_KEY = "write_once_volumes";
+
+    private static @NonNull List<WriteOnceEntry> writeOnceFrom(@Nullable Object value) throws IOException {
+        if (value == null) {
+            return List.of();
+        }
+        if (!(value instanceof List<?> list)) {
+            throw new IOException("Backup manifest '" + WRITE_ONCE_KEY + "' is not a list");
+        }
+        List<WriteOnceEntry> listed = new ArrayList<>();
+        for (Object element : list) {
+            if (!(element instanceof Map<?, ?> entry) || !(entry.get("list_key") instanceof String key)
+                    || !(entry.get("list_sha256") instanceof String sha) || !(entry.get("files") instanceof Number files)
+                    || !(entry.get("bytes") instanceof Number bytes)) {
+                throw new IOException("Backup manifest folder of files that never change does not name its list");
+            }
+            listed.add(new WriteOnceEntry(declarationFrom(entry, "folder of files that never change"), key, sha,
+                files.intValue(), bytes.longValue()));
+        }
+        return listed;
+    }
 
     /** The folders that are not kept, absent in a manifest of an app that has none (= none); each name once. */
     private static @NonNull List<VolumeDeclaration> notKeptFrom(@Nullable Object value) throws IOException {

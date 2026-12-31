@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.backup.files;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.protoblast.common.dry.Dry;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -30,15 +31,32 @@ public final class FileSetList {
     private static final int FORMAT = 1;
 
     /**
-     * One file as a backup holds it.
+     * One file as a backup holds it, or a folder with its owner and mode ({@link FileSource.Found#folder}).
      *
      * @param modified when the file was changed last, as its folder said when it was read
-     * @param sha256   the digest of the plain file
-     * @param object   the name of the object holding it, sealed
+     * @param sha256   the digest of the plain file, empty for a folder
+     * @param object   the name of the object holding it, sealed; empty for a folder
      * @param stored   that object's size
+     * @param access   {@link FileSource.Found#access}
      */
     public record Entry(@NonNull String path, long size, @NonNull Instant modified, @NonNull String sha256,
-                        @NonNull String object, long stored) {
+                        @NonNull String object, long stored, @Nullable String access) {
+
+        /** @return whether it is a folder, which no object holds */
+        public boolean folder() {
+            return this.path.endsWith("/");
+        }
+
+        /** @return the entry of a folder found */
+        static @NonNull Entry ofFolder(FileSource.@NonNull Found folder) {
+            return new Entry(folder.path(), 0, folder.modified(), "", "", 0, folder.access());
+        }
+
+        /** @return this entry for the same bytes found at a path, with the time, owner and mode found there */
+        @NonNull Entry foundAs(FileSource.@NonNull Found file) {
+            return new Entry(file.path(), file.size(), file.modified(), this.sha256, this.object, this.stored,
+                file.access());
+        }
 
         /** @return whether the folder's file is still the one this entry holds, by its size and its time */
         boolean stillIs(FileSource.@NonNull Found found) {
@@ -53,15 +71,17 @@ public final class FileSetList {
             values.put("sha256", this.sha256);
             values.put("object", this.object);
             values.put("stored", String.valueOf(this.stored));
+            if (this.access != null) values.put("access", this.access);
             return new Dry().stringifyJsonTree(values) + "\n";
         }
 
         static @NonNull Entry of(@NonNull String line) throws IOException {
             try {
                 Map<String, Object> values = RawValues.map(new Dry().parse(line));
+                Object access = values.get("access");
                 return new Entry(text(values, "path"), Long.parseLong(text(values, "size")),
                     Instant.parse(text(values, "modified")), text(values, "sha256"), text(values, "object"),
-                    Long.parseLong(text(values, "stored")));
+                    Long.parseLong(text(values, "stored")), access == null ? null : String.valueOf(access));
             } catch (DateTimeParseException | NumberFormatException | NullPointerException unreadable) {
                 throw new IOException("A line of the list of files is unreadable", unreadable);
             }

@@ -278,6 +278,10 @@ public final class InstanceMigrations {
         if (computers != null) {
             return computers;
         }
+        Microcopy folders = WriteOnceFolders.moveRefusal(app);
+        if (folders != null) {
+            return folders;
+        }
         int appId = app.get(InstanceModel.ID);
         if (AppLinks.isLinked(appId)) {
             return HohenheimViolations.instanceRefusalText("migrate_app_linked", app, null);

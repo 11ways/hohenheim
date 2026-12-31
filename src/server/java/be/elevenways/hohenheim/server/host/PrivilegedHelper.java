@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 86;
+    public static final int VERSION = 87;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -475,6 +475,12 @@ public final class PrivilegedHelper {
 
         /** {@code <snapshot>}: write a tar of one snapshot-tree copy to stdout, numeric owners and ACLs kept (61). */
         VOLUME_READ("volume-read", 1),
+
+        /**
+         * {@code <path> list|read <since>|add}: a volume whose files never change, in use: its entries listed, a tar of
+         * what changed since that second to stdout, or a tar from stdin unpacked as the user owning the volume (since 87).
+         */
+        VOLUME_FIXED("volume-fixed", 87, false, true),
 
         /**
          * {@code <path> <uid|keep> [confined]}: unpack a tar from stdin into the empty volume, then give every entry to

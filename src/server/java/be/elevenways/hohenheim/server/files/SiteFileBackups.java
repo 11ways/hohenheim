@@ -43,6 +43,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -218,6 +219,7 @@ public final class SiteFileBackups {
                         backups.saveWritten(backup);
                     }
                 });
+            Files.deleteIfExists(journal);
             record(backup, made);
             backup.set(SiteFileBackupModel.STATUS, BackupStatus.COMPLETE.key());
             backups.saveWritten(backup);

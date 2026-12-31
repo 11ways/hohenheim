@@ -307,7 +307,7 @@ class ExclusiveVolumeReleaseDrainTest {
                     .contains("taken before keep the files they hold until they are deleted")
                     .contains("confirm_not_kept true");
                 Row dropped = InstanceVolumes.declareOnHost(applicationId, "data", "/data", null, true, null, null,
-                    null, null, false, true);
+                    null, null, false, true, null);
                 Row keptAgain = InstanceVolumes.declareOnHost(applicationId, "data", "/data", null, true, null, null,
                     null, null, true);
                 assertThat(List.of(InstanceVolumes.kept(dropped), InstanceVolumes.kept(keptAgain)))

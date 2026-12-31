@@ -374,6 +374,23 @@ public interface VolumeOperations {
     }
 
     /**
+     * Lists a folder as it stands now, itself first: per entry its kind, size, modified and changed time, owner with
+     * mode and path, tab separated, each ended by a NUL.
+     *
+     * @throws Violations {@code volume_files_unread} when it could not be read whole
+     */
+    void listFiles(@NonNull String hostPath, @NonNull OutputStream sink, long maxBytes);
+
+    /** Writes a tar of what changed in the folder since the second given; a file that goes meanwhile is left out. */
+    void readFiles(@NonNull String hostPath, long changedSince, @NonNull OutputStream sink);
+
+    /**
+     * Unpacks a tar into a folder that may hold files and be in use, as the user owning the folder, so nothing in it
+     * can lead the unpack elsewhere; refused for a folder of root's or one holding a link.
+     */
+    void addFiles(@NonNull String hostPath, @NonNull InputStream tar);
+
+    /**
      * {@link #restore(String, Path, Integer, boolean)} of a tar read as it streams; the caller closes it.
      *
      * AIDEV-NOTE: the unpack may act on bytes before the stream's end proves them (a backup's first GCM message is
@@ -554,6 +571,16 @@ public interface VolumeOperations {
                                                           @Nullable Instant before) {
             throw refuse();
         }
+
+        @Override public void listFiles(@NonNull String hostPath, @NonNull OutputStream sink, long maxBytes) {
+            throw refuse();
+        }
+
+        @Override public void readFiles(@NonNull String hostPath, long changedSince, @NonNull OutputStream sink) {
+            throw refuse();
+        }
+
+        @Override public void addFiles(@NonNull String hostPath, @NonNull InputStream tar) { throw refuse(); }
 
         @Override public long archive(@NonNull String snapshotPath, @NonNull OutputStream sink, long maxBytes) {
             throw refuse();

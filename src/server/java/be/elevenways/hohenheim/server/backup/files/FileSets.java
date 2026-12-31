@@ -70,10 +70,11 @@ public final class FileSets {
      * @param bytes     what they hold together
      * @param sent      how many of them this run sent
      * @param sentBytes what those hold together
-     * @param gone      how many files of the backup before stand there no longer
+     * @param gone      the files of the backup before that stand there no longer
+     * @param changed   the files of the backup before that hold other bytes now
      */
     public record Made(@NonNull String listKey, @NonNull String listSha, int files, long bytes, int sent,
-                       long sentBytes, int gone) {
+                       long sentBytes, @NonNull List<String> gone, @NonNull List<String> changed) {
     }
 
     private final @NonNull StorageAdapter storage;
@@ -127,7 +128,8 @@ public final class FileSets {
      * Sends what the storage lacks and writes the list.
      *
      * @param newestList the key of the owner's newest complete backup's list, null for none
-     * @param journal    where objects sent are noted until the list stands, so an interrupted run is taken up again
+     * @param journal    where objects sent are noted, so an interrupted run is taken up again; the caller removes it
+     *                   once the backup the list belongs to is complete
      * @param watch      asked before each file is sent, and told how far the run is and what its list is called
      * @throws BackupStorages.Failure in words when a file would not stand still, or the storage fails
      */
@@ -160,21 +162,26 @@ public final class FileSets {
                 .withArg("files", String.join(", ", restless.subList(0, Math.min(NAMED, restless.size())))));
         }
 
-        int gone = 0;
-        for (String path : before.keySet()) {
-            if (!run.held.containsKey(path)) gone++;
+        List<String> gone = new ArrayList<>();
+        List<String> changed = new ArrayList<>();
+        for (FileSetList.Entry was : before.values()) {
+            if (was.folder()) continue;
+            FileSetList.Entry now = run.held.get(was.path());
+            if (now == null) {
+                gone.add(was.path());
+            } else if (!now.sha256().equals(was.sha256())) {
+                changed.add(was.path());
+            }
         }
-        int missing = gone;
+        int files = (int) run.held.values().stream().filter(entry -> !entry.folder()).count();
         long bytes = run.held.values().stream().mapToLong(FileSetList.Entry::size).sum();
         String key = this.lists() + Uuids.v7();
         BackupStorages.Sent list = BackupStorages.storeWriting(this.storage, key, 256L * (run.held.size() + 1),
             out -> BackupCipher.encryptDeflatedTo(LIST_MAGIC, out, this.keys,
                 plain -> FileSetList.write(run.held.values(), plain)),
-            sent -> watch.listed(new Made(key, sent.sha256(), run.held.size(), bytes, run.sent, run.sentBytes,
-                missing)));
+            sent -> watch.listed(new Made(key, sent.sha256(), files, bytes, run.sent, run.sentBytes, gone, changed)));
         this.requireStored(key, list.sha256());
-        Files.deleteIfExists(journal);
-        return new Made(key, list.sha256(), run.held.size(), bytes, run.sent, run.sentBytes, missing);
+        return new Made(key, list.sha256(), files, bytes, run.sent, run.sentBytes, gone, changed);
     }
 
     /** What a run asks and tells while it sends. */
@@ -203,11 +210,16 @@ public final class FileSets {
         long all = 0;
         for (FileSource.Found file : found) {
             paths.add(file.path());
+            if (file.folder()) {
+                // Its owner and mode are what is kept of it; what lies in it is its files' matter.
+                run.held.put(file.path(), FileSetList.Entry.ofFolder(file));
+                continue;
+            }
             FileSetList.Entry held = run.held.get(file.path());
             if (held != null && held.stillIs(file)) continue;
             FileSetList.Entry known = run.known.get(file.path());
             if (known != null && known.stillIs(file)) {
-                run.held.put(file.path(), known);
+                run.held.put(file.path(), known.foundAs(file));
                 continue;
             }
             run.held.remove(file.path());
@@ -216,9 +228,14 @@ public final class FileSets {
         }
         run.held.keySet().retainAll(paths);
         run.unsettled.clear();
-        long done = 0;
-        for (FileSource.Found file : open) {
-            FileSetList.Entry entry = this.hold(source, file, run, watch);
+        if (open.isEmpty()) return;
+        long[] done = new long[1];
+        long toSend = all;
+        Set<String> missed = new HashSet<>();
+        open.forEach(file -> missed.add(file.path()));
+        source.read(open, (file, bytes) -> {
+            missed.remove(file.path());
+            FileSetList.Entry entry = this.hold(bytes, source.rereads(), file, run, watch);
             if (entry == null) {
                 run.unsettled.add(file.path());
             } else {
@@ -226,24 +243,23 @@ public final class FileSets {
                 run.learn(entry);
                 note(journal, entry);
             }
-            done += file.size();
-            watch.sent(all == 0 ? 1 : (double) done / all);
-        }
+            done[0] += file.size();
+            watch.sent(toSend == 0 ? 1 : (double) done[0] / toSend);
+        });
+        run.unsettled.addAll(missed);
     }
 
     /** Has the storage hold one file: an object of the same bytes there already, else a new one, read back. */
-    private FileSetList.@Nullable Entry hold(@NonNull FileSource source, FileSource.@NonNull Found file,
-                                             @NonNull Run run, @NonNull Watch watch) throws IOException {
-        List<FileSetList.Entry> alike = run.bySize.getOrDefault(file.size(), List.of());
+    private FileSetList.@Nullable Entry hold(FileSource.@NonNull Bytes bytes, boolean rereads,
+                                             FileSource.@NonNull Found file, @NonNull Run run, @NonNull Watch watch)
+            throws IOException {
+        List<FileSetList.Entry> alike = rereads ? run.bySize.getOrDefault(file.size(), List.of()) : List.of();
         if (!alike.isEmpty()) {
             // Renamed, copied, or only touched: its digest says so, and nothing is sent.
-            Read read = read(source, file, OutputStream.nullOutputStream());
+            Read read = read(bytes, OutputStream.nullOutputStream());
             if (read == null || read.size() != file.size()) return null;
             for (FileSetList.Entry entry : alike) {
-                if (entry.sha256().equals(read.sha256())) {
-                    return new FileSetList.Entry(file.path(), file.size(), file.modified(), entry.sha256(),
-                        entry.object(), entry.stored());
-                }
+                if (entry.sha256().equals(read.sha256())) return entry.foundAs(file);
             }
         }
         watch.beforeSending();
@@ -253,7 +269,7 @@ public final class FileSets {
         try {
             sent = BackupStorages.storeWriting(this.storage, this.objects() + name, file.size(),
                 out -> BackupCipher.encryptTo(OBJECT_MAGIC, out, this.keys, plain -> {
-                    read[0] = read(source, file, plain);
+                    read[0] = read(bytes, plain);
                     if (read[0] == null || read[0].size() != file.size()) throw new Moved();
                 }), ignored -> { });
         } catch (Moved changedOrGone) {
@@ -263,7 +279,8 @@ public final class FileSets {
         this.requireStored(this.objects() + name, sent.sha256());
         run.sent++;
         run.sentBytes += file.size();
-        return new FileSetList.Entry(file.path(), file.size(), file.modified(), read[0].sha256(), name, sent.size());
+        return new FileSetList.Entry(file.path(), file.size(), file.modified(), read[0].sha256(), name, sent.size(),
+            file.access());
     }
 
     /** The file is no longer what the listing said: looked at again by the next pass. */
@@ -276,9 +293,8 @@ public final class FileSets {
     private record Read(@NonNull String sha256, long size) {
     }
 
-    private static @Nullable Read read(@NonNull FileSource source, FileSource.@NonNull Found file,
-                                       @NonNull OutputStream out) throws IOException {
-        try (InputStream in = source.open(file.path())) {
+    private static @Nullable Read read(FileSource.@NonNull Bytes bytes, @NonNull OutputStream out) throws IOException {
+        try (InputStream in = bytes.open()) {
             if (in == null) return null;
             MessageDigest sha = DigestAlgorithm.SHA_256.digest();
             byte[] buffer = new byte[COPY_BYTES];
@@ -346,6 +362,7 @@ public final class FileSets {
     }
 
     private static boolean lies(@NonNull Map<String, Long> there, FileSetList.@NonNull Entry entry) {
+        if (entry.folder()) return true;
         Long size = there.get(entry.object());
         return size != null && size == entry.stored();
     }

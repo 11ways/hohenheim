@@ -122,6 +122,21 @@ final class GuardedVolumeOperations implements VolumeOperations {
     }
 
     @Override
+    public void listFiles(@NonNull String hostPath, @NonNull OutputStream sink, long maxBytes) {
+        asked().listFiles(hostPath, sink, maxBytes);
+    }
+
+    @Override
+    public void readFiles(@NonNull String hostPath, long changedSince, @NonNull OutputStream sink) {
+        asked().readFiles(hostPath, changedSince, sink);
+    }
+
+    @Override
+    public void addFiles(@NonNull String hostPath, @NonNull InputStream tar) {
+        asked().addFiles(hostPath, tar);
+    }
+
+    @Override
     public long archive(@NonNull String snapshotPath, @NonNull OutputStream sink, long maxBytes) {
         return asked().archive(snapshotPath, sink, maxBytes);
     }

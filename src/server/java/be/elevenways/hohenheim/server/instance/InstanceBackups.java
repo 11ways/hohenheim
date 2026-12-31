@@ -428,7 +428,8 @@ public final class InstanceBackups {
             return HohenheimMicrocopy.VIOLATIONS.of("application_never_built")
                 .withArg("name", String.valueOf((Object) row.get(InstanceModel.NAME)));
         }
-        return sendingRefusal(row, "backup_sending_move");
+        Microcopy bound = WriteOnceFolders.moveRefusal(row);
+        return bound != null ? bound : sendingRefusal(row, "backup_sending_move");
     }
 
     /**
@@ -814,6 +815,10 @@ public final class InstanceBackups {
      */
     public void captureForMove(int instanceId, @NonNull MovedArchive archive) {
         Row owner = requireRow(instanceId);
+        Microcopy bound = WriteOnceFolders.moveRefusal(owner);
+        if (bound != null) {
+            throw Violations.ofForm(bound);
+        }
         Attempt attempt = new Attempt(false);
         attempt.move = archive;
         if (InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND))) {
@@ -919,7 +924,10 @@ public final class InstanceBackups {
                     throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, unread);
                 }
             }
-            Microcopy refused = BorgBackups.captureRefusal(owner, guestFacts);
+            Microcopy refused = WriteOnceFolders.refusal(owner, "volume_write_once_borg");
+            if (refused == null) {
+                refused = BorgBackups.captureRefusal(owner, guestFacts);
+            }
             if (refused != null) {
                 throw Violations.ofForm(refused);
             }
@@ -1395,7 +1403,8 @@ public final class InstanceBackups {
         attempt.sending = new Sending(instanceId, targetId, Objects.requireNonNull(target, "a backup's target"),
             resolved.row(), backup, key, staging, inPlace, counted == null ? BackupStorages.UNCOUNTED_LENGTH
                 : counted.total(), payloadFiles(applicationFiles, captured, disks, hostVolumes, List.of()), captured,
-            disks, hostVolumes, streamedVolumes, volumeStreams, heldFolders, folderStreams, facts, taken, room);
+            disks, hostVolumes, streamedVolumes, volumeStreams, heldFolders, folderStreams,
+            InstanceVolumes.writeOnceFor(instanceId), facts, taken, room);
         return backup.get(InstanceBackupModel.ID);
     }
 
@@ -1410,6 +1419,7 @@ public final class InstanceBackups {
      * @param files          the staged payload files by their archive entry
      * @param heldVolumes    the held kept folders {@code volumeStreams} read, null when none is held
      * @param heldFolders    the held shared folders {@code folderStreams} read, null when it owns none
+     * @param writeOnce      its folders whose files never change, whose new files are sent before the archive
      * @param taken          how the app was held still, null when nothing was
      * @param room           what the backup needed beside what was free
      */
@@ -1422,7 +1432,8 @@ public final class InstanceBackups {
                            InstanceVolumes.@Nullable Held heldVolumes,
                            @NonNull List<InstanceVolumes.Held.Stream> volumeStreams,
                            SharedFolders.@Nullable HeldFolders heldFolders,
-                           @NonNull List<InstanceVolumes.Held.Stream> folderStreams, @NonNull AppFacts facts,
+                           @NonNull List<InstanceVolumes.Held.Stream> folderStreams, @NonNull List<Row> writeOnce,
+                           @NonNull AppFacts facts,
                            SnapshotInstant.@Nullable Taken taken, @NonNull Map<String, Object> room) {
 
         /** Lets the held copies go, each once. */
@@ -1472,6 +1483,7 @@ public final class InstanceBackups {
         boolean[] sending = new boolean[1];
         AtomicBoolean stopAsked = new AtomicBoolean();
         Path archive = sent.inPlace() != null ? BackupStorages.partialFile(sent.inPlace(), key) : null;
+        WriteOnceFolders.Run neverChanging = new WriteOnceFolders.Run(sent.writeOnce());
         try {
             Map<String, Path> files = sent.files();
             List<BackupArchive.Streamed> streamed = new ArrayList<>();
@@ -1479,6 +1491,19 @@ public final class InstanceBackups {
                 BackupArchive.HOST_VOLUME_PREFIX + stream.file(), stream.source())));
             sent.folderStreams().forEach(stream -> streamed.add(new BackupArchive.Streamed(
                 BackupArchive.FOLDER_PREFIX + stream.file(), stream.source())));
+            List<WriteOnceFolders.Sent> lists = neverChanging.sent();
+            try (OperationCall.StopListening listening = attempt.run.onStop(() -> stopAsked.set(true))) {
+                WriteOnceFolders.send(neverChanging, storage, backup, () -> {
+                    if (stopAsked.get()) {
+                        throw new BackupArchive.Stopped();
+                    }
+                }, part -> { });
+            }
+            if (!lists.isEmpty()) {
+                attempt.run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_new_files_sent")
+                    .withArg("count", lists.stream().mapToInt(folder -> folder.made().sent()).sum())
+                    .withArg("size", lists.stream().mapToLong(folder -> folder.made().sentBytes()).sum()));
+            }
             BackupManifest[] made = new BackupManifest[1];
             BackupArchive.ManifestOf manifestOf = written -> {
                 List<InstanceVolumes.Archived> allVolumes = new ArrayList<>(sent.hostVolumes());
@@ -1492,11 +1517,16 @@ public final class InstanceBackups {
                         Path.of(stream.file()), Objects.requireNonNull(written.get(BackupArchive.FOLDER_PREFIX
                             + stream.file())).size()));
                 }
-                made[0] = buildManifest(sent.facts(), sent.captured(), sent.disks(), allVolumes, allFolders, written);
+                made[0] = buildManifest(sent.facts(), sent.captured(), sent.disks(), allVolumes, allFolders, written)
+                    .withWriteOnce(WriteOnceFolders.entriesOf(lists));
                 return made[0];
             };
             LongConsumer summarise = size -> {
                 Map<String, Object> summary = new LinkedHashMap<>(made[0].toSummary());
+                if (!lists.isEmpty()) {
+                    summary.put(InstanceBackupModel.SUMMARY_WRITE_ONCE,
+                        InstanceBackupModel.summaryOf(backup).get(InstanceBackupModel.SUMMARY_WRITE_ONCE));
+                }
                 if (taken != null) {
                     taken.into(summary);
                 }
@@ -1573,6 +1603,14 @@ public final class InstanceBackups {
                 OperationTold.tell(taken.words());
             }
             backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
+            neverChanging.complete();
+            for (WriteOnceFolders.Sent folder : lists) {
+                Microcopy differs = folder.told();
+                if (differs != null) {
+                    OperationTold.tell(differs);
+                    WriteOnceFolders.alert(instanceId, differs);
+                }
+            }
             this.instances.operations().afterRelease(instanceId, () -> {
                 publish(backup);
                 pruneForRetention(instanceId, targetId, storage);
@@ -1597,6 +1635,7 @@ public final class InstanceBackups {
             // swallowed: a named refusal is rethrown UNCHANGED so its identity survives,
             // anything else becomes the instance_backup_failed refusal naming it.
             boolean left = false;
+            WriteOnceFolders.drop(backup, storage);
             try {
                 BackupStorages.delete(storage, key);
                 if (archive != null) {
@@ -1636,6 +1675,7 @@ public final class InstanceBackups {
             }
             throw HohenheimViolations.instanceRefusal("instance_backup_failed", sent.runtime(), error);
         } finally {
+            neverChanging.close();
             sent.letGo();
             FileTrees.deleteQuietly(sent.staging());
         }
@@ -2335,7 +2375,7 @@ public final class InstanceBackups {
                 Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()), payload.guestBytes()));
             // Every payload a restore reads is sized: a tar by its file, a Borg archive's folders by Borg's own list.
             RestoreCapacity.requireVolumeStorageForNew(serverId, restoredKind, Objects.requireNonNull(
-                manifest.totalHostVolumeBytes(), "a restore's folders are sized"));
+                manifest.totalHostVolumeBytes(), "a restore's folders are sized") + manifest.writeOnceBytes());
         });
         boolean application = InstanceKinds.isReleaseManaged(manifest.kind());
         Integer runtimeImageId = null;
@@ -2489,7 +2529,7 @@ public final class InstanceBackups {
             BackupManifest.VolumeDeclaration declared = volume.declaration();
             InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, declared.name(),
                 declared.containerPath(), declared.quotaBytes(), declared.exclusive(), declared.inPlace(), true,
-                sourceFolders.get(declared.name()), declared.area());
+                sourceFolders.get(declared.name()), declared.area(), false);
             InstanceVolumes.markManaged(landed.row(), declared.managed());
             placed.add(landed.said());
         }
@@ -2497,9 +2537,33 @@ public final class InstanceBackups {
         for (BackupManifest.VolumeDeclaration declared : manifest.notKept()) {
             InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, declared.name(),
                 declared.containerPath(), declared.quotaBytes(), declared.exclusive(), declared.inPlace(), false,
-                sourceFolders.get(declared.name()), declared.area());
+                sourceFolders.get(declared.name()), declared.area(), false);
             InstanceVolumes.markManaged(landed.row(), declared.managed());
             placed.add(landed.said());
+        }
+        for (BackupManifest.WriteOnceEntry entry : manifest.writeOnce()) {
+            BackupManifest.VolumeDeclaration declared = entry.declaration();
+            InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, declared.name(),
+                declared.containerPath(), declared.quotaBytes(), declared.exclusive(), declared.inPlace(), true,
+                sourceFolders.get(declared.name()), declared.area(), true);
+            InstanceVolumes.markManaged(landed.row(), declared.managed());
+            placed.add(landed.said());
+        }
+        if (!manifest.writeOnce().isEmpty()) {
+            // Their files before its start, beside nothing of the app's yet.
+            List<String> filled;
+            try (WriteOnceFolders.Held lists = WriteOnceFolders.require(manifest, backupId == null ? null
+                    : Models.get(InstanceBackupModel.class).findById(backupId), null)) {
+                lists.fillNew(newId);
+                filled = lists.names();
+            } catch (IOException unread) {
+                throw HohenheimViolations.instanceRefusal("instance_restore_failed", record, unread);
+            }
+            Integer runsAs = application ? ApplicationKind.runUserOf(record) : null;
+            if (runsAs != null) {
+                InstanceVolumes.renumberAll(newId, HostModel.nameOf(record.get(InstanceModel.HOST_ID)), filled, runsAs);
+            }
+            InstanceVolumes.markFilled(newId, filled);
         }
         // A container backed up while its volumes were named volumes lands on host folders: its daemon tars are
         // unpacked into them through the container (restorePayload), as the named volumes once were.
@@ -2514,7 +2578,7 @@ public final class InstanceBackups {
                     if (!declaredAbove.contains(volume.name())) {
                         InstanceVolumes.Landed landed = InstanceVolumes.declareLanded(newId, volume.name(),
                             volume.containerPath(), volume.quotaBytes(), volume.exclusive(), volume.inPlace(), true,
-                            sourceFolders.get(volume.name()), volume.area());
+                            sourceFolders.get(volume.name()), volume.area(), false);
                         InstanceVolumes.markManaged(landed.row(), volume.managed());
                         placed.add(landed.said());
                     }
@@ -3089,6 +3153,7 @@ public final class InstanceBackups {
         InstanceVolumes.requireRestorableInPlace(resolved.row(), serverName);
         Path staging = restoreStaging(backup, target, RESTORE_IN_PLACE_STAGING_PREFIX, UtcStamp.now());
         BackupArchive.Pinned pinned = null;
+        WriteOnceFolders.Held lists = null;
         try {
             VolumeSnapshotSupport support = machine == null ? InstanceSnapshots.requireSupport(resolved) : null;
             Map<String, String> volumes = machine == null ? InstanceSnapshots.logicalVolumes(resolved) : Map.of();
@@ -3129,7 +3194,9 @@ public final class InstanceBackups {
                     .withArg("kind", kind));
             }
             resolved.requireImage();
-            List<BackupManifest.HostVolumeEntry> chosen = chosenFolders(manifest, folder);
+            lists = WriteOnceFolders.require(manifest, backup, folder);
+            boolean listsOnly = folder != null && !lists.names().isEmpty();
+            List<BackupManifest.HostVolumeEntry> chosen = listsOnly ? List.of() : chosenFolders(manifest, folder);
             Set<String> carried = new LinkedHashSet<>();
             Set<String> held;
             if (machine == null) {
@@ -3237,6 +3304,8 @@ public final class InstanceBackups {
 
             // -- the fresh backup FIRST: its capture and archive are gone before the restore stages its own --------
             int before = backupNow(instanceId, false);
+            // Only added to: what the archive's folders name is there before they are put back.
+            lists.putBack(instanceId);
             if (guest) {
                 return replaceGuestFromRepository(Objects.requireNonNull(repository), instanceId, serverName,
                     Objects.requireNonNull(machine), manifest, unpacked.keySet(), before, backupId, swapWay);
@@ -3312,6 +3381,9 @@ public final class InstanceBackups {
             return new InPlace(before, live.running(), null, List.of(), null, List.copyOf(notRestored), List.of(),
                 List.of());
         } finally {
+            if (lists != null) {
+                lists.close();
+            }
             if (pinned != null) {
                 pinned.close();
             }
@@ -3776,13 +3848,15 @@ public final class InstanceBackups {
         int backupId = backup.get(InstanceBackupModel.ID);
         int instanceId = app.get(InstanceModel.ID);
         String kind = app.get(InstanceModel.KIND);
-        if (InstanceBackupModel.foldersOf(backup).isEmpty() && InstanceBackupModel.hostVolumesOf(backup).isEmpty()) {
+        if (InstanceBackupModel.foldersOf(backup).isEmpty() && InstanceBackupModel.hostVolumesOf(backup).isEmpty()
+                && InstanceBackupModel.writeOnceOf(backup).isEmpty()) {
             throw unsupportedInPlace(backupId, "its instance is a " + kind + " and it carries none of its folders as"
                 + " a restore in place lays them");
         }
         String serverName = HostModel.nameOf(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
         Path staging = restoreStaging(backup, target, RESTORE_IN_PLACE_STAGING_PREFIX, UtcStamp.now());
         BackupArchive.Pinned pinned = null;
+        WriteOnceFolders.Held lists = null;
         try {
             BorgRestores.Opened repository = null;
             BackupManifest manifest;
@@ -3812,10 +3886,13 @@ public final class InstanceBackups {
                 }
                 manifest = pinned.checked().manifest();
             }
-            if (!kind.equals(manifest.kind()) || (manifest.folders().isEmpty() && manifest.hostVolumes().isEmpty())) {
+            if (!kind.equals(manifest.kind()) || (manifest.folders().isEmpty() && manifest.hostVolumes().isEmpty()
+                    && manifest.writeOnce().isEmpty())) {
                 throw unsupportedInPlace(backupId, "its archive carries no folder of the " + kind);
             }
-            List<BackupManifest.HostVolumeEntry> chosen = chosenFolders(manifest, folder);
+            lists = WriteOnceFolders.require(manifest, backup, folder);
+            boolean listsOnly = folder != null && !lists.names().isEmpty();
+            List<BackupManifest.HostVolumeEntry> chosen = listsOnly ? List.of() : chosenFolders(manifest, folder);
             // The folders the app owns go back with a whole restore, each fetched beside it first; one folder alone
             // leaves them standing.
             List<BackupManifest.FolderEntry> owned = new ArrayList<>(folder != null ? List.of() : manifest.folders());
@@ -3836,7 +3913,7 @@ public final class InstanceBackups {
                 }
                 unpacked.put(volume.declaration().name(), volume.payload().size());
             }
-            if (unpacked.isEmpty() && owned.isEmpty()) {
+            if (unpacked.isEmpty() && owned.isEmpty() && lists.names().isEmpty()) {
                 throw unsupportedInPlace(backupId, "it puts back no folder of the " + kind + " from this archive");
             }
             if (!unpacked.isEmpty()) {
@@ -3851,6 +3928,8 @@ public final class InstanceBackups {
             checked.run();
 
             int before = backupNow(instanceId, false);
+            // Only added to: what the archive's folders name is there before they are put back.
+            lists.putBack(instanceId);
             // The second read of the pinned copy, opened at its first fill; a Borg backup's folders come from Borg.
             BackupArchive.Cursor cursor = pinned == null ? null : pinned.cursor(BackupKeys.of(keyring()));
             Map<String, String> keptEntries = BackupArchive.hostVolumeEntries(manifest);
@@ -3959,6 +4038,9 @@ public final class InstanceBackups {
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
+            if (lists != null) {
+                lists.close();
+            }
             if (pinned != null) {
                 pinned.close();
             }
@@ -4274,6 +4356,7 @@ public final class InstanceBackups {
             return;
         }
         LEDGER.delete(backup);
+        WriteOnceFolders.forget(backup, null);
     }
 
     /**
@@ -4304,7 +4387,11 @@ public final class InstanceBackups {
         }
         RETENTION.sweep(instanceId, null,
             repositories.isEmpty() ? null : InstanceBackupModel.TARGET_ID.notIn(repositories),
-            old -> LEDGER.delete(old, currentTargetId, currentTarget));
+            old -> {
+                LEDGER.delete(old, currentTargetId, currentTarget);
+                WriteOnceFolders.forget(old, Objects.equals(old.get(InstanceBackupModel.TARGET_ID), currentTargetId)
+                    ? currentTarget : null);
+            });
     }
 
     /** The instance backup ledger's columns, for the boot settle and the delete. */
@@ -5330,7 +5417,7 @@ public final class InstanceBackups {
     }
 
     /** @return a declared folder as a manifest carries it */
-    private static BackupManifest.@NonNull VolumeDeclaration declarationOf(@NonNull Row volume) {
+    static BackupManifest.@NonNull VolumeDeclaration declarationOf(@NonNull Row volume) {
         return new BackupManifest.VolumeDeclaration(volume.get(InstanceVolumeModel.NAME),
             volume.get(InstanceVolumeModel.CONTAINER_PATH), volume.get(InstanceVolumeModel.QUOTA_BYTES),
             Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
@@ -5354,7 +5441,8 @@ public final class InstanceBackups {
      *         owning folders carries them, which only a build reading {@link BackupManifest#VERSION_FOLDERS} reads
      */
     public static int manifestFormatOf(int appId) {
-        return BackupManifest.writtenAs(!Models.get(SharedFolderModel.class).findOwnedBy(List.of(appId)).isEmpty());
+        return !InstanceVolumes.writeOnceFor(appId).isEmpty() ? BackupManifest.VERSION_WRITE_ONCE
+            : BackupManifest.writtenAs(!Models.get(SharedFolderModel.class).findOwnedBy(List.of(appId)).isEmpty());
     }
 
     /**

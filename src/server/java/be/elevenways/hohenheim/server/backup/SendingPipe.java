@@ -22,7 +22,7 @@ import java.util.Objects;
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-final class SendingPipe {
+public final class SendingPipe {
 
     private final byte @NonNull [] buffer;
     private int from;
@@ -31,7 +31,7 @@ final class SendingPipe {
     private boolean readerGone;
     private @Nullable Throwable failure;
 
-    SendingPipe(int capacity) {
+    public SendingPipe(int capacity) {
         this.buffer = new byte[capacity];
     }
 
@@ -44,7 +44,7 @@ final class SendingPipe {
     }
 
     /** @return the writing end; closing it ends nothing */
-    @NonNull OutputStream sink() {
+    public @NonNull OutputStream sink() {
         return new OutputStream() {
             @Override
             public void write(int one) throws IOException {
@@ -59,7 +59,7 @@ final class SendingPipe {
     }
 
     /** @return the reading end, which ends only once {@link #finish} was called */
-    @NonNull InputStream source() {
+    public @NonNull InputStream source() {
         return new BulkInputStream() {
             @Override
             public int read(byte @NonNull [] target, int offset, int length) throws IOException {
@@ -69,19 +69,19 @@ final class SendingPipe {
     }
 
     /** Everything was written: the reader finds its end after what the buffer still holds. */
-    synchronized void finish() {
+    public synchronized void finish() {
         this.finished = true;
         this.notifyAll();
     }
 
     /** The writer failed: the reader's next read fails, whatever the buffer still holds. */
-    synchronized void fail(@NonNull Throwable why) {
+    public synchronized void fail(@NonNull Throwable why) {
         this.failure = Objects.requireNonNull(why, "why");
         this.notifyAll();
     }
 
     /** The reader ended, however it did: a writer waiting for room, or writing later, is refused. */
-    synchronized void readerEnded() {
+    public synchronized void readerEnded() {
         this.readerGone = true;
         this.notifyAll();
     }

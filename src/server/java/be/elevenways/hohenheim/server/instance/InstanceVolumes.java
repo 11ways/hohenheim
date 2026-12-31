@@ -375,16 +375,32 @@ public final class InstanceVolumes {
         return !Boolean.FALSE.equals(volume.get(InstanceVolumeModel.KEPT));
     }
 
+    /** @return whether the folder's files never change once written ({@link InstanceVolumeModel#WRITE_ONCE}) */
+    public static boolean writeOnce(@NonNull Row volume) {
+        return Boolean.TRUE.equals(volume.get(InstanceVolumeModel.WRITE_ONCE));
+    }
+
+    /** @return the owner's kept folders whose files never change once written, name-ordered ({@link WriteOnceFolders}) */
+    public static @NonNull List<Row> writeOnceFor(int instanceId) {
+        return declaredFor(instanceId).stream().filter(volume -> kept(volume) && writeOnce(volume)).toList();
+    }
+
+    /** @return whether a copy of the folder at an instant is what keeps its files: kept, and not write-once */
+    static boolean heldByCopies(@NonNull Row volume) {
+        return kept(volume) && !writeOnce(volume);
+    }
+
     /**
-     * THE folders whose files an act that keeps them reads: a release's snapshot, an app snapshot, a backup, a move, a
-     * copy. A folder that is not kept is left out of each, its declaration carried where one travels.
+     * THE folders whose files an act that keeps them reads at an instant: a release's snapshot, an app snapshot, a
+     * backup's archive, a copy. A folder that is not kept is left out of each, its declaration carried where one
+     * travels; so is one whose files never change, which its backup sends by itself ({@link WriteOnceFolders}).
      *
-     * @return the owner's declared folders that are kept, name-ordered
+     * @return the owner's declared folders held by copies, name-ordered
      */
     public static @NonNull List<Row> keptFor(int instanceId) {
         List<Row> kept = new ArrayList<>();
         for (Row volume : declaredFor(instanceId)) {
-            if (kept(volume)) {
+            if (heldByCopies(volume)) {
                 kept.add(volume);
             }
         }
@@ -511,7 +527,7 @@ public final class InstanceVolumes {
                                        boolean exclusive, @Nullable Boolean inPlace,
                                        @Nullable Long reviewedVersion) {
         return declare(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, null, false,
-            null, null);
+            null, null, null);
     }
 
     /**
@@ -522,12 +538,14 @@ public final class InstanceVolumes {
      *                   the stored one
      * @param kept       whether its files are kept, its caller having judged the change ({@link #keptOf}); null keeps
      *                   the stored fact (a new volume: kept)
+     * @param writeOnce  whether its files never change once written; null keeps the stored fact (a new volume: not)
      */
     private static @NonNull Row declare(int instanceId, @NonNull String name,
                                         @NonNull String containerPath, @Nullable Long quotaBytes,
                                         boolean exclusive, @Nullable Boolean inPlace,
                                         @Nullable Long reviewedVersion, StorageAreas.@Nullable Area area,
-                                        boolean ownerGiven, @Nullable Owner owner, @Nullable Boolean kept) {
+                                        boolean ownerGiven, @Nullable Owner owner, @Nullable Boolean kept,
+                                        @Nullable Boolean writeOnce) {
         requirePlainName(name);
         InstanceVolumeModel model = Models.get(InstanceVolumeModel.class);
         Row volume = declaredNamed(instanceId, name);
@@ -552,6 +570,9 @@ public final class InstanceVolumes {
             volume.set(InstanceVolumeModel.KEPT, kept);
         } else if (volume.get(InstanceVolumeModel.ID) == null) {
             volume.set(InstanceVolumeModel.KEPT, true);
+        }
+        if (writeOnce != null) {
+            volume.set(InstanceVolumeModel.WRITE_ONCE, writeOnce);
         }
         if (ownerGiven) {
             volume.set(InstanceVolumeModel.OWNER_UID, owner == null ? null : owner.uid());
@@ -600,7 +621,7 @@ public final class InstanceVolumes {
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, false,
-            null, null, null, null, false);
+            null, null, null, null, false, null);
     }
 
     /**
@@ -637,7 +658,7 @@ public final class InstanceVolumes {
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
                                              @Nullable Owner owner, @Nullable String area) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, true,
-            owner, null, area, null, false);
+            owner, null, area, null, false, null);
     }
 
     /**
@@ -649,7 +670,7 @@ public final class InstanceVolumes {
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
                                              @Nullable Owner owner, @Nullable String area, @Nullable Boolean kept) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, owner,
-            area, kept, false);
+            area, kept, false, null);
     }
 
     /**
@@ -658,6 +679,8 @@ public final class InstanceVolumes {
      *
      * @param kept         whether its files are kept; null keeps the stored fact (a new volume: kept)
      * @param keptDropped  whether the caller confirmed that a kept folder asked not to be kept becomes so
+     * @param writeOnce    whether its files never change once written, which asks no instant snapshot of its area; null
+     *                     keeps the stored fact (a new volume: not)
      * @throws Violations {@code volume_kept_confirm} for a kept folder asked not to be kept unconfirmed, {@code
      *                    volume_kept_needs_snapshots} ({@link #requireKeepable}) for a folder made, or made kept, on an
      *                    area its owner's releases cannot snapshot, before anything is made or changed
@@ -666,9 +689,9 @@ public final class InstanceVolumes {
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
                                              @Nullable Owner owner, @Nullable String area, @Nullable Boolean kept,
-                                             boolean keptDropped) {
+                                             boolean keptDropped, @Nullable Boolean writeOnce) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, true,
-            owner, null, area, kept, keptDropped);
+            owner, null, area, kept, keptDropped, writeOnce);
     }
 
     /**
@@ -681,7 +704,7 @@ public final class InstanceVolumes {
     public static @NonNull Row declareOnDrive(int instanceId, @NonNull String name, @NonNull String containerPath,
                                               StorageAreas.@NonNull Area drive) {
         return declareOnHost(instanceId, name, containerPath, null, false, null, null, true, null, drive, null, null,
-            false);
+            false, null);
     }
 
     /**
@@ -694,7 +717,8 @@ public final class InstanceVolumes {
                                               @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
                                               boolean ownerGiven, @Nullable Owner asked,
                                               StorageAreas.@Nullable Area on, @Nullable String areaAsked,
-                                              @Nullable Boolean keptAsked, boolean keptDropped) {
+                                              @Nullable Boolean keptAsked, boolean keptDropped,
+                                              @Nullable Boolean writeOnceAsked) {
         requirePlainName(name);
         Row ownerRow = Models.get(InstanceModel.class).findById(instanceId);
         String serverName = HostModel.canonicalNameOf(ownerRow == null ? null : ownerRow.get(InstanceModel.HOST_ID));
@@ -731,9 +755,10 @@ public final class InstanceVolumes {
                 HohenheimMicrocopy.VIOLATIONS.of("volume_area_unusable").withArg("name", name)
                     .withArg("area", named.words()).withArg("kind", named.kind().label()));
         }
-        // Made, or made kept: a kept folder its owner's releases cannot snapshot is refused before anything is made.
-        if (stored == null || (!kept(stored) && keeps)) {
-            requireKeepable(handler, server, area, name, keeps);
+        boolean snapshots = keeps && !(writeOnceAsked != null ? writeOnceAsked : stored != null && writeOnce(stored));
+        // Made, or made one copies hold: refused before anything is made where its owner's releases cannot snapshot it.
+        if (stored == null || (!heldByCopies(stored) && snapshots)) {
+            requireKeepable(handler, server, area, name, snapshots);
         }
         String hostPath = pathOn(area, instanceId, name);
         if (marked) {
@@ -749,14 +774,14 @@ public final class InstanceVolumes {
                 owner.give(operations, hostPath);
             }
             return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null, area, ownerGiven,
-                owner, keeps);
+                owner, keeps, writeOnceAsked);
         }
         Long held = stored == null ? null : stored.get(InstanceVolumeModel.QUOTA_BYTES);
         if (stored != null) {
             requireLimitAboveUsed(operations, hostPath, name, quotaBytes, held);
         }
         Row saved = declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, reviewedVersion, null,
-            ownerGiven, owner, keeps);
+            ownerGiven, owner, keeps, writeOnceAsked);
         boolean made = materialize(operations, hostPath, quotaBytes,
             !Objects.equals(limitOf(quotaBytes), limitOf(held)), ownerUid, owner, written, name, server);
         if ((quotaBytes == null || quotaBytes <= 0) && held != null && held > 0) {
@@ -931,11 +956,13 @@ public final class InstanceVolumes {
         if (area != null) {
             // A folder not kept asks nothing of its area: no snapshot of it is ever taken.
             said = HohenheimMicrocopy.STORAGE_AREA.of("volume_read_on").withArg("read", said)
-                .withArg("where", kept ? StorageAreas.words(area, server,
+                .withArg("where", heldByCopies(volume) ? StorageAreas.words(area, server,
                     needOf(volume.get(InstanceVolumeModel.INSTANCE_ID))) : StorageAreas.onWords(area));
         }
         if (!kept) {
             said = HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_not_kept").withArg("read", said);
+        } else if (writeOnce(volume)) {
+            said = HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_write_once").withArg("read", said);
         }
         // Who its folder itself is given to, where its declaration names one; a folder left as made says nothing.
         Owner owner = Owner.of(volume);
@@ -1761,7 +1788,7 @@ public final class InstanceVolumes {
     /** @return the first kept one of an owner's folders whose area takes no instant snapshot, null when all do */
     static @Nullable CopiedFolder firstCopied(@NonNull Collection<Row> volumes, @NonNull Row server) {
         for (Row volume : volumes) {
-            if (kept(volume)) {
+            if (heldByCopies(volume)) {
                 StorageAreas.Area area = StorageAreas.ofVolume(volume, server);
                 if (!area.kind().supportsSnapshot()) {
                     return new CopiedFolder(String.valueOf((Object) volume.get(InstanceVolumeModel.NAME)), area);
@@ -2980,7 +3007,7 @@ public final class InstanceVolumes {
     public static @NonNull Landed declareLanded(int instanceId, @NonNull String name, @NonNull String containerPath,
                                                 @Nullable Long quotaBytes, boolean exclusive,
                                                 @Nullable Boolean inPlace, boolean kept, @Nullable Row source) {
-        return declareLanded(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, kept, source, null);
+        return declareLanded(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, kept, source, null, false);
     }
 
     /**
@@ -2995,7 +3022,7 @@ public final class InstanceVolumes {
     public static @NonNull Landed declareLanded(int instanceId, @NonNull String name, @NonNull String containerPath,
                                                 @Nullable Long quotaBytes, boolean exclusive,
                                                 @Nullable Boolean inPlace, boolean kept, @Nullable Row source,
-                                                @Nullable String carried) {
+                                                @Nullable String carried, boolean writeOnce) {
         Row server = serverOfOwner(instanceId);
         Row sourceServer = source == null ? null : serverOfOwner(source.get(InstanceVolumeModel.INSTANCE_ID));
         StorageAreas.Area had = sourceServer == null ? null : StorageAreas.ofVolume(Objects.requireNonNull(source),
@@ -3010,7 +3037,7 @@ public final class InstanceVolumes {
                 here = had != null && had.first() ? StorageAreas.first(server)
                     : StorageAreas.carriedNamed(server, wanted);
             }
-            if (here != null && (!kept || needOf(instanceId).satisfiedBy(here.kind()))) {
+            if (here != null && (!kept || writeOnce || needOf(instanceId).satisfiedBy(here.kind()))) {
                 area = here;
             } else {
                 area = placementFor(instanceId, server);
@@ -3021,7 +3048,7 @@ public final class InstanceVolumes {
             }
         }
         return new Landed(declare(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, null, area, false,
-            null, kept), said);
+            null, kept, writeOnce), said);
     }
 
     /** @return the carried name of the area a declared folder lies on, on its owner's server; null for none */

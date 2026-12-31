@@ -1784,6 +1784,9 @@ class InstanceBackupsTest {
                             InstanceVolumes.hostPathOrPlacement(remade, "cache")).resolve("transcode.part"))
                         .as("step 7: and empty").doesNotExist();
 
+                    // 7b. A folder whose files never change, sent beside the archive, new files alone.
+                    writeOnceSteps(backups, liveId, spareId, targetId, target, storage, hostName, restored);
+
                     // 8. (LE9) A folder its app keeps on another area of its server, the heavy writer's slow disposable
                     //    one: a restore as a new app on that server puts it back there, beside a kept folder placed as
                     //    its kind asks; restored on a server without that area, it goes where a new folder goes and the
@@ -3813,5 +3816,88 @@ class InstanceBackupsTest {
 
     private static int instanceRecord(String name, int serverId) {
         return BackupLaneFixture.instanceRecord(name, serverId);
+    }
+
+    /** Step 7b of the journey above, on the same app. */
+    private static void writeOnceSteps(@NonNull InstanceBackups backups, int liveId, int spareId, int targetId,
+                                       @NonNull StorageAdapter target, @NonNull FakeHostVolumes storage,
+                                       @NonNull String hostName, @NonNull List<Integer> restored) {
+        try {
+            // 7b. A folder whose files never change: its files are sent beside the archive, which names their list, and
+            //     the next backup sends the new ones alone.
+            Row photos = InstanceVolumes.declare(liveId, "photos", "/photos", null, false);
+            photos.set(InstanceVolumeModel.WRITE_ONCE, true);
+            Models.get(InstanceVolumeModel.class).save(photos);
+            InstanceVolumes.mountsFor(liveId, hostName, null);
+            Path album = storage.directoryOf(hostName, InstanceVolumes.hostPathFor(liveId, "photos"));
+            write(album.resolve("2026/12/aa11"), "first photo");
+            write(album.resolve("2026/12/bb22"), "other photo");
+            write(album.resolve("empty"), "");
+            int firstPhotos = backups.backupNow(liveId, targetId, target);
+            write(album.resolve("2026/12/cc33"), "third photo");
+            int secondPhotos = backups.backupNow(liveId, targetId, target);
+            assertThat(List.of(photosSent(firstPhotos), photosSent(secondPhotos)))
+                .as("step 7b: THE ASSERTION, files held, sent, gone and changed of each night")
+                .containsExactly("3 3 0 0", "4 1 0 0");
+            assertThat(InstanceBackupModel.notKeptOf(Models.get(InstanceBackupModel.class)
+                .findById(secondPhotos))).as("step 7b: photos is not said to be left out")
+                .containsExactly("cache");
+            //     A file changed and one gone after all are counted, and the backup before still holds both: a
+            //     restore in place puts back what is missing or differs and leaves the later file.
+            write(album.resolve("2026/12/aa11"), "first photo, retouched");
+            Files.delete(album.resolve("2026/12/bb22"));
+            write(album.resolve("2026/12/dd44"), "fourth photo");
+            assertThat(photosSent(backups.backupNow(liveId, targetId, target)))
+                .as("step 7b: THE ASSERTION, one gone and one changed are said").isEqualTo("4 2 1 1");
+            backups.restoreInPlace(secondPhotos, "photos", () -> { });
+            assertThat(List.of(Files.readString(album.resolve("2026/12/aa11")),
+                    Files.readString(album.resolve("2026/12/bb22")),
+                    Files.readString(album.resolve("2026/12/dd44"))))
+                .as("step 7b: THE ASSERTION, put back beside the later file")
+                .containsExactly("first photo", "other photo", "fourth photo");
+            //     A restore as a new app brings the photos of that night with it, the mark too.
+            int withPhotos = backups.restoreToNew(secondPhotos, "hv-photos", spareId).instanceId();
+            restored.add(withPhotos);
+            Path album2 = storage.directoryOf("backup-volume-spare",
+                InstanceVolumes.hostPathOrPlacement(withPhotos, "photos"));
+            assertThat(List.of(Files.readString(album2.resolve("2026/12/aa11")),
+                    Files.readString(album2.resolve("2026/12/cc33")),
+                    Files.exists(album2.resolve("2026/12/dd44")), Files.size(album2.resolve("empty")),
+                    InstanceVolumes.writeOnceFor(withPhotos).size()))
+                .as("step 7b: THE ASSERTION, the photos of that backup and no later one")
+                .containsExactly("first photo", "third photo", false, 0L, 1);
+            //     A move and a copy would lose them: refused in words. One object missing refuses the restore.
+            assertThat(Objects.requireNonNull(InstanceBackups.moveRefusal(Models.get(InstanceModel.class)
+                .findById(liveId))).key()).as("step 7b: no move without them")
+                .isEqualTo("volume_write_once_move");
+            String photoList = String.valueOf(InstanceBackupModel.writeOnceOf(Models.get(
+                InstanceBackupModel.class).findById(secondPhotos)).getFirst().get("key"));
+            String objects = photoList.substring(0, photoList.lastIndexOf("/lists/")) + "/objects/";
+            int held = target.list(objects).size();
+            write(album.resolve("a-link-stands-here"), "x");
+            Files.delete(album.resolve("a-link-stands-here"));
+            Files.createSymbolicLink(album.resolve("a-link-stands-here"), Path.of("empty"));
+            assertThat(catchThrowable(() -> backups.backupNow(liveId, targetId, target)))
+                .as("step 7b: a link is no file it can hold: refused, never left out unsaid")
+                .isInstanceOf(Violations.class);
+            Files.delete(album.resolve("a-link-stands-here"));
+            assertThat(target.list(objects)).as("step 7b: and a failed backup takes nothing away").hasSize(held);
+            target.delete(target.list(objects).iterator().next());
+            assertThat(catchThrowable(() -> {
+                backups.restoreInPlace(firstPhotos, "photos", () -> { });
+                backups.restoreInPlace(secondPhotos, "photos", () -> { });
+            })).as("step 7b: THE ASSERTION, a missing object refuses the restore naming its file").isNotNull();
+            Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(liveId))
+                .where(InstanceVolumeModel.NAME.eq("photos")).delete();
+        } catch (IOException unexpected) {
+            throw new UncheckedIOException(unexpected);
+        }
+    }
+
+    /** @return the files a backup holds of its write-once folder, those it sent, and those gone and changed */
+    private static @NonNull String photosSent(int backupId) {
+        Map<String, Object> folder = InstanceBackupModel.writeOnceOf(Models.get(InstanceBackupModel.class)
+            .findById(backupId)).getFirst();
+        return folder.get("files") + " " + folder.get("sent") + " " + folder.get("gone") + " " + folder.get("changed");
     }
 }

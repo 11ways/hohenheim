@@ -187,6 +187,8 @@ public enum NotificationEvents {
     BACKUP_OVERDUE("backup_overdue"),
     /** CheckBackupsDue raises this when an app or a database it told overdue has a complete backup again. */
     BACKUP_ON_TIME("backup_on_time"),
+    /** A backup raises this when files changed or went in a folder declared to have none that ever do (WriteOnceFolders). */
+    WRITE_ONCE_DIFFERS("write_once_differs"),
     /** BorgChecks raises this ONCE when a check of a Borg repository finds damage. */
     REPOSITORY_DAMAGED("repository_damaged"),
     /** BorgChecks raises this when a check of a repository it told damaged finds it sound again. */

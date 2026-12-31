@@ -162,7 +162,7 @@ public final class ReleaseCopies {
     public static @NonNull Swept sweep() {
         Set<Integer> owners = new TreeSet<>();
         for (Row volume : Models.get(InstanceVolumeModel.class).find().all()) {
-            if (InstanceVolumes.kept(volume) && volume.get(InstanceVolumeModel.INSTANCE_ID) instanceof Integer id) {
+            if (InstanceVolumes.heldByCopies(volume) && volume.get(InstanceVolumeModel.INSTANCE_ID) instanceof Integer id) {
                 owners.add(id);
             }
         }

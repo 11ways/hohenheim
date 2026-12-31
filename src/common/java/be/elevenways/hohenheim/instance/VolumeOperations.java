@@ -66,7 +66,7 @@ public final class VolumeOperations {
         .add(InstanceVolumeModel.NAME).add(InstanceVolumeModel.CONTAINER_PATH)
         .add(QUOTA_MB).add(InstanceVolumeModel.EXCLUSIVE).add(InstanceVolumeModel.IN_PLACE)
         .add(InstanceVolumeModel.OWNER_UID).add(InstanceVolumeModel.OWNER_GID).add(PLACED_ON)
-        .add(InstanceVolumeModel.KEPT).add(NOT_KEPT_CONFIRMED).build();
+        .add(InstanceVolumeModel.KEPT).add(NOT_KEPT_CONFIRMED).add(InstanceVolumeModel.WRITE_ONCE).build();
 
     /**
      * @param in_place  whether its files are overwritten in place; fixed once the volume is declared
@@ -75,12 +75,13 @@ public final class VolumeOperations {
      * @param area      the storage area a new volume's folder is made on, by name or mount point; null for its place
      * @param kept      whether its files are kept; null keeps the stored fact (a new volume: kept)
      * @param confirm_not_kept whether the caller confirmed that a kept folder asked not to be kept becomes so
+     * @param write_once whether its files never change once written; null keeps the stored fact (a new volume: not)
      */
     public record Declaration(@Nullable Integer instance_id, @Nullable String name,
                               @Nullable String container_path, @Nullable Integer size_limit_mb,
                               @Nullable Boolean exclusive, @Nullable Boolean in_place,
                               @Nullable Integer owner_uid, @Nullable Integer owner_gid, @Nullable String area,
-                              @Nullable Boolean kept, boolean confirm_not_kept) {}
+                              @Nullable Boolean kept, boolean confirm_not_kept, @Nullable Boolean write_once) {}
 
     private static final OperationInput<Declaration> INPUT = OperationInput.of(FORM, Declaration.class,
         values -> new Declaration(values.get(InstanceVolumeModel.INSTANCE_ID), values.get(InstanceVolumeModel.NAME),
@@ -88,7 +89,7 @@ public final class VolumeOperations {
             values.get(InstanceVolumeModel.EXCLUSIVE), values.get(InstanceVolumeModel.IN_PLACE),
             values.get(InstanceVolumeModel.OWNER_UID), values.get(InstanceVolumeModel.OWNER_GID),
             values.get(PLACED_ON), values.get(InstanceVolumeModel.KEPT),
-            Boolean.TRUE.equals(values.get(NOT_KEPT_CONFIRMED))));
+            Boolean.TRUE.equals(values.get(NOT_KEPT_CONFIRMED)), values.get(InstanceVolumeModel.WRITE_ONCE)));
     private static final SubjectType<Row> SUBJECT = SubjectType.record(InstanceVolumeModel.REF);
     public static final Operation<Void, Declaration, Integer> CREATE =
             Operation.declare(HohenheimIds.id("declare_volume"))

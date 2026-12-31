@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.ports.PortLedger;
@@ -1214,6 +1215,12 @@ public final class ReleaseEngine {
                 : "kept as snapshot " + code + " for at most "
                     + ReleaseCopies.KEPT_FOR.toDays() + " days, and only while among the "
                     + ReleaseCopies.KEPT_NEWEST + " newest releases' copies");
+        }
+        List<Row> neverChanging = InstanceVolumes.writeOnceFor(applicationId);
+        if (!neverChanging.isEmpty()) {
+            step(op, "files that never change, so in no snapshot and left as they are: " + String.join(", ",
+                neverChanging.stream().map(folder -> String.valueOf((Object) folder.get(InstanceVolumeModel.NAME)))
+                    .toList()));
         }
         List<String> notKept = InstanceVolumes.notKeptNames(applicationId);
         if (!notKept.isEmpty()) {

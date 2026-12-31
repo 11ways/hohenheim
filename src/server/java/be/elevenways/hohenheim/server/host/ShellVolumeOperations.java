@@ -246,6 +246,45 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
         return counted.count();
     }
 
+    /** The helper's volume-fixed arm, or for a root shell its commands themselves. */
+    private @NonNull String files(@NonNull String hostPath, @NonNull String legacy, @NonNull String... args) {
+        List<String> all = new ArrayList<>(List.of(hostPath));
+        all.addAll(List.of(args));
+        return this.shell.elevated() ? "cd -P -- " + HostShell.quote(hostPath) + " && " + legacy
+            : PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.VOLUME_FIXED, all.toArray(new String[0]));
+    }
+
+    @Override
+    public void listFiles(@NonNull String hostPath, @NonNull OutputStream sink, long maxBytes) {
+        HostShell.Result result = this.shell.runReading(files(hostPath,
+            "find . -xdev -ignore_readdir_race -printf '%y\\t%s\\t%T@\\t%C@\\t%U:%G:%m\\t%p\\0'", "list"),
+            sink, maxBytes, HostShell.PAYLOAD_TIMEOUT_SECONDS);
+        if (!result.ok()) {
+            throw failure("volume_files_unread", hostPath, result.text());
+        }
+    }
+
+    @Override
+    public void readFiles(@NonNull String hostPath, long changedSince, @NonNull OutputStream sink) {
+        HostShell.Result result = this.shell.runReading(files(hostPath, "{ tar --numeric-owner --one-file-system"
+            + " --newer=@" + changedSince + " -cf - . || [ $? -eq 1 ]; }", "read", String.valueOf(changedSince)),
+            sink, Long.MAX_VALUE, HostShell.PAYLOAD_TIMEOUT_SECONDS);
+        if (!result.ok()) {
+            throw failure("volume_files_unread", hostPath, result.text());
+        }
+    }
+
+    @Override
+    public void addFiles(@NonNull String hostPath, @NonNull InputStream tar) {
+        HostShell.Result result = this.shell.runFeeding(files(hostPath, "[ \"$(stat -c %u .)\" -gt 0 ]"
+            + " && [ -z \"$(find . -xdev -type l -print -quit)\" ] && setpriv --reuid=\"$(stat -c %u .)\""
+            + " --regid=\"$(stat -c %g .)\" --clear-groups -- tar --no-same-owner -xpf -", "add"), tar,
+            HostShell.PAYLOAD_TIMEOUT_SECONDS);
+        if (!result.ok()) {
+            throw failure("volume_restore_failed", hostPath, result.text());
+        }
+    }
+
     /**
      * AIDEV-NOTE: only into an empty folder, a root shell's commands too: GNU tar 1.35 writes through a directory link
      * standing in the target (measured on Daystrom 2026-12-08), every caller makes its target fresh, and a listing

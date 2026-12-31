@@ -92,6 +92,10 @@ public final class InstanceCopies {
         if (computer != null) {
             throw Violations.ofForm(computer);
         }
+        Microcopy beside = WriteOnceFolders.refusal(row, "volume_write_once_copy");
+        if (beside != null) {
+            throw Violations.ofForm(beside);
+        }
         InstanceOperationGuard.requireOperable(row);
         String sourceName = String.valueOf((Object) row.get(InstanceModel.NAME));
         if (!(source.runtime() instanceof NativeSnapshotSupport machine)) {
