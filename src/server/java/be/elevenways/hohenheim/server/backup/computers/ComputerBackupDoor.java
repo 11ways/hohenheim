@@ -84,8 +84,13 @@ public final class ComputerBackupDoor implements SshService {
             }
         }
 
-        /** Nobody ever gave it to a place. */
-        record Unknown() implements Offered {}
+        /**
+         * Nobody ever gave it to a place.
+         *
+         * @param password    whether a password was tried, which this door never takes
+         * @param namesNobody whether the login name is none of this door's either
+         */
+        record Unknown(boolean password, boolean namesNobody) implements Offered {}
     }
 
     @Override
@@ -95,13 +100,13 @@ public final class ComputerBackupDoor implements SshService {
 
     @Override
     public boolean password(@NonNull SshPeer peer, @NonNull String loginName, @NonNull String password) {
-        peer.attach(new Offered.Unknown());
+        peer.attach(new Offered.Unknown(true, !this.claims(loginName)));
         return false;
     }
 
     @Override
     public boolean key(@NonNull SshPeer peer, @NonNull String loginName, @NonNull SshOfferedKey key) {
-        Offered offered = this.claims(loginName) ? judge(key.fingerprint()) : new Offered.Unknown();
+        Offered offered = this.claims(loginName) ? judge(key.fingerprint()) : new Offered.Unknown(false, true);
         peer.attach(offered);
         return !(offered instanceof Offered.Unknown);
     }
@@ -110,13 +115,13 @@ public final class ComputerBackupDoor implements SshService {
         SshKeys.BoundLogin login = SshKeys.signInBound(fingerprint);
         if (login == null) {
             Integer former = ComputerBackups.placeOfFormerKey(fingerprint);
-            return former == null ? new Offered.Unknown()
+            return former == null ? new Offered.Unknown(false, false)
                 : new Offered.Closed(former, ComputerBackups.words("refused_key_ended"));
         }
         Integer place = InstanceModel.MODEL_ID.equals(login.record().model())
             ? RawValues.parsedInt(login.record().recordId()) : null;
         if (place == null) {
-            return new Offered.Unknown();
+            return new Offered.Unknown(false, false);
         }
         return switch (login) {
             case SshKeys.BoundLogin.Open open -> new Offered.Opens(place, open.login());
@@ -192,12 +197,17 @@ public final class ComputerBackupDoor implements SshService {
             () -> asSystem(() -> ComputerBackups.turnedAway(opens.instanceId(), Outcome.REFUSED, address)));
     }
 
-    /** Who tried a key or a password nobody gave a place, and left, is one failed sign-in, as at SFTP. */
+    /**
+     * A connection that left without signing in is one failed try, however many keys it offered: an SSH client offers
+     * every key of its agent, the right one perhaps last, so no refused key counts by itself. Only a login name nobody
+     * has weighs as one.
+     */
     @Override
     public void neverSignedIn(@NonNull SshPeer peer) {
-        if (peer.attached(Offered.class) instanceof Offered.Unknown && peer.address() != null) {
-            SecurityEvents.report(SecurityEventTypes.AUTH_LOGIN_FAILED, peer.address(),
-                SftpLoginEvents.detail(null, true));
+        if (peer.attached(Offered.class) instanceof Offered.Unknown tried && peer.address() != null) {
+            SecurityEvents.report(tried.namesNobody() ? SecurityEventTypes.SSH_INVALID_USER
+                    : tried.password() ? SecurityEventTypes.SSH_PASSWORD_FAILED : SecurityEventTypes.SSH_PUBLICKEY_FAILED,
+                peer.address(), SftpLoginEvents.ofConnection(tried.namesNobody()));
         }
     }
 

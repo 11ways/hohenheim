@@ -681,7 +681,7 @@ class SshAuthWatchTest {
     void aRestartForgetsNoTryBansNobodyByItselfAndVouchesAsOfTheDay() throws Exception {
         BanService service = rule(AddressUses.UNKNOWN);
         LoginTries before = tries(service, () -> true);
-        before.failedOverSftp("203.0.113.71");
+        before.failedOverSftp("203.0.113.71", true);
         paused(service, "203.0.113.71");
         LocalDate day = LocalDate.ofInstant(Now.instant().minus(Duration.ofDays(20)), OfficeZone.office());
         LoginTries tries = tries(service, () -> true);

@@ -27,13 +27,14 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
- * The logins that failed at this server's own SSH and, for a name nobody has, at its SFTP, by address, and the ban or
- * the pause they earn at the very try that earns it ({@link FailedLogins}). Each try is told to the spam service too,
- * which adds up every server's ({@link SharedVerdicts}).
+ * The logins that failed at this server's own SSH and, for a name nobody has or as a whole connection, at Hohenheim's
+ * own SSH port, by address, and the ban or the pause they earn at the very try that earns it ({@link FailedLogins}).
+ * Each try is told to the spam service too, which adds up every server's ({@link SharedVerdicts}).
  *
  * AIDEV-NOTE: nothing is stored of a try. sshd's journal holds its own, which {@link SshAuthWatcher} reads back at each
  * start, and those of the last {@link FailedLogins#DAYS} days count; a name nobody has at SFTP earned a pause, whose
- * ban is stored ({@link #boot}). What is read of before the start only counts: no address is banned before it tries again, so a
+ * ban is stored ({@link #boot}). A connection there that failed under a name that exists is forgotten with a restart,
+ * by this server alone. What is read of before the start only counts: no address is banned before it tries again, so a
  * restart bans nobody by itself.
  *
  * AIDEV-NOTE: nobody is judged before it is known who signed in here lately; an address that tried meanwhile is judged
@@ -98,10 +99,11 @@ final class LoginTries {
                 || this.password && refusedSince != null && this.at >= refusedSince.toEpochMilli();
         }
 
-        private static @NonNull Try forAnUnknownName(long at, boolean ofABan) {
+        /** One the journal tells nothing of: at Hohenheim's own SSH port. */
+        private static @NonNull Try failedAtOurPort(long at, boolean unknownName, boolean ofABan) {
             Try one = new Try(at, null, ofABan);
             one.failed = true;
-            one.unknownName = true;
+            one.unknownName = unknownName;
             return one;
         }
     }
@@ -136,7 +138,7 @@ final class LoginTries {
             String actor = BanService.normalizeBanTarget(ban.get(BanModel.IP));
             if (actor != null) {
                 synchronized (this) {
-                    this.add(actor, Try.forAnUnknownName(ban.get(BanModel.CREATED_AT).toEpochMilli(), true));
+                    this.add(actor, Try.failedAtOurPort(ban.get(BanModel.CREATED_AT).toEpochMilli(), true, true));
                 }
             }
         }
@@ -172,15 +174,19 @@ final class LoginTries {
         this.note(connection, at, false, true, one -> one.gotIn = true);
     }
 
-    /** Notes that somebody asked this server's SFTP for an account nobody has; told once of a connection. */
-    void failedOverSftp(@NonNull String ip) {
+    /**
+     * Notes a connection to Hohenheim's own SSH port that failed; told once of a connection.
+     *
+     * @param unknownName whether it asked for an account nobody has
+     */
+    void failedOverSftp(@NonNull String ip, boolean unknownName) {
         String actor = isJudged(ip) ? ProtectedVisitors.keyOf(ip) : null;
         if (actor != null) {
             synchronized (this) {
-                this.add(actor, Try.forAnUnknownName(Now.millis(), false));
+                this.add(actor, Try.failedAtOurPort(Now.millis(), unknownName, false));
             }
-            SecurityEvents.report(BanScope.SSH_UNKNOWN_NAME, ip, null);
-            StoppedVisitors.atSsh(ip, true);
+            SecurityEvents.report(unknownName ? BanScope.SSH_UNKNOWN_NAME : BanScope.SSH_SERVER_LOGIN_FAILED, ip, null);
+            StoppedVisitors.atSsh(ip, unknownName);
             this.judge(actor, ip, this.refusedSince());
         }
     }

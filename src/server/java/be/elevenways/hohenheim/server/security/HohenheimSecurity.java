@@ -408,8 +408,9 @@ public final class HohenheimSecurity {
         if (SftpLoginEvents.isSignIn(event)) {
             KnownPeople.INSTANCE.signedInOverSftp(event.remoteIp());
         }
-        if (SftpLoginEvents.namesNobody(event)) {
-            LoginTries.INSTANCE.failedOverSftp(event.remoteIp());
+        // One refused key of an SFTP login says nothing yet: a client offers all it holds.
+        if (SftpLoginEvents.namesNobody(event) || SftpLoginEvents.isConnection(event)) {
+            LoginTries.INSTANCE.failedOverSftp(event.remoteIp(), SftpLoginEvents.namesNobody(event));
         }
         if (SiteProbes.SECRET_FILE.equals(event.type()) && HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL)) {
             BanService.INSTANCE.secretFileAsked(event.remoteIp());

@@ -88,8 +88,9 @@ class ComputerBackupsLiveTest {
     private static final long MB = 1024 * 1024;
     private static final String COMPUTER = "hh-computer-" + UUID.randomUUID().toString().substring(0, 8);
 
-    /** Where the computer is when it comes in over HTTPS. */
+    /** Where the computer is when it comes in over HTTPS, and where one that holds other keys is. */
     private static final String HOTEL = "203.0.113.9";
+    private static final String CAFE = "203.0.113.11";
 
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     Path work;
@@ -126,7 +127,7 @@ class ComputerBackupsLiveTest {
         List<SecurityEvent> events = new CopyOnWriteArrayList<>();
         // The ones of this journey's own far addresses: the served app has visitors too.
         SecurityEventSink told = event -> {
-            if (HOTEL.equals(event.remoteIp())) {
+            if (HOTEL.equals(event.remoteIp()) || CAFE.equals(event.remoteIp())) {
                 events.add(event);
             }
         };
@@ -292,17 +293,38 @@ class ComputerBackupsLiveTest {
                 Poll.until("SSH is closed to it", Duration.ofSeconds(5),
                     () -> BanService.INSTANCE.isBannedFromSsh(HOTEL));
                 assertThat(events).as("step 8b: told as one at SSH").extracting(SecurityEvent::type)
-                    .containsExactlyInAnyOrder(SecurityEventTypes.AUTH_LOGIN_FAILED, BanScope.SSH_UNKNOWN_NAME);
+                    .containsExactlyInAnyOrder(SecurityEventTypes.SSH_INVALID_USER, BanScope.SSH_UNKNOWN_NAME);
                 known = this.connections().size();
                 assertThat(this.on(lines + "borg list").code()).as("step 8b: nor its own key opens it").isNotZero();
                 assertThat(this.connections()).as("step 8b: it never came to the place").hasSize(known);
             }
-            try (ServerSocket cafe = cameFrom("203.0.113.11", web.getHttpsAddress().getPort())) {
-                assertThat(this.on(linesFor(cafe) + "eval ssh ${BORG_RSH#ssh} -p " + cafe.getLocalPort()
-                    + " -F /dev/null -i /root/other -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o BatchMode=yes"
-                    + " backup@localhost </dev/null").code()).as("step 8b: a key nobody gave a place").isEqualTo(255);
-                Poll.until("it is counted", Duration.ofSeconds(5),
-                    () -> BanService.INSTANCE.isBannedFromSsh("203.0.113.11"));
+
+            // 8c. An SSH client offers every key it holds, the right one last: a sign-in like any other. One that holds
+            //     no right one is a failed try once, however many it offered, and the third of those is the ban.
+            events.clear();
+            try (ServerSocket cafe = cameFrom(CAFE, web.getHttpsAddress().getPort())) {
+                this.on("ssh-keygen -q -t ed25519 -N '' -f ~/another", 0);
+                String agent = linesFor(cafe) + "eval ssh ${BORG_RSH#ssh} -p " + cafe.getLocalPort()
+                    + " -F /dev/null -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o BatchMode=yes"
+                    + " -i /root/other -i /root/another";
+                known = this.connections().size();
+                assertThat(this.on(agent + " -i /root/key backup@localhost borg </dev/null").code())
+                    .as("step 8c: the third key opens it").isNotEqualTo(255);
+                this.settled(known + 1);
+                assertThat(events).as("step 8c: the two before it count for nothing").isEmpty();
+                for (int tried = 1; tried <= 3; tried++) {
+                    assertThat(BanService.INSTANCE.blockingNow(CAFE)).as("step 8c: after %s", tried - 1).isEmpty();
+                    assertThat(this.on(agent + " backup@localhost </dev/null").code()).as("step 8c: no key of it")
+                        .isEqualTo(255);
+                    int heard = 2 * tried;
+                    Poll.until("it is counted", Duration.ofSeconds(5), () -> events.size() >= heard);
+                    assertThat(events.subList(heard - 2, heard)).as("step 8c: try %s, two keys", tried)
+                        .extracting(SecurityEvent::type).containsExactlyInAnyOrder(
+                            SecurityEventTypes.SSH_PUBLICKEY_FAILED, BanScope.SSH_SERVER_LOGIN_FAILED);
+                }
+                Poll.until("it is refused", Duration.ofSeconds(5), () -> BanService.INSTANCE.isBannedFromSsh(CAFE));
+                assertThat(BanService.INSTANCE.blockingNow(CAFE)).as("step 8c: from everything").singleElement()
+                    .satisfies(ban -> assertThat(ban.get(BanModel.SCOPE)).isEqualTo(BanScope.EVERYTHING.token()));
             }
 
             // 9. The account of whoever connected it closed: told so. Lost or stolen: the backup that arrives now is cut,
@@ -348,7 +370,7 @@ class ComputerBackupsLiveTest {
             if (certificate != null) {
                 Models.get(CertificateModel.class).delete(certificate);
             }
-            for (String guesser : List.of(HOTEL, "203.0.113.11")) {
+            for (String guesser : List.of(HOTEL, CAFE)) {
                 BanService.INSTANCE.blockingNow(guesser).forEach(ban -> Models.get(BanModel.class).delete(ban));
             }
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, httpBefore);
