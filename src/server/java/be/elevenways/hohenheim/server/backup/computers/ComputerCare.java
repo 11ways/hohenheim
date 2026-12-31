@@ -615,8 +615,9 @@ public final class ComputerCare {
 
     /** @return whether somebody is told what is wrong with a place: who can do something about it */
     public static boolean isTold(@NonNull AccessContext reader, int instanceId) {
-        return HohenheimAccess.hasInstanceCapability(reader, instanceId, HohenheimCapabilities.BACKUPS)
-            || HohenheimAccess.canManageInstance(reader, instanceId);
+        return HohenheimAccess.hasInstanceCapability(reader, instanceId, HohenheimCapabilities.VIEW)
+            && (HohenheimAccess.hasInstanceCapability(reader, instanceId, HohenheimCapabilities.BACKUPS)
+                || HohenheimAccess.canManageInstance(reader, instanceId));
     }
 
     /**
@@ -629,16 +630,32 @@ public final class ComputerCare {
     private static void tell(@NonNull Row app, @NonNull NotificationEvents event, @NonNull Microcopy subject,
                              @Nullable Microcopy message) {
         int instanceId = app.get(InstanceModel.ID);
+        Set<UUID> people;
+        try {
+            people = peopleOf(instanceId);
+        } catch (RuntimeException unread) {
+            // The caller noted already that it told them: said to the administrators, it is not lost.
+            Blast.log("BACKUPS: whose place app", instanceId, "is could not be read -", unread.getMessage());
+            people = Set.of();
+        }
+        if (people.isEmpty()) {
+            Alerts.trySend(event, about(instanceId), subject, message);
+        } else {
+            Alerts.tryTell(people, event, about(instanceId), subject, message);
+        }
+    }
+
+    /** @return the accounts {@link #tell} tells, none where those are nobody or too many to name */
+    private static @NonNull Set<UUID> peopleOf(int instanceId) {
         Set<UUID> people = new HashSet<>();
-        boolean known = true;
         for (String capability : List.of(HohenheimCapabilities.BACKUPS, HohenheimCapabilities.MANAGE)) {
             CapabilityHolders holders = RecordCapabilities.recordScopedHolders(Zenit.getRecordCapabilityChecker(),
                 InstanceModel.MODEL_ID, instanceId, capability, MOST_PEOPLE);
-            known &= holders.bounded();
-            if (holders.bounded()) {
-                holders.holders().stream().filter(one -> one.equals(PrincipalRef.account(one.id())))
-                    .forEach(one -> people.add(one.id()));
+            if (!holders.bounded()) {
+                return Set.of();
             }
+            holders.holders().stream().filter(one -> one.equals(PrincipalRef.account(one.id())))
+                .forEach(one -> people.add(one.id()));
         }
         // AIDEV-NOTE: who holds a project's things through his role there is in no grant of the app, so the lookup above
         // does not name him: he is asked himself, as whoever connected the computer is.
@@ -656,14 +673,11 @@ public final class ComputerCare {
             }
         });
         Row key = ComputerBackups.keyOf(instanceId);
-        if (key != null && maySee(key.get(SshKeyModel.USER_ID), instanceId)) {
+        if (key != null) {
             people.add(key.get(SshKeyModel.USER_ID));
         }
-        if (people.isEmpty() || !known) {
-            Alerts.trySend(event, about(instanceId), subject, message);
-        } else {
-            Alerts.tryTell(people, event, about(instanceId), subject, message);
-        }
+        people.removeIf(account -> !maySee(account, instanceId));
+        return people;
     }
 
     private static boolean maySee(@NonNull UUID account, int instanceId) {

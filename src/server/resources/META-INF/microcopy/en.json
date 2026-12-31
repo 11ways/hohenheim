@@ -29471,6 +29471,7 @@
   "other_takes": {"text": "Take over as {$name}: it goes on making these backups.", "scope": "computer_backups"},
   "other_passphrase": {"text": "It asks for the passphrase that was saved when {$name} was connected. Without it these backups cannot be opened, by anyone.", "scope": "computer_backups"},
   "whole_computer": {"text": "A whole computer: install its system first, then paste the line and get the files back. A backup holds files, not a disk to start from.", "scope": "computer_backups"},
+  "presence_help": {"text": "Its people are told after {$off} days without a backup when it is often off, after {$on} when it is usually on.", "scope": "computer_backups"},
   "never_told": {"text": "{$name} was connected but never made a backup", "scope": "computer_backups"},
   "other_line_lead": {"text": "On the computer you want the files on, paste this line in a terminal", "scope": "computer_backups"},
   "files_line": {"text": "Line to get files back", "scope": "computer_backups"},

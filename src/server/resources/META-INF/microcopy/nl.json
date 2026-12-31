@@ -29471,6 +29471,7 @@
   "other_takes": {"text": "Overnemen als {$name}: hij maakt voortaan deze back-ups.", "scope": "computer_backups"},
   "other_passphrase": {"text": "Hij vraagt de wachtwoordzin die bewaard werd toen {$name} verbonden werd. Zonder die wachtwoordzin kan niemand deze back-ups openen.", "scope": "computer_backups"},
   "whole_computer": {"text": "Een hele computer: installeer eerst het systeem, plak dan de regel en haal de bestanden terug. Een back-up bevat bestanden, geen schijf om van op te starten.", "scope": "computer_backups"},
+  "presence_help": {"text": "Zijn mensen krijgen bericht na {$off} dagen zonder back-up als hij vaak uit staat, na {$on} als hij meestal aan staat.", "scope": "computer_backups"},
   "never_told": {"text": "{$name} is verbonden, maar maakte nog nooit een back-up", "scope": "computer_backups"},
   "other_line_lead": {"text": "Plak deze regel in een terminal van de computer waarop je de bestanden wilt", "scope": "computer_backups"},
   "files_line": {"text": "Regel om terug te halen", "scope": "computer_backups"},

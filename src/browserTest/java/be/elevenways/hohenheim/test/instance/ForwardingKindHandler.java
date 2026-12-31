@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.host.StorageNeed;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
@@ -250,5 +251,10 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     @Override
     public @NonNull Serving serving(int instanceId) {
         return this.real.serving(instanceId);
+    }
+
+    @Override
+    public @NonNull List<PortPublication> publishedOutsideItsNetwork(@NonNull Map<String, Object> settings) {
+        return this.real.publishedOutsideItsNetwork(settings);
     }
 }

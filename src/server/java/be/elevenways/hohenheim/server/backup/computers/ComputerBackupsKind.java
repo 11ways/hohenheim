@@ -79,6 +79,9 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
             .value(ComputerPresence.USUALLY_ON.token(), "Usually on", ComputerPresence.USUALLY_ON.label())
             .defaultValue(ComputerPresence.OFTEN_OFF.token())
             .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("presence"))
+            .help(HohenheimMicrocopy.COMPUTER_BACKUPS.of("presence_help")
+                .withArg("off", ComputerPresence.OFTEN_OFF.silentDays())
+                .withArg("on", ComputerPresence.USUALLY_ON.silentDays()))
             .build());
 
     /** What of the computer is backed up ({@link ComputerScope}); its program is told when it is connected. */
