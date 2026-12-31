@@ -88,7 +88,11 @@ public final class SshKeys {
         State before = stateOf(server);
         if (MemoryGuard.watches(server) && (before == null || !at.isBefore(before.askedAt().plus(
                 before.trouble() == null ? LOOK : RETRY)))) {
-            keep(server, asked(server, before, at), at);
+            State said = asked(server, before, at);
+            // Cut off as this process stops: the machine said nothing, and the next start asks it.
+            if (!Thread.currentThread().isInterrupted()) {
+                keep(server, said, at);
+            }
         }
     }
 

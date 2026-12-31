@@ -29346,7 +29346,7 @@
   "ssh_sign_in_place": {"text": "{$server}: {$account} signed in from a new place", "scope": "alert"},
   "ssh_sign_in_from": {"text": "{$at :datetime style=numeric}, from {$ip}.", "scope": "alert"},
   "ssh_sign_in_from_server": {"text": "{$at :datetime style=numeric}, from {$server} ({$ip}).", "scope": "alert"},
-  "ssh_sign_in_from_country": {"text": "{$at :datetime style=numeric}, from {$ip} in {$country}.", "scope": "alert"},
+  "ssh_sign_in_from_country": {"text": "{$at :datetime style=numeric}, from {$ip} ({$country}).", "scope": "alert"},
   "ssh_sign_in_see_keys": {"text": "See the keys", "scope": "alert"},
   "ssh_sign_in_block": {"text": "Block this address", "scope": "alert"},
   "ssh_sign_in_block_reason": {"text": "A new SSH sign-in as {$account}", "scope": "alert"},

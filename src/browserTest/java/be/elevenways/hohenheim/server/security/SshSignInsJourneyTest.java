@@ -118,7 +118,7 @@ class SshSignInsJourneyTest extends HohenheimTestBase {
             watcher.consume(line("root", "203.0.113.9", FRESH, 700));
             assertThat(told()).as("step 3").singleElement().satisfies(item -> {
                 assertThat(title(item)).as("step 3").endsWith(": root signed in with a key never used there");
-                assertThat(body(item)).as("step 3").contains(", from 203.0.113.9 in Germany.",
+                assertThat(body(item)).as("step 3").contains(", from 203.0.113.9 (Germany).",
                     "Nobody signed in from this network in the 30 days before.",
                     "The key has no name: " + SshKeys.shortOf(FRESH) + ", with \"eve@nowhere\" behind it.",
                     "It stands in root's authorized_keys since ", "What was used before ");
@@ -178,6 +178,16 @@ class SshSignInsJourneyTest extends HohenheimTestBase {
             TabPresses.press(usualLine.rename(), Map.of(SystemOperations.SSH_KEY_NAME.getName(), "Jelle, archdev"),
                 operator);
             assertThat(lineOf(server, USUAL, operator).name()).as("step 8").isEqualTo("Jelle, archdev");
+
+            // A reading cut off as this process stops says nothing of the machine: what it said before stands.
+            Row asked = server(server);
+            SshKeys.State stood = SshKeys.stateOf(asked);
+            String says = box.says;
+            box.says = null;
+            SshKeys.settle(asked, Now.instant().plus(Duration.ofHours(2)));
+            assertThat(Thread.interrupted()).as("step 8: it was asked").isTrue();
+            assertThat(SshKeys.stateOf(asked)).as("step 8: cut off").isEqualTo(stood);
+            box.says = says;
 
             // 9. Told to nobody once a person switches it off; the sign-in is remembered all the same.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SSH_SIGN_INS_TOLD, false);
@@ -302,6 +312,10 @@ class SshSignInsJourneyTest extends HohenheimTestBase {
 
         @Override
         public Result run(String script, long timeoutSeconds) {
+            if (this.says == null) {
+                Thread.currentThread().interrupt();
+                return new Result(1, "the host command was interrupted");
+            }
             return script.contains(" " + PrivilegedHelper.Verb.SSH_KEYS.token()) ? new Result(0, this.says)
                 : new Result(1, "not on this machine");
         }
