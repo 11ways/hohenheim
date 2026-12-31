@@ -216,7 +216,7 @@ public final class SshSignIns {
         }
         this.run(() -> {
             if (this.pastKnown) {
-                this.judge(arrival);
+                this.judge(arrival, false);
             } else if (this.waiting.size() < MOST_WAITING) {
                 this.waiting.add(arrival);
             }
@@ -253,8 +253,9 @@ public final class SshSignIns {
         // The log says whole seconds, so the second read last is read again: a count too many, never a miss.
         Instant from = first ? Instant.EPOCH : this.memory.readTo().truncatedTo(ChronoUnit.SECONDS);
         List<Arrival> arrived = new ArrayList<>(List.copyOf(this.past).stream().filter(each -> !each.at().isBefore(from)).toList());
-        this.waiting.stream().filter(live -> arrived.stream().noneMatch(read -> read.signIn().equals(live.signIn())))
-            .toList().forEach(arrived::add);
+        List<Arrival> live = this.waiting.stream()
+            .filter(each -> arrived.stream().noneMatch(read -> read.signIn().equals(each.signIn()))).toList();
+        arrived.addAll(live);
         this.past.clear();
         this.waiting.clear();
         this.pastKnown = true;
@@ -262,13 +263,14 @@ public final class SshSignIns {
             if (first) {
                 this.memory = this.memory.with(arrival, placeOf(arrival.signIn().connection().ip()));
             } else {
-                this.judge(arrival);
+                this.judge(arrival, !live.contains(arrival));
             }
         }
         this.keep();
     }
 
-    private void judge(@NonNull Arrival arrival) {
+    /** @param again whether the log was read once more for it, after a start */
+    private void judge(@NonNull Arrival arrival, boolean again) {
         Memory before = this.memory;
         if (before == null) {
             return;
@@ -277,7 +279,7 @@ public final class SshSignIns {
         Set<News> news = before.newsOf(arrival, place);
         if (news.isEmpty()) {
             this.memory = before.with(arrival, place);
-            SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), "", keyName(arrival.signIn()));
+            SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), "", keyName(arrival.signIn()), again);
             if (!Now.instant().isBefore(this.keptAt.plus(KEEP_EVERY))) {
                 this.keep();
             }
@@ -291,7 +293,7 @@ public final class SshSignIns {
         }
         this.memory = before.with(arrival, place);
         this.keep();
-        SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), wordsOf(news), keyName(arrival.signIn()));
+        SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), wordsOf(news), keyName(arrival.signIn()), again);
         if (server != null && HohenheimSettings.isOn(HohenheimSettings.Security.SSH_SIGN_INS_TOLD)) {
             tell(server, arrival, news, before, keys);
         }

@@ -35,7 +35,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -139,7 +138,7 @@ public final class SshRecordLink {
         Standing standing = Standing.of(own.get(SshRecorderModel.STATE));
         Row to = standing == null || standing == Standing.OFF && own.get(SshRecorderModel.KEPT_ON) == null ? null : keeperOf();
         if (to == null) {
-            keptOn(own, null);
+            SshRecords.INSTANCE.keptOn(null);
             this.keeper = null;
             return;
         }
@@ -157,7 +156,7 @@ public final class SshRecordLink {
         List<Row> rows;
         do {
             if (this.kept && !HohenheimSettings.isOn(HohenheimSettings.Security.SSH_RECORDING_SENT_WHILE_KEPT)) {
-                keptOn(own, null);
+                SshRecords.INSTANCE.keptOn(null);
                 return;
             }
             rows = SshRecords.INSTANCE.after(this.have, MOST_ROWS);
@@ -177,15 +176,9 @@ public final class SshRecordLink {
             this.have = number.longValue();
             this.kept = !Boolean.FALSE.equals(answer.get("kept"));
         } while (rows.size() == MOST_ROWS);
-        keptOn(own, standing == Standing.OFF ? null : to.get(LinkedServerModel.NAME));
-    }
-
-    private static void keptOn(@NonNull Row own, @Nullable String name) {
-        if (!Objects.equals(name, own.get(SshRecorderModel.KEPT_ON))) {
-            // Read again: the minute may have written the row meanwhile.
-            Row now = SshRecords.recorder(null);
-            now.set(SshRecorderModel.KEPT_ON, name);
-            Models.get(SshRecorderModel.class).save(now);
+        SshRecords.INSTANCE.keptOn(standing == Standing.OFF ? null : to.get(LinkedServerModel.NAME));
+        if (SshRecords.INSTANCE.holdsBack()) {
+            this.wake();
         }
     }
 

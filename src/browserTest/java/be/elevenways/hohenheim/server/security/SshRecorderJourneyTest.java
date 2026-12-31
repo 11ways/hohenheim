@@ -61,7 +61,7 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             kernel.follow();
             Row signIn = only();
             SshRecords.INSTANCE.signedIn(new SshAuthLine.SignIn(new SshAuthLine.Connection("185.220.101.47", "4000"), "root",
-                KEY, 17972), signIn.get(SshSignInModel.SIGNED_IN_AT), "key,place", null);
+                KEY, 17972), signIn.get(SshSignInModel.SIGNED_IN_AT), "key,place", null, false);
             signIn = only();
             assertThat(List.of(signIn.get(SshSignInModel.WAY), signIn.get(SshSignInModel.ADDRESS),
                 signIn.get(SshSignInModel.STARTED), signIn.get(SshSignInModel.RECORDED))).as("step 1")
@@ -92,10 +92,14 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             SshRecorder again = new SshRecorder(folder, (session, seen) -> null);
             new KernelRecords(folder, Now.instant(), again).follow();
             assertThat(only().get(SshSignInModel.STARTED)).as("step 4").isEqualTo(6);
+            //    What nobody signed in for, seen before the restart, is still nobody's after it, however systemd answers.
+            SshRecorder forgetful = new SshRecorder(folder, (session, seen) -> new AuditTrail.Opened(session, seen, 0, "", ""));
+            kernel.write("dit(1.000:1): x\n", kernel.run(11, "/usr/bin/systemctl", "--user", "exit"));
+            new KernelRecords(folder, Now.instant(), forgetful).follow();
+            assertThat(only().get(SshSignInModel.STARTED)).as("step 4: cron's").isEqualTo(6);
 
             // 5. A sign-in from before the recorder, that a multiplexer lives on in, is found; the end of one is kept.
             Files.writeString(folder.resolve("000000001000-000001"), kernel.run(58, "git", "status"));
-            Files.writeString(first, "dit(1.000:1): x\n", StandardOpenOption.APPEND);
             kernel.write(kernel.sshd("USER_END", 3, 17972, "root", "185.220.101.47"));
             kernel.follow();
             assertThat(Models.get(SshSignInModel.class).find().where(SshSignInModel.PROCESS.eq(77L)).first()
@@ -114,7 +118,7 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             // 5c. It runs and says nothing of somebody who signed in, by sshd's own log: told, until it sees one again.
             SshRecords.INSTANCE.stands(Standing.ON);
             SshRecords.INSTANCE.signedIn(new SshAuthLine.SignIn(new SshAuthLine.Connection("185.220.101.48", "4000"), "root",
-                KEY, 555), Now.instant().plusSeconds(1), "", null);
+                KEY, 555), Now.instant().plusSeconds(1), "", null, false);
             SshRecords.INSTANCE.stands(Standing.ON);
             assertThat(SshRecords.INSTANCE.standing()).as("step 5c: it may still come").isEqualTo(Standing.ON);
             Now.setOffset(Duration.ofMinutes(1));

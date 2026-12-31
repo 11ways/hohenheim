@@ -44,7 +44,7 @@ public final class KernelRecords {
     public void signIn(long session, String account, String ip) {
         long process = 10_000 + session;
         SshRecords.INSTANCE.signedIn(new SshAuthLine.SignIn(new SshAuthLine.Connection(ip, "4000"), account,
-            "SHA256:Qm3xT0bV0000000000000000000000000000000000", process), this.clock, "", null);
+            "SHA256:Qm3xT0bV0000000000000000000000000000000000", process), this.clock, "", null, false);
         this.write(this.login(session, process), this.sshd("USER_START", session, process, account, ip));
         this.follow();
     }

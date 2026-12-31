@@ -1,5 +1,8 @@
 package be.elevenways.hohenheim.server.security;
 
+import java.nio.file.Files;
+import be.elevenways.hohenheim.model.SshSignInModel;
+import be.elevenways.hohenheim.model.SshProgramModel;
 import com.microsoft.playwright.Locator;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -189,6 +192,10 @@ class SshSignInsJourneyTest extends HohenheimTestBase {
             assertThat(SshKeys.stateOf(asked)).as("step 8: cut off").isEqualTo(stood);
             box.says = says;
 
+            // 8b. A key of one command has one row a day, whichever of sshd's log and the recorder speaks first, two at
+            //     once included and a log read again after a start too; only one that was handed over by then stays.
+            oneRowADay(cleanUp);
+
             // 9. Told to nobody once a person switches it off; the sign-in is remembered all the same.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SSH_SIGN_INS_TOLD, false);
             cleanUp.push(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SSH_SIGN_INS_TOLD, true));
@@ -320,4 +327,55 @@ class SshSignInsJourneyTest extends HohenheimTestBase {
                 : new Result(1, "not on this machine");
         }
     }
+    private static void oneRowADay(Deque<Runnable> cleanUp) throws Exception {
+        String from = "203.0.113.50";
+        cleanUp.push(() -> {
+            Models.get(SshProgramModel.class).find().delete();
+            Models.get(SshSignInModel.class).find().delete();
+        });
+        Instant start = Now.instant();
+        KernelRecords kernel = new KernelRecords(Files.createTempDirectory("ssh-day"), start);
+        for (long process : List.of(5001L, 5002L, 5003L, 5004L)) {
+            if (process != 5002) {
+                logSays(process, start.plusMillis(process), false);
+            }
+            if (process == 5003) {
+                continue;   // the next one signs in before the recorder says anything of this one
+            }
+            for (long each : process == 5004 ? List.of(5003L, 5004L) : List.of(process)) {
+                kernel.write(kernel.login(each, each), kernel.sshd("USER_START", each, each, "root", from),
+                    kernel.run(each, "borg", "serve"));
+            }
+            kernel.follow();
+            if (process == 5002) {
+                assertThat(SshRecords.INSTANCE.after(0, 300)).as("step 8b: waits for the log")
+                    .noneMatch(row -> row.has(SshSignInModel.ACCOUNT) && row.get(SshSignInModel.PROCESS) == 5002L);
+                logSays(process, start.plusMillis(process), false);
+            }
+        }
+        logSays(5003, start.plusMillis(5003), true);
+        List<Row> day = Models.get(SshSignInModel.class).find().noCache().where(SshSignInModel.ADDRESS.eq(from)).all();
+        assertThat(day).as("step 8b").singleElement().satisfies(row -> {
+            assertThat(List.of(row.get(SshSignInModel.TIMES), row.get(SshSignInModel.STARTED))).containsExactly(4, 4);
+            assertThat(Models.get(SshProgramModel.class).find().noCache()
+                .where(SshProgramModel.SIGN_IN_ID.eq(row.get(SshSignInModel.ID))).all()).singleElement()
+                .satisfies(program -> assertThat(program.get(SshProgramModel.TIMES)).isEqualTo(4));
+        });
+
+        kernel.write(kernel.login(5005, 5005), kernel.sshd("USER_START", 5005, 5005, "root", from));
+        kernel.follow();
+        Now.setOffset(Duration.ofSeconds(2));
+        assertThat(SshRecords.INSTANCE.after(0, 300)).as("step 8b: handed over")
+            .anyMatch(row -> row.has(SshSignInModel.ACCOUNT) && row.get(SshSignInModel.PROCESS) == 5005L);
+        logSays(5005, start.plusMillis(5005), false);
+        Now.setOffset(Duration.ZERO);
+        assertThat(Models.get(SshSignInModel.class).find().noCache().where(SshSignInModel.ADDRESS.eq(from)).all())
+            .as("step 8b: never taken back").extracting(row -> row.get(SshSignInModel.TIMES)).containsExactlyInAnyOrder(4, 1);
+    }
+
+    private static void logSays(long process, Instant at, boolean again) {
+        SshRecords.INSTANCE.signedIn(new SshAuthLine.SignIn(new SshAuthLine.Connection("203.0.113.50", "4000"), "root",
+            FRESH, process), at, "", null, again);
+    }
+
 }

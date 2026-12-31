@@ -63,6 +63,7 @@ public final class M037_SshRecordings extends HohenheimMigration {
             table.addColumn("server_id", ColumnType.UUID, column -> column.nullable(true));
             table.addColumn("state", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
             table.addColumn("read_to", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("logged_to", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("have", ColumnType.LONG, column -> column.nullable(false).defaultValue(0));
             table.addColumn("dropped", ColumnType.LONG, column -> column.nullable(false).defaultValue(0));
             table.addColumn("heard_at", ColumnType.DATETIME, column -> column.nullable(true));

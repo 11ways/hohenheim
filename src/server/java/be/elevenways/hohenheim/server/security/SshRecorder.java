@@ -14,6 +14,7 @@ import be.elevenways.zenit.common.security.ExecutionIdentity;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
@@ -70,7 +71,7 @@ public final class SshRecorder {
     private final Set<Long> others = new HashSet<>();
     private final Set<Long> known = new HashSet<>();
     private AuditTrail trail = new AuditTrail();
-    private byte[] begun = new byte[0];
+    private boolean learned;
     private int idle;
 
     SshRecorder(@NonNull Path folder, @NonNull Sessions sessions) {
@@ -141,6 +142,12 @@ public final class SshRecorder {
             return false;
         }
         boolean gone = file != null && !files.contains(file);
+        if (!this.learned) {
+            this.learned = true;
+            if (file != null && !gone) {
+                this.learn(files.subList(0, files.indexOf(file) + 1), from);
+            }
+        }
         if (file == null || gone) {
             // The machine started anew, or more was written than is held.
             this.forget();
@@ -201,9 +208,29 @@ public final class SshRecorder {
         return onward || from + end < length && end > 0;
     }
 
+    /**
+     * Learns at the start which sessions sshd did not open, from what was read before the stop: cron's jobs and the
+     * user managers go on starting programs, and a session that ended is one systemd does not know any more.
+     */
+    private void learn(@NonNull List<String> files, long to) throws IOException {
+        AuditTrail before = new AuditTrail();
+        for (String file : files) {
+            long left = file.equals(files.getLast()) ? to : Long.MAX_VALUE;
+            try (BufferedReader lines = Files.newBufferedReader(this.folder.resolve(file), StandardCharsets.ISO_8859_1)) {
+                for (String line = lines.readLine(); line != null && left > 0; line = lines.readLine()) {
+                    left -= line.length() + 1;
+                    if (line.startsWith("type=LOGIN ") || line.startsWith("type=USER_START ")) {
+                        before.read(line).forEach(this::isOfSsh);
+                    }
+                }
+            }
+        }
+    }
+
     private void forget() {
         this.trail = new AuditTrail();
         this.entering.clear();
+        this.learned = false;
     }
 
     private boolean isOfSsh(@NonNull Happening happening) {

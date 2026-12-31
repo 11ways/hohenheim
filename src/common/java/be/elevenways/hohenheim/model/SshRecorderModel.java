@@ -42,6 +42,9 @@ public class SshRecorderModel extends Model {
     /** Up to where this server read what its recorder wrote; null on a copy. */
     public static final StringField READ_TO = SCHEMA.addField(StringField.builder().name("read_to").build());
 
+    /** The last sign-in of sshd's log that is in the rows; null on a copy. */
+    public static final DateTimeField LOGGED_TO = SCHEMA.addField(DateTimeField.builder().name("logged_to").build());
+
     /** Up to which change a copy is complete. */
     public static final LongField HAVE = SCHEMA.addField(LongField.builder().name("have").build());
 
