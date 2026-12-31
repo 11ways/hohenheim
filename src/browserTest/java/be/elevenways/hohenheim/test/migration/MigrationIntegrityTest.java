@@ -382,7 +382,7 @@ class MigrationIntegrityTest {
             .contains("id", "site_id", "up_seen_at", "down_since", "down_alerted_at");
         List<String> siteColumnsAfter = new ArrayList<>(siteColumns);
         siteColumnsAfter.add("files_backup_overdue_at");
-        assertThat(columnsOf(datasource, sites)).as("step 1: the site itself gains only M036's stamp of an overdue backup")
+        assertThat(columnsOf(datasource, sites)).as("step 1: the site itself gains only M035's stamp of an overdue backup")
             .containsExactlyInAnyOrderElementsOf(siteColumnsAfter);
         assertThat(columnsOf(datasource, instances)).as("step 1: an instance gains the app its image comes from,"
                 + " M010's description and card layout, M021's five columns of a move between servers, M022's"
