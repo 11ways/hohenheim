@@ -21,12 +21,13 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.util.BlastCollection;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
-import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.model.SshKeyModel;
 import be.elevenways.zenit.auth.server.GrantAdministration;
+import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
@@ -82,6 +83,9 @@ public final class ComputerCare {
     /** The servers a round is under way on, in this process. */
     private static final Set<Integer> UNDER_WAY = ConcurrentHashMap.newKeySet();
 
+    private static final JobRunnerGroup.Member SETTLING =
+        RuntimeJobs.GROUP.member("borg-place-care", JobRunnerGroup.StopMode.CANCEL);
+
     private ComputerCare() {
     }
 
@@ -116,15 +120,8 @@ public final class ComputerCare {
     /** Owes a place its care: a computer wrote into it. It is given a moment later, or by the next sweep. */
     static void owe(int instanceId) {
         write(instanceId).assign(BackupPlaceModel.CARE_DUE_AT, Now.instant()).updateAll();
-        HandlerSupport.inBackgroundLogged("BACKUPS: care of the place of app " + instanceId, () -> {
-            try {
-                Pace.sleep(SETTLES);
-            } catch (InterruptedException stopped) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-            everywhere();
-        });
+        // A stop of Hohenheim drops it: the place stays owed, and the next process' first sweep sees that.
+        SETTLING.get().schedule(ComputerCare::everywhere, SETTLES.toMillis() + 500);
     }
 
     /** Cares for every place that is owed it, each server in a thread of its own: at every sweep and after a backup. */
@@ -529,9 +526,7 @@ public final class ComputerCare {
             return null;
         }
         Instant last = place.get(BackupPlaceModel.LAST_BACKUP_AT);
-        Instant connected = key.get(SshKeyModel.CREATED_AT);
-        // A computer that took over is given its days from there.
-        return last == null || last.isBefore(connected) ? connected : last;
+        return last == null ? key.get(SshKeyModel.CREATED_AT) : last;
     }
 
     /** Tells whoever a place belongs to; every administrator where nobody does. */

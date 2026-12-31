@@ -403,7 +403,9 @@ public final class ComputerBackups {
         Instant now = Now.instant();
         Instant began = now.minus(took);
         BackupConnectionModel connections = Models.get(BackupConnectionModel.class);
+        // One that only looked, or thinned, brought nothing it could speak of.
         Row last = connections.find().where(BackupConnectionModel.INSTANCE_ID.eq(instanceId))
+            .where(BackupConnectionModel.OUTCOME.ne(Outcome.LOOKED.token()))
             .orderBy(BackupConnectionModel.ID, SortOrder.DESC).first();
         boolean arrived = last != null && last.get(BackupConnectionModel.TOLD) == null
             && last.get(BackupConnectionModel.BEGAN_AT).isAfter(began.minus(TOLD_WITHIN))

@@ -129,7 +129,8 @@ class ComputerConnectLineLiveTest {
             ComputerConnecting done = this.state();
             assertThat(done.finished()).as("step 2: " + done).isTrue();
             assertThat(done.steps()).as("step 2: line, opened, key, passphrase, backup").hasSize(5);
-            Row first = this.connections().getLast();
+            Row first = this.connections().stream().filter(row -> row.get(BackupConnectionModel.TOLD) != null).findFirst()
+                .orElseThrow();
             assertThat(first.get(BackupConnectionModel.OUTCOME)).as("step 2: arrived").isEqualTo("served");
             assertThat(first.get(BackupConnectionModel.TOLD)).as("step 2: told").isEqualTo("finished");
             assertThat(first.get(BackupConnectionModel.TOLD_FILES)).as("step 2: the folders, by their own names")

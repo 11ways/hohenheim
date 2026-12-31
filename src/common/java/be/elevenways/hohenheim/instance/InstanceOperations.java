@@ -982,7 +982,7 @@ public final class InstanceOperations {
             .verb(HohenheimVerbs.MAKE_PLACE_ROOM)
             .gate(gate(HohenheimCapabilities.MANAGE))
             .command(COMMAND_FACET)
-            .facts(OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .facts(OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();
 
     /** Leaves a large removal in a place as it is: its people meant it. */
