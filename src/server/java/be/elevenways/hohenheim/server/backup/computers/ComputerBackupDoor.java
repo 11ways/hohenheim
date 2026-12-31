@@ -33,7 +33,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The door a computer that backs up here comes in by: one login name on Hohenheim's SSH port, the key says which
- * place, and nothing but that place's Borg answers.
+ * place, and nothing but that place's Borg answers. The same door stands behind the panel's own HTTPS port
+ * ({@link #OVER_HTTPS}), for a computer the SSH port does not reach.
  *
  * AIDEV-NOTE: a key that was ended is let through to the proof that it is held, and only then told so: offering a
  * public key learns nothing, and the owner's own house is not counted as an attacker for a laptop that was stolen.
@@ -43,11 +44,31 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class ComputerBackupDoor implements SshService {
 
+    /** The door on the SSH port, beside SFTP. */
+    public static final ComputerBackupDoor ON_THE_PORT = new ComputerBackupDoor(true);
+
+    /**
+     * The door behind HTTPS. It is asked for every login name there and knows this one alone: no file, no other
+     * service of the SSH port is reached that way.
+     *
+     * AIDEV-NOTE: its sign-in is told to nobody, unlike the SSH port's: that would make the address a known person's
+     * and open SSH to it ({@link be.elevenways.hohenheim.server.security.KnownPeople}), and HTTPS is open to a hotel
+     * abroad, which SSH is kept from. A failed one counts as at the port.
+     */
+    public static final ComputerBackupDoor OVER_HTTPS = new ComputerBackupDoor(false);
+
     /** A computer reads its whole disk before it sends the first byte of a large backup. */
     private static final Duration QUIET = Duration.ofHours(6);
 
     /** How often a computer is asked whether it is still there: a lid that closed must not hold its place for hours. */
     private static final Duration ASK = Duration.ofSeconds(30);
+
+    /** Whether who signs in here is known from then on as a person of this server. */
+    private final boolean makesKnown;
+
+    private ComputerBackupDoor(boolean makesKnown) {
+        this.makesKnown = makesKnown;
+    }
 
     /** What the last key a connection offered comes to. */
     private sealed interface Offered {
@@ -80,7 +101,7 @@ public final class ComputerBackupDoor implements SshService {
 
     @Override
     public boolean key(@NonNull SshPeer peer, @NonNull String loginName, @NonNull SshOfferedKey key) {
-        Offered offered = judge(key.fingerprint());
+        Offered offered = this.claims(loginName) ? judge(key.fingerprint()) : new Offered.Unknown();
         peer.attach(offered);
         return !(offered instanceof Offered.Unknown);
     }
@@ -113,7 +134,7 @@ public final class ComputerBackupDoor implements SshService {
         return switch (offered) {
             case Offered.Opens opens -> {
                 SshKeys.used(opens.login());
-                if (address != null) {
+                if (address != null && this.makesKnown) {
                     SecurityEvents.report(SecurityEventTypes.AUTH_LOGIN_SUCCEEDED, address,
                         SftpLoginEvents.detail(null, false));
                 }
@@ -171,9 +192,9 @@ public final class ComputerBackupDoor implements SshService {
             () -> asSystem(() -> ComputerBackups.turnedAway(opens.instanceId(), Outcome.REFUSED, address)));
     }
 
-    /** A connection that tried a key or a password nobody gave a place is a failed sign-in, as at SFTP. */
+    /** Who tried a key or a password nobody gave a place, and left, is one failed sign-in, as at SFTP. */
     @Override
-    public void closed(@NonNull SshPeer peer) {
+    public void neverSignedIn(@NonNull SshPeer peer) {
         if (peer.attached(Offered.class) instanceof Offered.Unknown && peer.address() != null) {
             SecurityEvents.report(SecurityEventTypes.AUTH_LOGIN_FAILED, peer.address(),
                 SftpLoginEvents.detail(null, true));

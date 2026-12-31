@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.backup.computers;
 
 import be.elevenways.hohenheim.host.SystemCard;
+import java.net.URI;
 import java.util.function.Function;
 import java.util.Map;
 import java.util.LinkedHashMap;
@@ -30,6 +31,7 @@ import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.AreaData;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.protoblast.common.http.DefaultPorts;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.auth.model.SshKeyModel;
@@ -40,6 +42,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.http.ExternalUrls;
 import be.elevenways.zenit.sftp.server.SftpHostKeys;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -68,6 +71,9 @@ public final class ComputerBackups {
 
     /** The login name of the door; the key says which place. */
     public static final String LOGIN = "backup";
+
+    /** What a computer names as the protocol inside its TLS (ALPN) when its SSH comes in over the panel's HTTPS port. */
+    public static final String PROTOCOL = "hohenheim-backup";
 
     /** How long a connection is remembered. */
     private static final Duration REMEMBERED = Duration.ofDays(400);
@@ -497,7 +503,8 @@ public final class ComputerBackups {
             key == null || asks || connect == null ? null : replace,
             key == null || lost == null ? null : lost.inHeading(),
             InstanceModel.nameOf(app), held == null ? null : (int) Math.min(100, held * 100 / limit), used, safe,
-            arrived, addressOf(), SftpHostKeys.fingerprint(), key == null ? null : key.get(SshKeyModel.FINGERPRINT),
+            arrived, addressOf(), overHttps(), SftpHostKeys.fingerprint(),
+            key == null ? null : key.get(SshKeyModel.FINGERPRINT),
             words(key == null ? "key_none" : "key_opens"));
     }
 
@@ -530,6 +537,27 @@ public final class ComputerBackups {
     /** @return the address Borg on a computer is given */
     public static @NonNull String addressOf() {
         return "ssh://" + LOGIN + "@" + HohenheimSftp.doorAddress() + "/./" + ComputerBackupsKind.FOLDER;
+    }
+
+    /**
+     * How a computer that reaches no port of ours but the panel's own HTTPS is told to come in: openssl, which Debian
+     * and macOS carry, puts its ssh inside a TLS connection.
+     *
+     * AIDEV-NOTE: the address keeps the HTTPS port, so the computer's ssh knows our host key under "[panel]:443" and
+     * never compares it with the one of the machine's own SSH. What openssl says of the certificate is dropped, not
+     * heeded: that host key is what is checked. Its -quiet is needed, or a line that begins with Q ends the connection.
+     *
+     * @return the two lines for its shell, null where this Hohenheim is known by no https address
+     */
+    public static @Nullable String overHttps() {
+        String base = ExternalUrls.configuredBase();
+        URI panel = base == null ? null : URI.create(base);
+        if (panel == null || !"https".equals(panel.getScheme())) {
+            return null;
+        }
+        return "export BORG_RSH=\"ssh -o 'ProxyCommand=openssl s_client -quiet -alpn " + PROTOCOL
+            + " -servername %h -connect %h:%p 2>/dev/null'\"\nexport BORG_REPO=ssh://" + LOGIN + "@" + panel.getHost()
+            + ":" + DefaultPorts.effective(panel.getScheme(), panel.getPort()) + "/./" + ComputerBackupsKind.FOLDER;
     }
 
     private static @NonNull ComputerBackupLine line(@NonNull Row row) {

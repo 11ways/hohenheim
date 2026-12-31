@@ -477,6 +477,15 @@ public final class BanService {
             || CountryGate.INSTANCE.refuses(ip);
     }
 
+    /**
+     * Whether a ban of SSH refuses the address: the kernel keeps it from the SSH ports, so this is for SSH that comes
+     * in by another one. Reads the bans, which {@link #isBanned}'s hot path never does for SSH.
+     */
+    public boolean isBannedFromSsh(@NonNull String ip) {
+        return HohenheimSettings.isOn(HohenheimSettings.Security.BANS_ENABLED) && !ProtectedVisitors.protects(ip)
+            && blockingNow(ip).stream().anyMatch(ban -> covers(ban, BanScope.SSH));
+    }
+
     /** AIDEV-NOTE: the protections are asked only of an address with a ban: one protected after it is free at once. */
     private boolean refuses(@NonNull String ip, @NonNull Function<Refused, @Nullable Long> until) {
         if (!HohenheimSettings.isOn(HohenheimSettings.Security.BANS_ENABLED)) {

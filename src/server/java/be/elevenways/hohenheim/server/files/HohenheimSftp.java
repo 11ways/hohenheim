@@ -45,6 +45,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -217,7 +219,7 @@ public final class HohenheimSftp {
         }
         try {
             SftpConfig config = configured();
-            SftpServer.Builder server = SftpServer.on(config).service(new ComputerBackupDoor());
+            SftpServer.Builder server = SftpServer.on(config).service(ComputerBackupDoor.ON_THE_PORT);
             files = switchedOn();
             if (files) {
                 server.realm(new InstanceSftpRealm()).voucher(ClusterSftp.VOUCHER);
@@ -246,6 +248,28 @@ public final class HohenheimSftp {
     /** @return the running server, null while SFTP is off, failed or stopped */
     public static synchronized @Nullable SftpServer server() {
         return files ? running : null;
+    }
+
+    /** @return whether a computer that backs up here may come in over HTTPS: some server takes backups, and this runs */
+    public static boolean takesComputers() {
+        return portOpen() && ComputerBackups.takenAnywhere();
+    }
+
+    /**
+     * Carries in the SSH a computer that backs up here speaks inside HTTPS: it reaches {@link
+     * ComputerBackupDoor#OVER_HTTPS} alone.
+     *
+     * @param client the computer's own address
+     * @param ended  run once this side ended it
+     * @return what the computer and the SSH server say to each other, null while nothing here answers
+     */
+    public static @Nullable Socket carryComputer(@NonNull InetSocketAddress client, @NonNull Runnable ended)
+            throws IOException {
+        SftpServer server;
+        synchronized (HohenheimSftp.class) {
+            server = running;
+        }
+        return server == null ? null : server.carry(client, ComputerBackupDoor.OVER_HTTPS, ended);
     }
 
     /** @return the host and port computers that back up here are given, as this Hohenheim is known */

@@ -23,6 +23,12 @@
                 <p>{{ t("address_lead") }}</p>
                 <pl-code value={% data.address %} copy={% true %} wrap="wrap" label={% t("copy_address") %}></pl-code>
             </div>
+            {% if data.overHttps != null %}
+            <div class="hh-computer-lines" data-computer-over-https>
+                <p>{{ t("over_https_lead") }}</p>
+                <pl-code value={% data.overHttps %} copy={% true %} wrap="wrap" label={% t("copy_lines") %}></pl-code>
+            </div>
+            {% /if %}
             {% if data.hostKey != null %}
             <div class="hh-computer-lines">
                 <p><strong>{{ t("host_key_lead") }}</strong></p>

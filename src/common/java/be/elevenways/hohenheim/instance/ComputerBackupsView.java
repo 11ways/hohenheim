@@ -27,6 +27,7 @@ import java.util.List;
  * @param safe        how safe the backups are, a sentence each
  * @param arrived     the connections that brought something or were turned away, newest first
  * @param address     what Borg on the computer is given
+ * @param overHttps   the lines that bring Borg in over the panel's own HTTPS port, null while that is no way in
  * @param hostKey     the fingerprint of Hohenheim's own SSH key, null while it has none
  * @param key         the fingerprint of the computer's key, null while no key opens the place
  * @param keyNote     what the key opens, or that none does
@@ -41,6 +42,7 @@ public record ComputerBackupsView(@NonNull List<WidgetFact> facts, @Nullable Mic
                                   @Nullable String replace, @Nullable InvokeActionState lost, @NonNull String name,
                                   @Nullable Integer usedPercent, @NonNull Microcopy used,
                                   @NonNull List<Microcopy> safe, @NonNull List<ComputerBackupLine> arrived,
-                                  @NonNull String address, @Nullable String hostKey, @Nullable String key,
+                                  @NonNull String address, @Nullable String overHttps, @Nullable String hostKey,
+                                  @Nullable String key,
                                   @NonNull Microcopy keyNote) {
 }

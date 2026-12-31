@@ -62,7 +62,16 @@ public class SniKeyManager extends X509ExtendedKeyManager {
             return null;
         }
 
-        SSLSession session = engine.getHandshakeSession();
+        return aliasFor(engine.getHandshakeSession(), keyType, issuers);
+    }
+
+    @Override
+    public String chooseServerAlias(String keyType, Principal[] issuers, Socket socket) {
+        return aliasFor(socket instanceof SSLSocket tls ? tls.getHandshakeSession() : null, keyType, issuers);
+    }
+
+    /** @return the certificate for the name the client asked for, any for a client that named none; null for neither */
+    private String aliasFor(SSLSession session, String keyType, Principal[] issuers) {
         if (session instanceof ExtendedSSLSession extSession) {
             var serverNames = extSession.getRequestedServerNames();
             if (serverNames != null && !serverNames.isEmpty()) {
@@ -75,11 +84,6 @@ public class SniKeyManager extends X509ExtendedKeyManager {
             }
         }
 
-        return fallback(keyType, issuers);
-    }
-
-    @Override
-    public String chooseServerAlias(String keyType, Principal[] issuers, Socket socket) {
         return fallback(keyType, issuers);
     }
 

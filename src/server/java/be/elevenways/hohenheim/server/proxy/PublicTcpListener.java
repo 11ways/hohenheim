@@ -10,9 +10,11 @@ import be.elevenways.protoblast.common.util.Closeables;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.SequenceInputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -277,6 +279,14 @@ public final class PublicTcpListener implements AutoCloseable {
             String visitor = originalSource.getAddress().getHostAddress();
             if (bannedIpCheck.test(visitor)) {
                 StoppedVisitors.atDoor(visitor, "", "");
+                return;
+            }
+            ConnectionRouter.Door door = decision.door();
+            if (door != null) {
+                // What stands in the buffer beyond the router's own bytes; asking for no more than that never waits.
+                byte[] ahead = input.readNBytes(input.available());
+                door.take(client, new SequenceInputStream(new ByteArrayInputStream(decision.replayBytes()),
+                    new ByteArrayInputStream(ahead)), originalSource, runner);
                 return;
             }
             BackendChoice choice = decision.backend();

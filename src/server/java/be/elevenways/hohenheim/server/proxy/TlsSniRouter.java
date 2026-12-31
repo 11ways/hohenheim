@@ -22,10 +22,13 @@ final class TlsSniRouter implements ConnectionRouter {
 
     private final Resolver resolver;
     private final Supplier<@Nullable InetSocketAddress> terminationAddress;
+    private final BackupsOverHttps backups;
 
-    TlsSniRouter(Resolver resolver, Supplier<@Nullable InetSocketAddress> terminationAddress) {
+    TlsSniRouter(Resolver resolver, Supplier<@Nullable InetSocketAddress> terminationAddress,
+                 BackupsOverHttps backups) {
         this.resolver = resolver;
         this.terminationAddress = terminationAddress;
+        this.backups = backups;
     }
 
     @Override
@@ -43,6 +46,9 @@ final class TlsSniRouter implements ConnectionRouter {
         }
         if (decision.action() == TlsPassthroughRoutes.Action.REJECT) {
             return Decision.reject();
+        }
+        if (backups.asksFor(hello.protocols())) {
+            return new Decision(null, backups, hello.replayBytes());
         }
 
         InetSocketAddress internal = terminationAddress.get();

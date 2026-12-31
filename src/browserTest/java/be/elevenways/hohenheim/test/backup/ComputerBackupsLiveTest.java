@@ -4,8 +4,11 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.instance.ComputerBackupsView;
 import be.elevenways.hohenheim.model.BackupConnectionModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
+import be.elevenways.hohenheim.model.BanModel;
+import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.security.BanScope;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.borg.BorgPlaceServe;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
@@ -15,8 +18,11 @@ import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.proxy.ProxyProtocolV2;
+import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.TlsCertificateTest;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.live.LiveLane;
@@ -25,7 +31,12 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.security.SecurityEvent;
+import be.elevenways.zenit.server.security.SecurityEventSink;
+import be.elevenways.zenit.server.security.SecurityEvents;
+import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.sftp.server.SshHost;
 import be.elevenways.zenit.sftp.server.SshHostConfig;
 import be.elevenways.zenit.sftp.server.SshHostKey;
@@ -46,7 +57,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -56,6 +69,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -72,6 +86,9 @@ class ComputerBackupsLiveTest {
 
     private static final long MB = 1024 * 1024;
     private static final String COMPUTER = "hh-computer-" + UUID.randomUUID().toString().substring(0, 8);
+
+    /** Where the computer is when it comes in over HTTPS. */
+    private static final String HOTEL = "203.0.113.9";
 
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     Path work;
@@ -101,6 +118,18 @@ class ComputerBackupsLiveTest {
         FakeHostVolumes.install();
         Row server = HohenheimSftp.localServer();
         Integer other = null;
+        Integer httpBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.HTTP_PORT);
+        Integer httpsBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.HTTPS_PORT);
+        ProxyServer web = null;
+        Row certificate = null;
+        Row ban = null;
+        List<SecurityEvent> events = new CopyOnWriteArrayList<>();
+        // The ones of this journey's own far addresses: the served app has visitors too.
+        SecurityEventSink told = event -> {
+            if (HOTEL.equals(event.remoteIp())) {
+                events.add(event);
+            }
+        };
         try {
             // 1. A server takes no backups until somebody switches it on; that alone opens the port, and no files.
             assertThatThrownBy(() -> new ComputerBackupsKind().requirePlaceableOn(HostModel.LOCAL_HOST_NAME, Map.of(),
@@ -229,6 +258,51 @@ class ComputerBackupsLiveTest {
             assertThat(folder.resolve("backups")).as("step 8: nothing was made").doesNotExist();
             this.inPlace(image, folder, "mv /place/away /place/backups");
 
+            // 8b. From where no port but the panel's HTTPS is reached: the two lines its page gives bring the same
+            //     Borg to the same place, under the computer's own address, which SSH is not opened to for it.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, 0);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTPS_PORT, 0);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.PROXY_PROTOCOL_TRUSTED_SOURCES,
+                List.of("127.0.0.1/32"));
+            certificate = TlsCertificateTest.saveCert("The panel of " + COMPUTER, "localhost");
+            web = new ProxyServer();
+            web.start();
+            SecurityEvents.addSink(told);
+            this.on("mkdir -p ~/.ssh && printf 'IdentityFile ~/key\\nIdentitiesOnly yes\\nBatchMode yes\\n"
+                + "StrictHostKeyChecking accept-new\\n' > ~/.ssh/config && echo far > ~/files/far", 0);
+            known = this.connections().size();
+            try (ServerSocket hotel = cameFrom(HOTEL, web.getHttpsAddress().getPort())) {
+                String lines = linesFor(hotel);
+                this.on(lines + "borg create ::far ~/files", 0);
+                this.settled(known + 1);
+                Row far = this.connections().getLast();
+                assertThat(far.get(BackupConnectionModel.OUTCOME)).as("step 8b: a backup").isEqualTo("served");
+                assertThat(far.get(BackupConnectionModel.ADDRESS)).as("step 8b: from where it came").isEqualTo(HOTEL);
+                assertThat(events).as("step 8b: nobody is known at a hotel for it").isEmpty();
+
+                // Its key opens no files there and no other sign-in; one that was tried so is a failed sign-in, and a
+                // ban of SSH holds at this door too.
+                String over = "eval ssh ${BORG_RSH#ssh} -p " + hotel.getLocalPort();
+                assertThat(this.on(lines + over + " -s backup@localhost sftp </dev/null").code())
+                    .as("step 8b: no files").isNotZero();
+                assertThat(events).as("step 8b: it did sign in").isEmpty();
+                assertThat(this.on(lines + over + " jelle.ap1@localhost </dev/null").code())
+                    .as("step 8b: a login of the port's own").isEqualTo(255);
+                assertThat(this.on(lines + over + " -F /dev/null -i /root/other -o IdentitiesOnly=yes"
+                    + " -o StrictHostKeyChecking=no -o BatchMode=yes backup@localhost </dev/null").code()).as("step 8b: a key nobody gave a place").isEqualTo(255);
+                Poll.until("each is told", Duration.ofSeconds(5), () -> events.stream()
+                    .filter(event -> BanScope.SSH_UNKNOWN_NAME.equals(event.type())).count() >= 2);
+                assertThat(events).as("step 8b: two guesses, each counted as one at SSH").extracting(SecurityEvent::type)
+                    .containsExactlyInAnyOrder(SecurityEventTypes.AUTH_LOGIN_FAILED, SecurityEventTypes.AUTH_LOGIN_FAILED,
+                        BanScope.SSH_UNKNOWN_NAME, BanScope.SSH_UNKNOWN_NAME);
+                ban = Models.get(BanModel.class).createEmptyRow();
+                ban.set(BanModel.IP, HOTEL);
+                ban.set(BanModel.SCOPE, BanScope.SSH.token());
+                ban.set(BanModel.REASON, "guessed at SSH");
+                Models.get(BanModel.class).save(ban);
+                assertThat(this.on(lines + "borg list").code()).as("step 8b: banned from SSH").isNotZero();
+            }
+
             // 9. The account of whoever connected it closed: told so. Lost or stolen: the backup that arrives now is cut,
             //    the next is told, and the page shows that it tried.
             this.enabled(owner, false);
@@ -245,8 +319,39 @@ class ComputerBackupsLiveTest {
             assertThat(this.page(app).arrived().getFirst().served()).as("step 9: seen").isFalse();
             assertThat(this.page(app).key()).as("step 9: no key opens it").isNull();
             assertThat(this.helpers()).as("no helper is left").isBlank();
+
+            // 10. Over HTTPS an ended key hears the same. Where no server takes backups that way in is not there: what
+            //     answers is the panel's HTTPS, for which this is no request.
+            try (ServerSocket home = cameFrom("203.0.113.10", web.getHttpsAddress().getPort())) {
+                known = this.connections().size();
+                assertThat(this.on(linesFor(home) + "borg list").said()).as("step 10: why")
+                    .contains("key was ended in Hohenheim");
+                this.settled(++known);
+                for (int serverId : List.of(server.get(HostModel.ID), other)) {
+                    Row taking = Models.get(HostModel.class).findById(serverId);
+                    taking.set(HostModel.TAKES_BACKUPS, false);
+                    Models.get(HostModel.class).save(taking);
+                }
+                assertThat(HohenheimSftp.takesComputers()).as("step 10: off").isFalse();
+                assertThat(this.on(linesFor(home) + "borg list").said()).as("step 10: no word of the place")
+                    .doesNotContain("Hohenheim");
+                assertThat(this.connections()).as("step 10: nothing came in").hasSize(known);
+            }
         } finally {
             run(List.of("docker", "rm", "-f", COMPUTER));
+            SecurityEvents.removeSink(told);
+            if (web != null) {
+                web.stop();
+            }
+            if (certificate != null) {
+                Models.get(CertificateModel.class).delete(certificate);
+            }
+            if (ban != null) {
+                Models.get(BanModel.class).delete(ban);
+            }
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, httpBefore);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTPS_PORT, httpsBefore);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.PROXY_PROTOCOL_TRUSTED_SOURCES, List.of());
             FakeHostVolumes.uninstall();
             if (other != null) {
                 HostFixtures.remove(other);
@@ -294,6 +399,49 @@ class ComputerBackupsLiveTest {
     }
 
     private record Ran(int code, @NonNull String said) {
+    }
+
+    /** @return the lines the page gives a computer, for a Hohenheim that is reached at that socket */
+    private static @NonNull String linesFor(@NonNull ServerSocket door) {
+        String before = ServerSettings.VALUES.getValue(ServerSettings.Network.MAIN_URL);
+        ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, "https://localhost:" + door.getLocalPort());
+        try {
+            return ComputerBackups.overHttps() + "\n";
+        } finally {
+            ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, before);
+        }
+    }
+
+    /**
+     * @return where what connects reaches the proxy as a visitor from {@code address}, as through a server that stands
+     *         in front of Hohenheim; closing it leaves what is connected
+     */
+    private static @NonNull ServerSocket cameFrom(@NonNull String address, int httpsPort) throws IOException {
+        ServerSocket door = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
+        byte[] header = ProxyProtocolV2.encode(new InetSocketAddress(address, 4242),
+            new InetSocketAddress("198.51.100.8", 443));
+        Thread.startVirtualThread(() -> {
+            while (!door.isClosed()) {
+                try {
+                    Socket client = door.accept();
+                    Socket proxy = new Socket(InetAddress.getLoopbackAddress(), httpsPort);
+                    proxy.getOutputStream().write(header);
+                    Thread.startVirtualThread(() -> pour(client, proxy));
+                    Thread.startVirtualThread(() -> pour(proxy, client));
+                } catch (IOException closed) {
+                    // The step ended, or the proxy did.
+                }
+            }
+        });
+        return door;
+    }
+
+    private static void pour(@NonNull Socket from, @NonNull Socket to) {
+        try (from; to) {
+            from.getInputStream().transferTo(to.getOutputStream());
+        } catch (IOException closed) {
+            // One end left.
+        }
     }
 
     /** @return what the place held after its last connection */

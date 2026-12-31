@@ -29246,6 +29246,8 @@
   "key_none": {"text": "No key opens this place yet: connect the computer.", "scope": "computer_backups"},
   "key_opens": {"text": "Opens this place and nothing else.", "scope": "computer_backups"},
   "copy_address": {"text": "Copy the address", "scope": "computer_backups"},
+  "over_https_lead": {"text": "From anywhere, abroad and behind any router: these two lines in its terminal instead.", "scope": "computer_backups"},
+  "copy_lines": {"text": "Copy the lines", "scope": "computer_backups"},
   "host_key_lead": {"text": "Hohenheim's own key, which Borg asks to trust the first time:", "scope": "computer_backups"},
   "own_borg": {"text": "Make the repository there yourself (Borg 1.2 to 1.4) and keep its passphrase. If the computer is lost and nobody has the passphrase, nobody can open these backups.", "scope": "computer_backups"},
   "refused_gone": {"text": "This place for backups is no longer here.", "scope": "computer_backups"},

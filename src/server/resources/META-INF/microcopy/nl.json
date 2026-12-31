@@ -29246,6 +29246,8 @@
   "key_none": {"text": "Nog geen sleutel opent deze plaats: verbind de computer.", "scope": "computer_backups"},
   "key_opens": {"text": "Opent deze plaats en niets anders.", "scope": "computer_backups"},
   "copy_address": {"text": "Het adres kopiëren", "scope": "computer_backups"},
+  "over_https_lead": {"text": "Van overal, ook in het buitenland en achter elke router: in plaats daarvan deze twee regels in de terminal.", "scope": "computer_backups"},
+  "copy_lines": {"text": "De regels kopiëren", "scope": "computer_backups"},
   "host_key_lead": {"text": "De sleutel van Hohenheim zelf, die Borg de eerste keer vraagt te vertrouwen:", "scope": "computer_backups"},
   "own_borg": {"text": "Maak de repository daar zelf aan (Borg 1.2 tot 1.4) en bewaar de wachtwoordzin. Is de computer weg en heeft niemand de wachtwoordzin, dan kan niemand deze back-ups openen.", "scope": "computer_backups"},
   "refused_gone": {"text": "Deze plaats voor back-ups is er niet meer.", "scope": "computer_backups"},

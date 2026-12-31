@@ -62,6 +62,7 @@ public class ProxyServer {
     private final CertificateStore certificateStore;
     private final AcmeService acmeService;
     private final ConnectionIdentities connectionIdentities;
+    private final BackupsOverHttps backupsOverHttps;
 
     // Proxy-auth sessions: a dedicated store, fully separate from the admin Zenit.SESSION_STORE.
     // In-memory by default; a DbSessionStore (backed by site_sessions) is a drop-in here.
@@ -124,6 +125,7 @@ public class ProxyServer {
         this.certificateStore = new CertificateStore();
         this.acmeService = new AcmeService(certificateStore);
         this.connectionIdentities = new ConnectionIdentities();
+        this.backupsOverHttps = new BackupsOverHttps(certificateStore);
         long sessionTtl = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.ProxyAuth.SESSION_TTL_SECONDS);
         this.proxySessionStore = new InMemorySessionStore(sessionTtl);
         this.dispatcher = new SiteDispatcher(acmeService, proxySessionStore, certificateStore);
@@ -485,7 +487,7 @@ public class ProxyServer {
             }
 
             startPublicListeners("HTTPS", httpsFrontListeners, httpsPort,
-                new TlsSniRouter(dispatcher::resolveTlsRoute, () -> httpsTerminationAddress),
+                new TlsSniRouter(dispatcher::resolveTlsRoute, () -> httpsTerminationAddress, backupsOverHttps),
                 this::handleHttpsListenerFailure);
             publicHttpsAddress = httpsFrontListeners.get(0).getLocalAddress();
 
