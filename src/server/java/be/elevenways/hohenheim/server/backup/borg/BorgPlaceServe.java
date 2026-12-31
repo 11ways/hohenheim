@@ -36,6 +36,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -64,6 +65,9 @@ public final class BorgPlaceServe implements SshProgram {
     /** The exit status of a connection that was not served, sysexits' "try again later": Borg ends with its words. */
     private static final int LATER = 75;
 
+    /** The exit status of the helper's script when the folder does not hold the backups it should (hohenheim-borg). */
+    private static final int ABSENT = 70;
+
     /** How long a helper whose client is gone is given to end by itself, finishing what it writes. */
     private static final int STOP_SECONDS = 20;
 
@@ -85,16 +89,19 @@ public final class BorgPlaceServe implements SshProgram {
     private final Place place;
     private final Function<Microcopy, String> say;
     private final Consumer<Received> seen;
+    private final Runnable turnedAway;
 
     /**
-     * @param say  words a refusal in the language of whoever the computer is
-     * @param seen told once per connection that reached Borg, after its helper ended
+     * @param say        words a refusal in the language of whoever the computer is
+     * @param seen       told once per connection Borg answered, after its helper is gone
+     * @param turnedAway told of a connection that did not reach Borg
      */
     public BorgPlaceServe(@NonNull Place place, @NonNull Function<Microcopy, String> say,
-                          @NonNull Consumer<Received> seen) {
+                          @NonNull Consumer<Received> seen, @NonNull Runnable turnedAway) {
         this.place = Objects.requireNonNull(place, "place cannot be null");
         this.say = Objects.requireNonNull(say, "say cannot be null");
         this.seen = Objects.requireNonNull(seen, "seen cannot be null");
+        this.turnedAway = Objects.requireNonNull(turnedAway, "turnedAway cannot be null");
     }
 
     /**
@@ -119,18 +126,18 @@ public final class BorgPlaceServe implements SshProgram {
     /**
      * What Hohenheim itself saw of one connection.
      *
-     * @param exitCode     Borg's, -1 when the daemon named none
+     * @param exitCode     Borg's, null when the daemon named none or the computer was gone before it had finished
      * @param repositoryId the Borg id the place holds now, null when it holds none or it could not be read
      * @param bytes        what the place holds on disk, null when it could not be read: unknown, never zero
      */
-    public record Received(int instanceId, @NonNull Instant since, @NonNull Instant until, int exitCode,
-                           @Nullable String repositoryId, @Nullable Long bytes) {
+    public record Received(int instanceId, @NonNull Instant since, @NonNull Instant until,
+                           @Nullable Integer exitCode, @Nullable String repositoryId, @Nullable Long bytes) {
     }
 
     @Override
     public int run(@NonNull SshChannel channel) throws IOException {
         if (!OPEN.add(this.place.instanceId())) {
-            return later(channel, this.say.apply(HohenheimMicrocopy.COMPUTER_BACKUPS.of("refused_busy")));
+            return this.turnAway(channel, "refused_busy");
         }
         try {
             return serve(channel);
@@ -143,7 +150,7 @@ public final class BorgPlaceServe implements SshProgram {
         String serverName = this.place.serverName();
         Row server = Models.get(HostModel.class).findByName(serverName);
         if (server == null) {
-            throw new IOException("No server named '" + serverName + "' holds the place");
+            return this.turnAway(channel, "refused_unready");
         }
         String name = ControllerScope.handle(ControllerScope.KIND_BORG, server.get(HostModel.ID) + "-in"
             + this.place.instanceId() + "-" + UUID.randomUUID().toString().substring(0, 8));
@@ -155,15 +162,22 @@ public final class BorgPlaceServe implements SshProgram {
             this.endLeft(docker);
         } catch (IOException unready) {
             Blast.log("BORG: the place of app", this.place.instanceId(), "is not served -", unready.getMessage());
-            return later(channel, this.say.apply(HohenheimMicrocopy.COMPUTER_BACKUPS.of("refused_unready")));
+            return this.turnAway(channel, "refused_unready");
         }
         Instant since = Now.instant();
+        Received received = null;
         BorgHelper.keep(name);
         try {
             docker.createContainer(name, this.spec(image), ContainerHardening.SERVICE);
-            int exit = converse(docker, name, channel);
-            this.seen.accept(this.received(docker, name, since, exit));
-            return exit < 0 ? LATER : exit;
+            // Attached before its start, so not one byte of it is missed.
+            try (ContainerStream borg = docker.attach(name, false)) {
+                docker.startContainer(name);
+                boolean whole = converse(borg, channel);
+                Integer exit = exitOf(docker, name);
+                received = this.received(docker, name, since, whole ? exit : null);
+            }
+        } catch (IOException notStarted) {
+            Blast.log("BORG: the place of app", this.place.instanceId(), "is not served -", notStarted.getMessage());
         } finally {
             try {
                 docker.stopContainer(name, STOP_SECONDS);
@@ -173,6 +187,14 @@ public final class BorgPlaceServe implements SshProgram {
             }
             BorgHelper.letGo(name);
         }
+        if (received == null) {
+            return this.turnAway(channel, "refused_unready");
+        }
+        if (ABSENT == Objects.requireNonNullElse(received.exitCode(), 0)) {
+            return this.turnAway(channel, "refused_absent");
+        }
+        this.seen.accept(received);
+        return received.exitCode() == null ? LATER : received.exitCode();
     }
 
     /** Ends every helper of this place an earlier process left: this one serves none now ({@link #OPEN}). */
@@ -187,45 +209,84 @@ public final class BorgPlaceServe implements SshProgram {
         }
     }
 
-    /** Carries the client's bytes to Borg and Borg's back until Borg ended. */
-    private static int converse(@NonNull DockerClient docker, @NonNull String name, @NonNull SshChannel channel)
-            throws IOException {
-        // Attached before its start, so not one byte of it is missed.
-        try (ContainerStream borg = docker.attach(name, false)) {
-            docker.startContainer(name);
-            FEEDS.get().startThread(() -> feed(channel.in(), borg));
-            ConsoleStream.Chunk chunk;
-            while ((chunk = borg.next()) != null) {
+    /**
+     * Carries the client's bytes to Borg and Borg's back until Borg ended.
+     *
+     * AIDEV-NOTE: a client that vanished only ends Borg's input, and Borg's own end is waited for all the same: what
+     * arrived until then is counted and recorded. A write to it that failed once ended this method, and that backup was
+     * in no list (seen 2026-12-31).
+     *
+     * @return whether the client stayed until it had said everything
+     */
+    private static boolean converse(@NonNull ContainerStream borg, @NonNull SshChannel channel) {
+        AtomicBoolean gone = new AtomicBoolean();
+        FEEDS.get().startThread(() -> feed(channel, borg, gone));
+        boolean heard = true;
+        ConsoleStream.Chunk chunk;
+        while ((chunk = borg.next()) != null) {
+            if (!heard) {
+                continue;
+            }
+            try {
                 OutputStream to = chunk.stderr() ? channel.err() : channel.out();
                 to.write(chunk.data());
                 to.flush();
-            }
-        }
-        return docker.waitContainer(name, END_WAIT_MS);
-    }
-
-    /**
-     * Hands on what the client sends, then its end. A client that vanished ends the stream instead, which ends Borg's
-     * input as well (StdinOnce).
-     */
-    private static void feed(@NonNull InputStream from, @NonNull ContainerStream borg) {
-        byte[] buffer = new byte[BUFFER];
-        try {
-            int read;
-            while ((read = from.read(buffer)) >= 0) {
-                if (read > 0) {
-                    borg.writeStdin(Arrays.copyOf(buffer, read));
+            } catch (IOException left) {
+                heard = false;
+                if (!channel.finished().getAsBoolean()) {
+                    gone.set(true);
                 }
             }
+        }
+        return !gone.get();
+    }
+
+    /** Hands on what the client sends, then its end, which a client that vanished has as well. */
+    private static void feed(@NonNull SshChannel channel, @NonNull ContainerStream borg, @NonNull AtomicBoolean gone) {
+        byte[] buffer = new byte[BUFFER];
+        int read;
+        while ((read = readFrom(channel.in(), buffer)) >= 0) {
+            try {
+                borg.writeStdin(Arrays.copyOf(buffer, read));
+            } catch (IOException ended) {
+                // Borg takes no more; its own words and exit status say why.
+                return;
+            }
+        }
+        if (!channel.finished().getAsBoolean()) {
+            gone.set(true);
+        }
+        try {
             borg.endStdin();
-        } catch (IOException gone) {
+        } catch (IOException unsaid) {
+            // The end of the whole stream ends Borg's input too (StdinOnce).
             borg.close();
+        }
+    }
+
+    /** @return how many bytes the client sent, -1 when nothing more comes, however that is */
+    private static int readFrom(@NonNull InputStream client, byte @NonNull [] buffer) {
+        try {
+            return client.read(buffer);
+        } catch (IOException gone) {
+            return -1;
+        }
+    }
+
+    /** @return the exit status of a helper that closed its streams, null when it could not be learned */
+    private static @Nullable Integer exitOf(@NonNull DockerClient docker, @NonNull String name) {
+        try {
+            int exit = docker.waitContainer(name, END_WAIT_MS);
+            return exit < 0 ? null : exit;
+        } catch (IOException unknown) {
+            Blast.log("BORG: how helper", name, "ended is not known -", unknown.getMessage());
+            return null;
         }
     }
 
     /** @return what the script left of the place; what cannot be read stays unknown */
     private @NonNull Received received(@NonNull DockerClient docker, @NonNull String name, @NonNull Instant since,
-                                       int exit) {
+                                       @Nullable Integer exit) {
         String id = null;
         Long bytes = null;
         try {
@@ -263,6 +324,11 @@ public final class BorgPlaceServe implements SshProgram {
                 // A mount, not a bind string: the daemon refuses a folder that is not there instead of making it.
                 "Mounts", List.of(Map.of("Type", "bind", "Source", this.place.folder(), "Target", "/place",
                     "ReadOnly", false))));
+    }
+
+    private int turnAway(@NonNull SshChannel channel, @NonNull String why) throws IOException {
+        this.turnedAway.run();
+        return later(channel, this.say.apply(HohenheimMicrocopy.COMPUTER_BACKUPS.of(why)));
     }
 
     /** @return a program that serves nothing and says why, in words already in the reader's language */

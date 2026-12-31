@@ -195,7 +195,7 @@ public final class ComputerBackups {
         Long added = after == null ? null : before != null ? Long.valueOf(Math.max(0, after - before))
             : began ? after : null;
         record(received.instanceId(), Outcome.SERVED, address, received.since(), received.until(),
-            received.exitCode() < 0 ? null : received.exitCode(), after, added);
+            received.exitCode(), after, added);
     }
 
     /** Records a connection that was turned away. */

@@ -29239,6 +29239,7 @@
   "refused_server_off": {"text": "Deze server neemt nu geen back-ups van computers aan. Er is niets veranderd.", "scope": "computer_backups"},
   "refused_stopped": {"text": "Deze plaats is gestopt in Hohenheim. Er is niets veranderd.", "scope": "computer_backups"},
   "refused_unready": {"text": "De server met deze back-ups kan ze nu niet aannemen. Er is niets veranderd; probeer het later opnieuw.", "scope": "computer_backups"},
+  "refused_absent": {"text": "De back-ups van deze computer staan niet meer waar ze stonden. Er is niets veranderd; vraag het aan een beheerder van Hohenheim.", "scope": "computer_backups"},
   "refused_no_room": {"text": "De schijf met deze back-ups is te vol voor een nieuwe. Wat er staat, is heel.", "scope": "computer_backups"},
   "refused_busy": {"text": "Er loopt nog een andere back-up van deze computer. Er is niets veranderd; probeer het later opnieuw.", "scope": "computer_backups"},
   "refused_key_ended": {"text": "De sleutel van deze computer is beëindigd in Hohenheim. De back-ups staan er nog.", "scope": "computer_backups"},

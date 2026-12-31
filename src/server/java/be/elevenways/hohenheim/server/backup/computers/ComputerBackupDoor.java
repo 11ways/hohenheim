@@ -45,6 +45,9 @@ public final class ComputerBackupDoor implements SshService {
     /** A computer reads its whole disk before it sends the first byte of a large backup. */
     private static final Duration QUIET = Duration.ofHours(6);
 
+    /** How often a computer is asked whether it is still there: a lid that closed must not hold its place for hours. */
+    private static final Duration ASK = Duration.ofSeconds(30);
+
     /** What the last key a connection offered comes to. */
     private sealed interface Offered {
 
@@ -122,6 +125,11 @@ public final class ComputerBackupDoor implements SshService {
         return QUIET;
     }
 
+    @Override
+    public @NonNull Duration askEvery(@NonNull SshPeer peer) {
+        return ASK;
+    }
+
     /**
      * Serves the place whatever the command says: {@link BorgPlaceServe} never reads it. A shell or a subsystem is
      * none of this door's.
@@ -148,7 +156,8 @@ public final class ComputerBackupDoor implements SshService {
                 : new ComputerBackups.Admission.Refused(ComputerBackups.words("refused_key_ended"))) {
             case ComputerBackups.Admission.Admitted admitted -> new BorgPlaceServe(admitted.place(),
                 words -> say(words, locales),
-                received -> asSystem(() -> ComputerBackups.received(received, address)));
+                received -> asSystem(() -> ComputerBackups.received(received, address)),
+                () -> asSystem(() -> ComputerBackups.turnedAway(opens.instanceId(), Outcome.REFUSED, address)));
             case ComputerBackups.Admission.Refused refused -> {
                 ComputerBackups.turnedAway(opens.instanceId(), Outcome.REFUSED, address);
                 yield BorgPlaceServe.refusing(say(refused.words(), locales));

@@ -29239,6 +29239,7 @@
   "refused_server_off": {"text": "This server takes no backups of computers now. Nothing was changed.", "scope": "computer_backups"},
   "refused_stopped": {"text": "This place is stopped in Hohenheim. Nothing was changed.", "scope": "computer_backups"},
   "refused_unready": {"text": "The server that holds these backups cannot take them now. Nothing was changed; try again later.", "scope": "computer_backups"},
+  "refused_absent": {"text": "The backups of this computer are not where they were. Nothing was changed; ask an administrator of Hohenheim.", "scope": "computer_backups"},
   "refused_no_room": {"text": "The disk with these backups is too full for a new one. What is there is whole.", "scope": "computer_backups"},
   "refused_busy": {"text": "Another backup of this computer is still running. Nothing was changed; try again later.", "scope": "computer_backups"},
   "refused_key_ended": {"text": "This computer's key was ended in Hohenheim. Its backups are still there.", "scope": "computer_backups"},

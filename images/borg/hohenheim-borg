@@ -37,8 +37,9 @@ fi
 
 # hohenheim-receive QUOTA_MB ID|new: answers one connection of a computer that backs up into the place bound at /place
 # (BorgPlaceServe), adding only. ID is the Borg id the place must hold; "new" says none is known yet. Anything else in
-# the place is refused before Borg starts, so a missing or emptied one is never begun again. What it held when the
-# connection ended, "ID BYTES", is left in the marks folder; the lines go nowhere else, as standard output is Borg's.
+# the place is refused before Borg starts, so a missing or emptied one is never begun again: exit 70, whose words are
+# BorgPlaceServe's. What it held when the connection ended, "ID BYTES", is left in the marks folder; the lines go
+# nowhere else, as standard output is Borg's.
 #
 # AIDEV-NOTE: the lock of the place IS broken here, unlike a repository elsewhere (the note above): Hohenheim alone
 # opens a place, one helper at a time (BorgPlaceServe holds it), so a lock found now is a killed connection's.
@@ -50,7 +51,6 @@ if [ "${1:-}" = "hohenheim-receive" ]; then
     holds() { sed -n 's/^id = //p' "$place/config" 2>/dev/null | head -n 1; }
     found="$(holds)"
     if [ "$expected" != new ] && [ "$found" != "$expected" ]; then
-        echo "hohenheim-refused: absent" >&2
         exit 70
     fi
     if [ -n "$found" ]; then
