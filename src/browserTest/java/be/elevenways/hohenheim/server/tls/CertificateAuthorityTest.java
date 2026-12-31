@@ -12,9 +12,9 @@ import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
-import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.auth.test.TestAccounts;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.KnownCapabilities;
@@ -287,14 +287,14 @@ class CertificateAuthorityTest extends HohenheimHttpTestBase {
             .describedAs("step 1: the enabled requester renews its name").containsKey("owned." + ZONE);
 
         // 2. Disabled, it keeps every grant and renews nothing.
-        setEnabled(requesterId, false);
+        TestAccounts.setEnabled(requesterId, false);
         assertThatThrownBy(() -> CertificateAuthority.authorize(CertificateAuthority.Requester.ofSubject(stored),
                 List.of("owned." + ZONE)))
             .describedAs("step 2: a disabled requester's renewal is refused")
             .isInstanceOf(CertificateAuthority.Refused.class);
 
         // 3. Enabled again, it renews again: the refusal was the account's state, not a poisoned certificate.
-        setEnabled(requesterId, true);
+        TestAccounts.setEnabled(requesterId, true);
         assertThat(CertificateAuthority.authorize(CertificateAuthority.Requester.ofSubject(stored),
                 List.of("owned." + ZONE)))
             .describedAs("step 3: re-enabled, it renews").containsKey("owned." + ZONE);
@@ -305,11 +305,6 @@ class CertificateAuthorityTest extends HohenheimHttpTestBase {
                 List.of("owned." + ZONE)))
             .describedAs("step 4: a deleted requester's renewal is refused")
             .isInstanceOf(CertificateAuthority.Refused.class);
-    }
-
-    private static void setEnabled(UUID userId, boolean enabled) {
-        Models.get(UserModel.class).find().where(UserModel.ID.eq(userId))
-            .assign(UserModel.ENABLED, enabled).updateAll();
     }
 
     /**

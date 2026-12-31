@@ -28,7 +28,7 @@ import be.elevenways.hohenheim.test.TlsCertificateTest;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.live.LiveLane;
-import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.test.TestAccounts;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -331,10 +331,10 @@ class ComputerBackupsLiveTest {
 
             // 9. The account of whoever connected it closed: told so. Lost or stolen: the backup that arrives now is cut,
             //    the next is told, and the page shows that it tried.
-            this.enabled(owner, false);
+            TestAccounts.setEnabled(owner, false);
             assertThat(this.on("ssh $SSH -p $P backup@127.0.0.1 borg </dev/null").said()).as("step 9: the account")
                 .contains("connected this computer is closed");
-            this.enabled(owner, true);
+            TestAccounts.setEnabled(owner, true);
             this.slow("more");
             known = this.connections().size();
             ComputerBackups.disconnect(this.place);
@@ -497,11 +497,6 @@ class ComputerBackupsLiveTest {
         this.on("rm -rf ~/.cache/borg/*/lock.*; held=$(du -sk /seen | cut -f1);"
             + " setsid borg create --lock-wait 5 --upload-ratelimit 10000 $R::" + name + " ~/files >/tmp/said 2>&1 &"
             + " echo $! > /tmp/pid; while [ $(du -sk /seen | cut -f1) -lt $((held + 1000)) ]; do sleep 0.05; done", 0);
-    }
-
-    private void enabled(@NonNull UUID account, boolean enabled) {
-        Models.get(UserModel.class).find().where(UserModel.ID.eq(account)).assign(UserModel.ENABLED, enabled)
-            .updateAll();
     }
 
     /** Moves something in the place itself, as the root its helpers are. */
