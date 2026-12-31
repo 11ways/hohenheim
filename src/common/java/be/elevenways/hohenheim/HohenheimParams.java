@@ -197,4 +197,10 @@ public final class HohenheimParams {
     public static final ParameterDefinition<String> SPEED =
         ParameterDefinition.builder(String.class).name("speed")
             .stringResolver(value -> value).build();
+
+    /** On the page of a place for backups: ask a new computer's key though it has one. */
+    public static final ParameterDefinition<String> CONNECT = ParameterDefinition.builder(String.class)
+        .name("connect")
+        .stringResolver(value -> value)
+        .build();
 }

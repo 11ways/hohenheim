@@ -75,6 +75,10 @@ public final class HohenheimWidgets {
         HohenheimTemplateIds.WIDGET_INSTANCE_ENDPOINTS,
         HohenheimMicrocopy.INSTANCE_OVERVIEW.of("endpoint"), "plug");
 
+    /** Whether a server takes the backups of other computers. */
+    public static final DisplayWidget SERVER_BACKUPS = register("server_backups",
+        HohenheimTemplateIds.WIDGET_SERVER_BACKUPS, HohenheimMicrocopy.COMPUTER_BACKUPS.of("server_card"), "laptop");
+
     /** The page of a place one computer backs up into. */
     public static final DisplayWidget COMPUTER_BACKUPS = register("computer_backups",
         HohenheimTemplateIds.WIDGET_COMPUTER_BACKUPS, HohenheimMicrocopy.COMPUTER_BACKUPS.of("backups"), "laptop");

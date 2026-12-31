@@ -258,7 +258,8 @@ public final class ServedFolderScreens {
         .build();
 
     /** The switches of a server's page, each its own field of the server, which server_set changes too. */
-    private static final List<BooleanField> SWITCHED = List.of(HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP);
+    private static final List<BooleanField> SWITCHED = List.of(HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP,
+        HostModel.TAKES_BACKUPS);
 
     /**
      * The presses of a server's page on its own change (server_set): its switches, "Serve shared folders to computers"
@@ -362,7 +363,7 @@ public final class ServedFolderScreens {
     }
 
     /** @return where a press of one of the server's switches posts, landing on its page again */
-    private static @NonNull String pressOf(@NonNull Row server, @NonNull String panelSlug,
+    static @NonNull String pressOf(@NonNull Row server, @NonNull String panelSlug,
                                            @NonNull BooleanField field) {
         int serverId = server.get(HostModel.ID);
         return CmsRoutes.invoke(panelSlug, HohenheimSlugs.HOSTS, HostingRecordWrites.HOSTS.change().id())

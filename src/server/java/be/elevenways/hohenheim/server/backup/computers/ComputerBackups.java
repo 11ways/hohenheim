@@ -1,5 +1,14 @@
 package be.elevenways.hohenheim.server.backup.computers;
 
+import java.util.function.Function;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import be.elevenways.hohenheim.server.host.StorageNeed;
+import be.elevenways.zenit.widget.common.data.WidgetFact;
+import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.hohenheim.instance.ComputerPresence;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.ComputerBackupLine;
 import be.elevenways.hohenheim.instance.ComputerBackupsView;
@@ -249,8 +258,57 @@ public final class ComputerBackups {
         Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(instanceId)).delete();
     }
 
-    /** @return the page of one place */
-    public static @NonNull ComputerBackupsView view(@NonNull Row app) {
+    /**
+     * The servers of this Hohenheim that take backups, each with the area a new place goes to and its room now.
+     *
+     * @return the choices of the form, the one with most room first
+     */
+    public static @NonNull List<FieldOption<Integer>> servers() {
+        Map<FieldOption<Integer>, Long> room = new LinkedHashMap<>();
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.TAKES_BACKUPS.eq(true)).all()) {
+            StorageAreas.Area area = areaOf(server);
+            DiskSpace space = StorageAreas.spaceOf(server, area);
+            room.put(FieldOption.of((Integer) server.get(HostModel.ID), Microcopy.literal(HostModel.labelOf(server)))
+                .withDescription(words(space == null ? "kept_unknown" : "kept").withArg("area", area.name())
+                    .withArg("free", space == null ? 0L : space.freeBytes())), space == null ? -1L : space.freeBytes());
+        }
+        return room.entrySet().stream().sorted(Map.Entry.<FieldOption<Integer>, Long>comparingByValue().reversed())
+            .map(Map.Entry::getKey).toList();
+    }
+
+    /** @return the area of the server a new place goes to: the one it names, else one that takes snapshots */
+    public static StorageAreas.@NonNull Area areaOf(@NonNull Row server) {
+        String named = server.get(HostModel.BACKUPS_AREA);
+        return named == null || named.isBlank()
+            ? StorageAreas.place(server, StorageNeed.SNAPSHOTS, List.of()).area() : StorageAreas.named(server, named);
+    }
+
+    /** @return how many computers have a place on the server, and what those hold together */
+    public static @NonNull Microcopy heldOn(@NonNull Row server) {
+        long bytes = 0;
+        int places = 0;
+        for (Row app : Models.get(InstanceModel.class).find()
+                .where(InstanceModel.KIND.eq(ComputerBackupsKind.ID.toString()))
+                .where(InstanceModel.HOST_ID.eq((Integer) server.get(HostModel.ID))).all()) {
+            places++;
+            Row place = placeRow(app.get(InstanceModel.ID));
+            Long held = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
+            bytes += held == null ? 0 : held;
+        }
+        return words("server_holds").withArg("count", places).withArg("bytes", bytes);
+    }
+
+    /**
+     * @param connect gives the place a key, null for a reader who may not
+     * @param replace where the page is that asks a new key while it has one
+     * @param lost    ends its key, null for a reader who may not
+     * @param asks    whether the page asks a new key though the place has one
+     * @param reader  resolves the facts' words
+     * @return the page of one place
+     */
+    public static @NonNull ComputerBackupsView view(@NonNull Row app, @Nullable InvokeActionState connect,
+                                                    @NonNull String replace, @Nullable InvokeActionState lost,
+                                                    boolean asks, @NonNull Function<Microcopy, String> reader) {
         int instanceId = app.get(InstanceModel.ID);
         long limit = ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)) * 1_000_000;
         Row place = placeRow(instanceId);
@@ -272,7 +330,32 @@ public final class ComputerBackups {
             arrived.add(line(row));
         }
         Row key = keyOf(instanceId);
-        return new ComputerBackupsView(held == null ? null : (int) Math.min(100, held * 100 / limit), used, safe,
+        ComputerPresence presence = ComputerBackupsKind.presence(InstanceModel.settingsOf(app));
+        Row last = Models.get(BackupConnectionModel.class).find()
+            .where(BackupConnectionModel.INSTANCE_ID.eq(instanceId))
+            .where(BackupConnectionModel.OUTCOME.eq(Outcome.SERVED.token()))
+            .where(BackupConnectionModel.ADDED_BYTES.gt(0L))
+            .orderBy(BackupConnectionModel.BEGAN_AT, SortOrder.DESC).first();
+        Instant lastAt = last == null ? null : last.get(BackupConnectionModel.ENDED_AT);
+        List<WidgetFact> facts = new ArrayList<>();
+        if (lastAt != null) {
+            facts.add(WidgetFact.of(reader.apply(words("last_backup")),
+                reader.apply(words("when").withArg("at", lastAt))));
+        }
+        facts.add(WidgetFact.of(reader.apply(words("warns_after")),
+            reader.apply(words("days_without").withArg("days", presence.silentDays()))));
+        if (key != null) {
+            Row person = Models.get(UserModel.class).findById(key.get(SshKeyModel.USER_ID));
+            facts.add(WidgetFact.of(reader.apply(words("connected_by")), reader.apply(words("connected_by_on")
+                .withArg("name", person == null ? "?" : UserModel.personName(person))
+                .withArg("at", key.get(SshKeyModel.CREATED_AT)))));
+        }
+        long days = lastAt == null ? 0 : Duration.between(lastAt, Now.instant()).toDays();
+        boolean silent = days >= presence.silentDays();
+        return new ComputerBackupsView(facts, silent ? words("silent_for").withArg("days", days) : null,
+            silent ? words("silent_since").withArg("at", lastAt) : null, key == null || asks ? connect : null,
+            key == null || asks || connect == null ? null : replace, key == null ? null : lost,
+            InstanceModel.nameOf(app), held == null ? null : (int) Math.min(100, held * 100 / limit), used, safe,
             arrived, addressOf(), SftpHostKeys.fingerprint(), key == null ? null : key.get(SshKeyModel.FINGERPRINT),
             words(key == null ? "key_none" : "key_opens"));
     }

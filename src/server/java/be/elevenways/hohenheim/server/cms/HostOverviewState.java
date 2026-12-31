@@ -1,5 +1,9 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
+import be.elevenways.hohenheim.instance.ServerBackupsView;
 import be.elevenways.protoblast.common.i18n.wording.ByteShare;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.AttentionSeverity;
@@ -115,6 +119,25 @@ import java.util.function.UnaryOperator;
 public final class HostOverviewState {
 
     private HostOverviewState() {}
+
+    private static @NonNull ServerBackupsView backupsView(@NonNull Row server, @NonNull String panelSlug) {
+        int serverId = server.get(HostModel.ID);
+        boolean on = ComputerBackups.taken(server);
+        Microcopy where = null;
+        if (on) {
+            StorageAreas.Area area = ComputerBackups.areaOf(server);
+            DiskSpace space = StorageAreas.spaceOf(server, area);
+            where = HohenheimMicrocopy.COMPUTER_BACKUPS.of(space == null ? "server_area_unknown" : "server_area")
+                .withArg("area", area.name()).withArg("free", space == null ? 0L : space.freeBytes());
+        }
+        return new ServerBackupsView(on, HohenheimMicrocopy.COMPUTER_BACKUPS.of("server_yes")
+            .withArg("server", HostModel.labelOf(server)),
+            ServedFolderScreens.pressOf(server, panelSlug, HostModel.TAKES_BACKUPS), where,
+            CmsRoutes.detail(panelSlug, HohenheimSlugs.HOSTS, serverId).toUrl(),
+            on ? HohenheimMicrocopy.COMPUTER_BACKUPS.of("server_reach").withArg("address",
+                HohenheimSftp.doorAddress()) : null,
+            on ? ComputerBackups.heldOn(server) : null, CmsRoutes.list(panelSlug, HohenheimSlugs.APPS).toUrl());
+    }
 
     public static @NonNull WidgetTree widgets(@NonNull Row server, @NonNull AccessContext accessContext) {
         Conduit conduit = accessContext.conduit();
@@ -337,6 +360,13 @@ public final class HostOverviewState {
         if (devices != null) {
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_DEVICES.id(), Map.of())
                 .withData(devices)))));
+        }
+        // Whether other computers may back up to it (board FO304): a server that runs containers can, an administrator
+        // says so.
+        if (HohenheimAccess.isAdmin(accessContext)
+                && HostModel.RUNTIME_DOCKER.equals(server.get(HostModel.RUNTIME))) {
+            bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.SERVER_BACKUPS.id(), Map.of())
+                .withData(backupsView(server, panelSlug))))));
         }
         // Its networks of its own under its devices (board FO154 screen 1): only a server that can hold one lists them.
         ServerNetworksView networks = NetworkParts.serverView(server, panelSlug, accessContext);

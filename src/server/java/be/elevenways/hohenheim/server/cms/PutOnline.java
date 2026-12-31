@@ -1,5 +1,9 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
+import be.elevenways.hohenheim.instance.ComputerPresence;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSources;
@@ -176,6 +180,8 @@ public final class PutOnline {
     static final Microcopy STEP_OPTIONS = HohenheimMicrocopy.PUT_ONLINE.of("step_options");
     static final Microcopy STEP_HTTPS = HohenheimMicrocopy.PUT_ONLINE.of("step_https");
     static final Microcopy STEP_LIVE = HohenheimMicrocopy.PUT_ONLINE.of("step_live");
+    /** A computer's last step: its key, on the place's own page. */
+    static final Microcopy STEP_CONNECT = HohenheimMicrocopy.PUT_ONLINE.of("step_connect");
     static final Microcopy STEP_PORTS = HohenheimMicrocopy.PUT_ONLINE.of("step_ports");
 
     /* The journey's step before every flow's own form (the chooser) and its last, the run page: each operation's run
@@ -230,6 +236,13 @@ public final class PutOnline {
         OperationSteps.step("app", PutOnlineGroup.MACHINE.words(HohenheimMicrocopy.PUT_ONLINE.of("run_app"))),
         OperationSteps.step("live", HohenheimMicrocopy.PUT_ONLINE.of("run_live")))
         .inJourneyAfterItsForm(BEFORE_FORM, STEP_LIVE)
+        .titled(titleFrom(InstanceTemplateOperations.NAME.getName()));
+
+    /** The run's steps for a place one computer backs up into: the place, then its folder and its key's turn. */
+    private static final OperationSteps COMPUTER_STEPS = OperationSteps.of(
+        OperationSteps.step("app", HohenheimMicrocopy.PUT_ONLINE.of("run_place")),
+        OperationSteps.step("live", HohenheimMicrocopy.PUT_ONLINE.of("run_place_open")))
+        .inJourneyAfterItsForm(BEFORE_FORM, STEP_CONNECT)
         .titled(titleFrom(InstanceTemplateOperations.NAME.getName()));
 
     /** The run's steps for a service of one kind: the app, its ports, its game address, then live. */
@@ -453,6 +466,38 @@ public final class PutOnline {
         .step(ImportNameServerStep.step())
         .build();
 
+    /** The computer's name: the place is called after it. */
+    private static final StringField COMPUTER_NAME = StringField.builder(InstanceTemplateOperations.NAME.getName())
+        .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("computer_name")).required().build();
+
+    private static final StringField COMPUTER_PRESENCE = StringField
+        .builder(ComputerBackupsKind.PRESENCE.getName()).label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("presence"))
+        .defaultValue(ComputerPresence.OFTEN_OFF.token()).build();
+
+    private static final IntegerField COMPUTER_KEPT = IntegerField.builder()
+        .name(InstanceTemplateOperations.HOST_ID.getName()).label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("kept_on"))
+        .required().build();
+
+    private static final IntegerField COMPUTER_PROJECT = IntegerField.builder()
+        .name(InstanceTemplateOperations.PROJECT_ID.getName())
+        .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("seen_by"))
+        .help(HohenheimMicrocopy.COMPUTER_BACKUPS.of("seen_by_help")).build();
+
+    /** A place one computer backs up into (board FO304): the computer, how much, where, and who sees it. */
+    private static final FormSpec COMPUTER_INPUT = FormSpec.builder()
+        .add(COMPUTER_NAME)
+        .add(Select.of(COMPUTER_PRESENCE).options(OptionSource.of(FieldOption.eachOf(
+            List.of(ComputerPresence.values()), ComputerPresence::token, ComputerPresence::label,
+            ComputerPresence::help))).presentation(Select.Presentation.CARDS).clearable(false).build())
+        .add(ComputerBackupsKind.SIZE_LIMIT_GB)
+        .add(Select.of(COMPUTER_KEPT).options(OptionSource.dynamic(context -> ComputerBackups.servers()))
+            .presentation(Select.Presentation.CARDS).clearable(false)
+            .emptyReason(context -> HohenheimMicrocopy.COMPUTER_BACKUPS.of("no_server")).build())
+        .add(RelationPick.of(COMPUTER_PROJECT, ProjectModel.MODEL_ID).creatable(false).clearable(true).build())
+        .step(FormStep.of(WHERE, STEP_WHERE, COMPUTER_NAME.getName(), COMPUTER_PRESENCE.getName(),
+            ComputerBackupsKind.SIZE_LIMIT_GB.getName(), COMPUTER_KEPT.getName(), COMPUTER_PROJECT.getName()))
+        .build();
+
     /**
      * A service of one kind: where it runs, its kind's own settings, then its Ports step: the ports as rows and the
      * game address. No address and no HTTPS: it is reached on its ports.
@@ -606,6 +651,15 @@ public final class PutOnline {
     public record Machine(@Nullable String name, @Nullable Integer hostId, @Nullable String kind,
                           @Nullable Map<String, Object> settings, @Nullable String installMedia,
                           @Nullable String name_server) {
+    }
+
+    /**
+     * A place one computer backs up into.
+     *
+     * @param size_limit_gb spelled as its form field, which the boot check holds every record component to
+     */
+    public record Computer(@Nullable String name, @Nullable String presence, @Nullable Integer size_limit_gb,
+                           @Nullable Integer hostId, @Nullable Integer projectId) {
     }
 
     /**
@@ -771,6 +825,25 @@ public final class PutOnline {
             .facts(OperationFact.REACHES_OUTSIDE)
             .command(CmsCommands.EXTERNAL)
             .background(MACHINE_STEPS)
+            .register();
+
+    /** Makes the place one computer backs up into; the computer is connected on that place's own page. */
+    public static final Operation<Void, Computer, Integer> PUT_COMPUTER_ONLINE =
+        Operation.declare(HohenheimIds.id("put_computer_online"))
+            .label(HohenheimMicrocopy.PUT_ONLINE.of("put_online"))
+            .happened(HohenheimMicrocopy.PUT_ONLINE.of("computer_happened"))
+            .icon(Icon.of("laptop"))
+            .noSubject()
+            .notForAssistants(KIND_SETTINGS)
+            .gate(OPERATOR)
+            .input(OperationInput.of(COMPUTER_INPUT, Computer.class, values -> new Computer(
+                values.get(COMPUTER_NAME), values.get(COMPUTER_PRESENCE), values.get(ComputerBackupsKind.SIZE_LIMIT_GB),
+                values.get(COMPUTER_KEPT), values.get(COMPUTER_PROJECT))))
+            .result(Integer.class)
+            .rateLimit(HohenheimEndpoints.INSTANCE_CREATE_LIMIT)
+            .facts(OperationFact.REACHES_OUTSIDE)
+            .command(CmsCommands.EXTERNAL)
+            .background(COMPUTER_STEPS)
             .register();
 
     /**

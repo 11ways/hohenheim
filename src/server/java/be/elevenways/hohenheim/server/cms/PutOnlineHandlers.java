@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -128,6 +129,7 @@ final class PutOnlineHandlers {
             .inputScope(PutOnlineHandlers::workloadServiceScope)
             .authorize(PutOnlineHandlers::admitWorkloadService)
             .handle(PutOnlineHandlers::putWorkloadServiceOnline);
+        OperationHandlers.attach(PutOnline.PUT_COMPUTER_ONLINE).handle(PutOnlineHandlers::putComputerOnline);
         OperationHandlers.attach(PutOnline.PUT_MACHINE_ONLINE)
             .authorize(PutOnlineHandlers::admitMachine)
             .handle(PutOnlineHandlers::putMachineOnline);
@@ -700,6 +702,39 @@ final class PutOnlineHandlers {
             new InstanceDevices().attachInstallMedia(instanceId, media);
         }
         firstStart(call, instanceId, null, null, null);
+        return instanceId;
+    }
+
+    /**
+     * The place, in the chosen project, then its folder: from then on it waits for its computer's key.
+     *
+     * @return the new instance's id
+     */
+    private static @NonNull Integer putComputerOnline(@NonNull OperationCall<Void, PutOnline.Computer> call) {
+        PutOnline.Computer input = Objects.requireNonNull(call.input(), "put online has its input");
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put(ComputerBackupsKind.SIZE_LIMIT_GB.getName(), input.size_limit_gb());
+        settings.put(ComputerBackupsKind.PRESENCE.getName(), input.presence());
+        Row place;
+        try {
+            place = Projects.createInto(input.projectId(), null, call.access(), null,
+                InstanceTemplateOperations.PROJECT_ID.getName(), InstanceTemplateOperations.ENVIRONMENT_ID.getName(),
+                () -> createOfKind(call, input.name(), input.hostId(), ComputerBackupsKind.ID.toString(), settings,
+                    null));
+        } catch (Violations refused) {
+            throw HohenheimViolations.runRefusal("app", refused);
+        }
+        int instanceId = place.get(InstanceModel.ID);
+        try {
+            new InstanceService().deploy(instanceId, InstanceOperationHandlers.triggerOf(call.surface()));
+        } catch (Violations | DomainRefusal notStarted) {
+            Blast.log("PUT_ONLINE: the place", instanceId, "was not opened:", notStarted.getMessage());
+            call.reportOutcome(message("not_started"));
+            call.reportStepUndone(done("live_waiting"));
+            return instanceId;
+        }
+        call.reportOutcome(message("place_open"));
+        call.reportStepDone(done("place_open"));
         return instanceId;
     }
 

@@ -618,6 +618,16 @@
         }
     }
 
+    // The form that connects a computer: its parts a clear step apart, a line that belongs to the one above it close.
+    .hh-computer-connect {
+        display: grid;
+        gap: var(--pl-space-lg);
+
+        code {
+            overflow-wrap: anywhere;
+        }
+    }
+
     .hh-server-overview {
         .hh-overview-card {
             margin-bottom: var(--pl-space-md);

@@ -92,6 +92,8 @@ public final class HohenheimTemplateIds {
         Identifier.of("hohenheim", "cms/widget-instance-endpoints");
     public static final Identifier WIDGET_COMPUTER_BACKUPS =
         Identifier.of("hohenheim", "cms/widget-computer-backups");
+    public static final Identifier WIDGET_SERVER_BACKUPS =
+        Identifier.of("hohenheim", "cms/widget-server-backups");
     public static final Identifier WIDGET_INSTANCE_LIVE_USAGE =
         Identifier.of("hohenheim", "cms/widget-instance-live-usage");
     public static final Identifier WIDGET_INSTANCE_LIVE_FIGURE =

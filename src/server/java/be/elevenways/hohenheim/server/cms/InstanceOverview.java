@@ -1,5 +1,13 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.zenit.common.routing.RouteTarget;
+import be.elevenways.zenit.cms.common.panel.PanelRegistry;
+import be.elevenways.zenit.cms.common.panel.PanelRequest;
+import java.util.function.Function;
+import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
+import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.HohenheimParams;
+import be.elevenways.hohenheim.instance.ComputerBackupsView;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.text.Texts;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
@@ -159,7 +167,7 @@ public final class InstanceOverview {
 
         if (ComputerBackupsKind.isPlace(instance)) {
             List<WidgetInstance> place = List.of(new WidgetInstance(HohenheimWidgets.COMPUTER_BACKUPS.id(), Map.of())
-                .withData(ComputerBackups.view(instance)));
+                .withData(placeView(instance, instanceId, panelSlug, accessContext)));
             return AppOverview.compose(top, place, List.of(AppOverview.details(
                 facts(instance, instance, serverId, panelSlug, delegated, accessContext))));
         }
@@ -228,6 +236,21 @@ public final class InstanceOverview {
             side.add(yourPart(instanceId, accessContext, locales, resolver));
         }
         return AppOverview.compose(top, main, side);
+    }
+
+    /** The page of a place one computer backs up into, with the presses this reader is offered on it. */
+    private static @NonNull ComputerBackupsView placeView(@NonNull Row place, int instanceId,
+                                                          @NonNull String panelSlug, @NonNull AccessContext access) {
+        PanelRequest request = new PanelRequest(Objects.requireNonNull(PanelRegistry.getBySlug(panelSlug),
+            "the page's panel"), access.conduit(), access, null);
+        RouteTarget page = CmsRoutes.subpage(panelSlug, HohenheimSlugs.INSTANCES, instanceId, RecordOverview.SLUG);
+        Function<Identifier, @Nullable InvokeActionState> offered = action -> CmsSupport.rowOffers(request,
+            HohenheimSlugs.INSTANCES, List.of(place), page.toUrl(), action).apply(place);
+        return ComputerBackups.view(place, offered.apply(InstanceOperations.CONNECT_COMPUTER.id()),
+            page.with(HohenheimParams.CONNECT, "1").toUrl(),
+            offered.apply(InstanceOperations.DISCONNECT_COMPUTER.id()),
+            access.conduit().getParameter(HohenheimParams.CONNECT) != null,
+            words -> words.resolve(access.conduit().getLocales(), access.conduit().getMessageResolver()));
     }
 
     /**

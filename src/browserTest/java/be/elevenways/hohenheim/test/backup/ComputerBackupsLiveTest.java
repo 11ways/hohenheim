@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.backup;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.instance.ComputerBackupsView;
 import be.elevenways.hohenheim.model.BackupConnectionModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -191,8 +192,8 @@ class ComputerBackupsLiveTest {
             // 9. Lost or stolen: its key is told so at once, and the page shows that it tried.
             ComputerBackups.disconnect(this.place);
             assertThat(this.on("borg list $R").said()).as("step 9: why").contains("key was ended in Hohenheim");
-            assertThat(ComputerBackups.view(app).arrived().getFirst().served()).as("step 9: seen").isFalse();
-            assertThat(ComputerBackups.view(app).key()).as("step 9: no key opens it").isNull();
+            assertThat(this.page(app).arrived().getFirst().served()).as("step 9: seen").isFalse();
+            assertThat(this.page(app).key()).as("step 9: no key opens it").isNull();
             assertThat(this.helpers()).as("no helper is left").isBlank();
         } finally {
             run(List.of("docker", "rm", "-f", COMPUTER));
@@ -255,6 +256,11 @@ class ComputerBackupsLiveTest {
         } catch (IOException | InterruptedException failed) {
             throw new IllegalStateException(failed);
         }
+    }
+
+    /** @return the place's page as somebody reads it who may press nothing on it */
+    private @NonNull ComputerBackupsView page(@NonNull Row app) {
+        return ComputerBackups.view(app, null, "", null, false, String::valueOf);
     }
 
     /** @return the connections of the place, oldest first */

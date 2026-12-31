@@ -1,5 +1,9 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
+import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimParams;
@@ -148,6 +152,14 @@ public final class PutOnlinePage extends PanelPage {
         .offersAnotherRun(PUT_SOMETHING_ELSE, PutOnlinePage::chooser)
         .build();
 
+    /** A place one computer backs up into; once it is there, its own page connects the computer. */
+    public static final PanelAction<Object> COMPUTER = PanelAction.<Object, Integer>placesRun(
+            PutOnline.PUT_COMPUTER_ONLINE, ActionPlacement.PAGE)
+        .finishedRunOpens(Row.class, place -> null)
+        .confirmation(ConfirmationSpec.generic(HohenheimMicrocopy.PUT_ONLINE.of("continue"), false))
+        .offersAnotherRun(PUT_SOMETHING_ELSE, PutOnlinePage::chooser)
+        .build();
+
     /** The journey's steps on other pages: the chooser before the wizard, the run page after it. */
     private static final List<Microcopy> BEFORE_WIZARD = PutOnline.BEFORE_FORM;
     private static final List<Microcopy> AFTER_WIZARD = List.of(PutOnline.STEP_LIVE);
@@ -172,7 +184,8 @@ public final class PutOnlinePage extends PanelPage {
     @SuppressWarnings({"unchecked", "rawtypes"})
     public @NonNull List<PanelAction<Row>> actions() {
         return List.of(FROM_TEMPLATE, FROM_SERVICE_TEMPLATE, (PanelAction) ADDRESS, (PanelAction) WORKLOAD,
-            (PanelAction) WORKLOAD_SERVICE, (PanelAction) MACHINE, (PanelAction) STREAM);
+            (PanelAction) WORKLOAD_SERVICE, (PanelAction) MACHINE, (PanelAction) COMPUTER,
+            (PanelAction) STREAM);
     }
 
     /** @return the chooser, where putting something else online starts */
@@ -251,16 +264,22 @@ public final class PutOnlinePage extends PanelPage {
             }
         } else if (place == null && workload != null && workloadAction != null
                 && HohenheimAccess.isAdmin(request.access())) {
-            PageActions.Opened opened = PageActions.open(request, this, workloadAction.id(),
-                Map.of(InstanceModel.KIND.getName(), workload));
+            boolean computer = workloadAction == COMPUTER;
+            List<FieldOption<Integer>> servers = computer ? ComputerBackups.servers() : List.of();
+            PageActions.Opened opened = PageActions.open(request, this, workloadAction.id(), !computer
+                ? Map.of(InstanceModel.KIND.getName(), workload) : servers.isEmpty() ? Map.of()
+                : Map.of(InstanceTemplateOperations.HOST_ID.getName(), servers.getFirst().value()));
             InstanceKindInfo info = InstanceKindRegistry.registry().get(Identifier.tryParse(workload));
             if (opened instanceof PageActions.Form form && info != null) {
-                vars.put("document", form.state().withJourney(BEFORE_WIZARD, AFTER_WIZARD));
+                vars.put("document", form.state().withJourney(BEFORE_WIZARD,
+                    computer ? List.of(PutOnline.STEP_CONNECT) : AFTER_WIZARD));
+                vars.put("passphraseNote", computer);
                 // Only a website is led in by the app flow's promise of an address and a certificate.
                 switch (reach) {
                     case WEBSITE -> { }
                     case PORTS -> vars.put("lead", HohenheimMicrocopy.PUT_ONLINE.of("service_lead"));
-                    case NONE -> vars.put("lead", HohenheimMicrocopy.PUT_ONLINE.of("machine_lead"));
+                    case NONE -> vars.put("lead", HohenheimMicrocopy.PUT_ONLINE.of(computer ? "computer_lead"
+                        : "machine_lead"));
                 }
                 vars.put("whatIcon", info.getIcon().name());
                 // A kind put online another way than its own card's is named as the chooser's card for that way.
@@ -444,7 +463,7 @@ public final class PutOnlinePage extends PanelPage {
         return switch (reach) {
             case WEBSITE -> WORKLOAD;
             case PORTS -> WORKLOAD_SERVICE;
-            case NONE -> MACHINE;
+            case NONE -> ComputerBackupsKind.ID.toString().equals(kind) ? COMPUTER : MACHINE;
         };
     }
 

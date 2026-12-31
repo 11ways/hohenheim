@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.backup.computers;
 
+import be.elevenways.zenit.common.orm.field.EnumField;
+import be.elevenways.hohenheim.instance.ComputerPresence;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
@@ -57,6 +59,21 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("size_limit_gb"))
             .help(HohenheimMicrocopy.HELP.of("size_limit_gb"))
             .build());
+
+    /** How often the computer is on ({@link ComputerPresence}). */
+    public static final EnumField PRESENCE = SETTINGS_SCHEMA.addField(
+        EnumField.builder("presence")
+            .value(ComputerPresence.OFTEN_OFF.token(), "Often off", ComputerPresence.OFTEN_OFF.label())
+            .value(ComputerPresence.USUALLY_ON.token(), "Usually on", ComputerPresence.USUALLY_ON.label())
+            .defaultValue(ComputerPresence.OFTEN_OFF.token())
+            .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("presence"))
+            .build());
+
+    /** @return how often the computer of these settings is on; one nobody answered it for is taken for a laptop */
+    static @NonNull ComputerPresence presence(@NonNull Map<String, Object> settings) {
+        ComputerPresence given = ComputerPresence.ofToken(RawValues.trimmed(settings.get(PRESENCE.getName())));
+        return given == null ? ComputerPresence.OFTEN_OFF : given;
+    }
 
     /** @return the limit these settings give a place, in MB */
     static long limitMb(@NonNull Map<String, Object> settings) {

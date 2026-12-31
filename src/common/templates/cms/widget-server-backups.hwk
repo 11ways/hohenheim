@@ -1,0 +1,28 @@
+{# Whether computers may back up to this server, and where they go (board FO304, "a server's switch"). A choice posts
+   the hidden form at once, as the server's other switches do. #}
+{% default t(scope: "computer_backups") %}
+{% declare widget: WidgetInstance %}
+{% declare data: ServerBackupsView = null %}
+
+{% if data != null %}
+<pl-card data-server-backups={% data.on ? "on" : "off" %}>
+    <pl-card-header><pl-card-title>{{ t("server_card") }}</pl-card-title></pl-card-header>
+    <pl-card-content>
+        <form id="hh-server-backups-form" method="post" action={% data.press %} hidden>
+            {% csrf() %}
+        </form>
+        <pl-radio-group aria-label={% t("server_card") %} value={% data.on ? "on" : "off" %}
+                        event:change={% Browser.submitForm("hh-server-backups-form") %}>
+            <pl-radio-group-item itemValue="on" label={% data.yes %}></pl-radio-group-item>
+            <pl-radio-group-item itemValue="off" label={% t("server_no") %}></pl-radio-group-item>
+        </pl-radio-group>
+        {% if data.on %}
+        <p>{{ data.area }} <a href={% data.change %}>{{ t("change") }}</a></p>
+        <p>{{ data.reach }}</p>
+        <p>{{ data.holds }} <a href={% data.list %}>{{ t("show_them") }}</a></p>
+        {% else %}
+        <p class="text-muted">{{ t("server_off_note") }}</p>
+        {% /if %}
+    </pl-card-content>
+</pl-card>
+{% /if %}

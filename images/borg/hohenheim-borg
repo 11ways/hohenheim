@@ -53,7 +53,7 @@ if [ "${1:-}" = "hohenheim-receive" ]; then
     if [ "$expected" != new ] && [ "$found" != "$expected" ]; then
         exit 70
     fi
-    if [ -n "$found" ]; then
+    if [ -e "$place/lock.exclusive" ] || [ -e "$place/lock.roster" ]; then
         /usr/local/bin/borg break-lock "$place" </dev/null >/dev/null 2>&1 || true
     fi
     set +e

@@ -6,6 +6,42 @@
 {% declare data: ComputerBackupsView = null %}
 
 {% if data != null %}
+{% if data.silent != null %}
+<pl-alert variant="warning" data-computer-backups-silent>
+    <pl-alert-title>{{ data.silent }}</pl-alert-title>
+    <pl-alert-description>{{ data.silentSince }}</pl-alert-description>
+</pl-alert>
+{% /if %}
+{% if data.connect != null %}
+<pl-card data-computer-connect>
+    <pl-card-header><pl-card-title>{{ t("connect_named", name: data.name) }}</pl-card-title></pl-card-header>
+    <pl-card-content>
+        <form method="post" action={% data.connect.target %} class="hh-computer-connect" data-hwk-retry-field={% Cms.invocationField() %}>
+            {% csrf() %}
+            <div>
+                <p>{{ t("address_lead") }}</p>
+                <pl-code value={% data.address %} copy={% true %} wrap="wrap" label={% t("copy_address") %}></pl-code>
+            </div>
+            {% if data.hostKey != null %}
+            <div>
+                <p><strong>{{ t("host_key_lead") }}</strong></p>
+                <p><code>{{ data.hostKey }}</code></p>
+            </div>
+            {% /if %}
+            <pl-field required={% true %}>
+                <pl-label>{{ t("public_key") }}</pl-label>
+                <pl-textarea name="public_key" variant="code" rows={% 3 %} placeholder="ssh-ed25519 AAAA..."></pl-textarea>
+                <pl-field-description>{{ t("public_key_help") }}</pl-field-description>
+            </pl-field>
+            <p class="text-muted">{{ t("own_borg") }}</p>
+            <div><pl-button type="submit" variant="primary">{{ t("connect_confirm") }}</pl-button></div>
+        </form>
+    </pl-card-content>
+</pl-card>
+{% /if %}
+<pl-property-list data-computer-facts>
+    {% each data.facts as fact %}<pl-property label={% fact.label %}>{{ fact.value }}</pl-property>{% /each %}
+</pl-property-list>
 <div class="hh-computer-backups" data-computer-backups>
     <pl-card>
         <pl-card-header><pl-card-title>{{ t("size") }}</pl-card-title></pl-card-header>
@@ -53,17 +89,13 @@
         <pl-card-content>
             {% if data.key != null %}<p><code data-computer-key>{{ data.key }}</code></p>{% /if %}
             <p>{{ data.keyNote }}</p>
-            <p>{{ t("address_lead") }}</p>
-            <p>
-                <code data-computer-address>{{ data.address }}</code>
-                <pl-copy-button value={% data.address %} ariaLabel={% t("copy_address") %}></pl-copy-button>
-            </p>
-            {% if data.hostKey != null %}
-            <p>{{ t("host_key_lead") }}</p>
-            <p><code>{{ data.hostKey }}</code></p>
-            {% /if %}
-            <p>{{ t("own_borg") }}</p>
         </pl-card-content>
+        {% if data.lost != null || data.replace != null %}
+        <pl-card-footer>
+            {% if data.lost != null %}{% render "zenitcms:action/invoke" var:action=data.lost %}{% /if %}
+            {% if data.replace != null %}<pl-button variant="outline" href={% data.replace %} data-computer-replace>{{ t("replace") }}</pl-button>{% /if %}
+        </pl-card-footer>
+        {% /if %}
     </pl-card>
 </div>
 {% /if %}

@@ -17,6 +17,7 @@
 {% declare placeChoice: PlaceChoiceState = null %}
 {% declare placeParam: String = "" %}
 {% declare place: String = "" %}
+{% declare passphraseNote: Boolean = false %}
 {% declare cancelTarget: RouteTarget %}
 {% extend "zenitcms:shell" var:title %}
 
@@ -47,7 +48,16 @@
     </pl-list-item>
 </pl-list>
 {% /snippet %}
-{% render "zenitcms:form/page-action" var:page=document var:lead=whatCard %}
+{#- What cannot be repaired later is said before the place is made (board FO304). -#}
+{% snippet beforeFinish() %}
+{% if passphraseNote %}
+<pl-alert variant="info" data-hh-passphrase-note>
+    <pl-alert-title>{{ t("passphrase_title", scope: "computer_backups") }}</pl-alert-title>
+    <pl-alert-description>{{ t("passphrase_note", scope: "computer_backups") }}</pl-alert-description>
+</pl-alert>
+{% /if %}
+{% /snippet %}
+{% render "zenitcms:form/page-action" var:page=document var:lead=whatCard var:closing=beforeFinish %}
 {% else %}
 <pl-stepper totalSteps={% steps.size() %} data-hh-put-online-steps>
     <pl-stepper-indicator totalSteps={% steps.size() %} labels={% steps %}></pl-stepper-indicator>

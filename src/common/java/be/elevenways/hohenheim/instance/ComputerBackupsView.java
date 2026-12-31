@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.instance;
 
+import be.elevenways.zenit.widget.common.data.WidgetFact;
+import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -10,6 +12,13 @@ import java.util.List;
 /**
  * The page of a place one computer backs up into: how full it is, what is safe about it, what arrived, and its key.
  *
+ * @param facts       its last backup, when its page warns, and who connected it
+ * @param silent      that no backup arrived for too long, null while that is not so
+ * @param silentSince when the last one arrived, beside {@code silent}
+ * @param connect     the press that gives the place a computer's key, null while it has one or the reader may not
+ * @param replace     where a page with that press is for a place that has a key, null for a reader who may not
+ * @param lost        ends its key, null while it has none or the reader may not
+ * @param name        the computer's
  * @param usedPercent of its size limit, null while nothing was measured
  * @param used        what it holds of its limit, in words
  * @param safe        how safe the backups are, a sentence each
@@ -23,7 +32,10 @@ import java.util.List;
  * @since  0.10.0
  */
 @HawkeyeClass
-public record ComputerBackupsView(@Nullable Integer usedPercent, @NonNull Microcopy used,
+public record ComputerBackupsView(@NonNull List<WidgetFact> facts, @Nullable Microcopy silent,
+                                  @Nullable Microcopy silentSince, @Nullable InvokeActionState connect,
+                                  @Nullable String replace, @Nullable InvokeActionState lost, @NonNull String name,
+                                  @Nullable Integer usedPercent, @NonNull Microcopy used,
                                   @NonNull List<Microcopy> safe, @NonNull List<ComputerBackupLine> arrived,
                                   @NonNull String address, @Nullable String hostKey, @Nullable String key,
                                   @NonNull Microcopy keyNote) {
