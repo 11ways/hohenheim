@@ -8,6 +8,8 @@ import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.cms.TrafficTvLinkLevel;
 import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.hohenheim.server.security.KnownCountries;
+import be.elevenways.hohenheim.server.security.KnownPeople;
 import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
@@ -16,6 +18,7 @@ import be.elevenways.zenit.auth.server.ShareLinks;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.model.Models;
+import com.microsoft.playwright.Dialog;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.ReducedMotion;
 import org.junit.jupiter.api.Test;
@@ -25,6 +28,9 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -46,6 +52,12 @@ class WorldMapJourneyTest extends HohenheimTestBase {
     /** Somebody who only asks for secret files, until the server bans it. */
     private static final String SCANNER = "198.51.100.77";
 
+    /** @return the requests of a country in the last minute, as the picture in words says them */
+    private int asked(String country) {
+        Matcher said = Pattern.compile(country + ": (\\d+)").matcher(page.locator(SURFACE).getAttribute("aria-label"));
+        return said.find() ? Integer.parseInt(said.group(1)) : 0;
+    }
+
     @Test
     @PristineBrowserContext
     void anAdministratorSeesWhereRequestsComeFrom() throws Exception {
@@ -54,8 +66,12 @@ class WorldMapJourneyTest extends HohenheimTestBase {
             TrafficFixtures.countUnder(cleanUp, "map-" + fixture.tag);
             String[] known = TrafficFixtures.from(cleanUp, VISITOR);
             String[] stranger = TrafficFixtures.from(cleanUp, STRANGER);
-            KnownVisitors.living(VISITOR, "US");
-            cleanUp.push(KnownVisitors::forget);
+            // Every country's networks are known, and somebody signed in here from Pakistan's.
+            KnownCountries.holding(Map.of("US", List.of("203.0.113.0-203.0.113.88"),
+                "PK", List.of("198.51.100.0-198.51.100.255")));
+            cleanUp.push(KnownCountries::forget);
+            KnownPeople.INSTANCE.signedInAtSite("198.51.100.200");
+            KnownPeople.INSTANCE.awaitPendingWrites();
 
             // 1. The tab between Activity and Settings; the legend explains what can appear and nothing else.
             page.setViewportSize(1360, 1000);
@@ -97,7 +113,6 @@ class WorldMapJourneyTest extends HohenheimTestBase {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.BANS_ENABLED, true);
             cleanUp.push(() -> Models.get(BanModel.class).find().where(BanModel.IP.eq(SCANNER)).all()
                 .forEach(ban -> BanService.INSTANCE.lift(ban, null)));
-            KnownVisitors.living(SCANNER, "PK");
             String[] scanner = TrafficFixtures.from(cleanUp, SCANNER);
             for (int probe = 0; probe < 12 && !BanService.INSTANCE.isBanned(SCANNER); probe++) {
                 fixture.requestUnserved("nobody.map.test", "/.env", scanner);
@@ -120,17 +135,20 @@ class WorldMapJourneyTest extends HohenheimTestBase {
 
             // 2c. Its row opens the sheet of the country, the keyboard on Close: what it did there and whether anybody
             //     signed in from it, with a way to refuse it that changes nothing by itself.
-            page.setViewportSize(1440, 1105);
             page.locator("[data-hh-map-attacks] [data-country=PK] button").first().press("Enter");
             page.waitForSelector("[data-hh-map-sheet=country]");
             page.waitForCondition(() -> Boolean.TRUE.equals(page.evaluate(
                 "() => document.activeElement?.closest('[data-hh-sheet-close]') != null")));
-            page.waitForTimeout(1_500);
+            String second = page.locator("[data-hh-map-line] strong").first().textContent();
+            page.waitForCondition(() -> !second.equals(page.locator("[data-hh-map-line] strong").first().textContent()));
             assertThat(page.evaluate("() => document.activeElement?.closest('[data-hh-sheet-close]') != null"))
                 .as("step 2c: the keyboard stays there while the sheet counts on").isEqualTo(true);
             String sheet = page.locator("[data-hh-map-sheet]").textContent();
             assertThat(sheet).as("step 2c: what was stopped of it").contains("Pakistan").contains("1 address banned")
                 .contains("1 stopped at the door").contains(SCANNER).contains("SSH sign-in, unknown name");
+            assertThat(page.locator("[data-hh-sheet-signed-in]").textContent())
+                .as("step 2c: somebody signed in from there, whom a refusal still lets in")
+                .isEqualTo("Somebody, from 1 address");
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-country.png")));
             page.locator("[data-hh-sheet-every]").click();
             page.waitForCondition(() -> page.locator(".hh-map-told-line").count() > 4);
@@ -147,59 +165,58 @@ class WorldMapJourneyTest extends HohenheimTestBase {
                 .contains("1,234 packets a minute").contains("listed networks 1,234");
             assertThat(page.locator("[data-hh-sheet-from]").textContent()).as("step 2d: who asks it")
                 .contains("United States");
+            page.locator("[data-hh-sheet-from] button", new Page.LocatorOptions().setHasText("United States")).press("Enter");
+            assertText("[data-hh-sheet-signed-in]", "Nobody", "step 2d: signed in from a country that asks it");
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-server.png")));
             click("[data-hh-sheet-close]");
             page.waitForSelector("[data-hh-map-attacks]");
-            String map = page.url();
 
-            // 2e. The way to refuse it opens the setting with the country added, unsaved.
+            // The visitor of the next steps asks for secret files too, and is to stay.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.BANS_ENABLED, false);
+
+            // 3. Pause holds the picture; the request sent meanwhile is counted once it moves again.
+            int asked = this.asked("United States");
+            click("[data-hh-map-pause]");
+            assertText("[data-hh-map-pause]", "Resume", "step 3: paused");
+            fixture.request(fixture.siteA, "/ok", known);
+            click("[data-hh-map-pause]");
+            page.waitForCondition(() -> this.asked("United States") == asked + 1);
+
+            // 4. Less motion: with a request on its way the surface follows the preference, and nothing flies any more
+            //    (WorldMapTest has what it still tells).
+            fixture.request(fixture.siteA, "/ok", known);
+            page.waitForFunction("() => document.querySelector('" + SURFACE + "').flyingMarks3d > 0", null,
+                new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
+            page.emulateMedia(new Page.EmulateMediaOptions().setReducedMotion(ReducedMotion.REDUCE));
+            page.waitForFunction("() => document.querySelector('" + SURFACE + "').hasAttribute("
+                + "'data-3d-reduced-motion')");
+            assertThat(((Number) page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame("
+                + "() => done(document.querySelector('" + SURFACE + "').flyingMarks3d))))")).intValue())
+                .as("step 4: nothing flies").isZero();
+            page.emulateMedia(new Page.EmulateMediaOptions().setReducedMotion(ReducedMotion.NO_PREFERENCE));
+
+            // 5. The way to refuse it opens the setting with the country added, unsaved.
             navigateToApp(refuse);
             waitForHydration();
             page.waitForSelector("form.cms-settings-main[" + FormChanges.UNSAVED_ATTRIBUTE + "]");
             assertThat(page.locator("[data-cms-setting]",
                 new Page.LocatorOptions().setHasText("Countries refused entirely")).textContent())
-                .as("step 2e: filled in").contains("Pakistan");
+                .as("step 5: filled in").contains("Pakistan");
             assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.REFUSED_COUNTRIES))
-                .as("step 2e: nothing written").isEqualTo(refusedBefore);
+                .as("step 5: nothing written").isEqualTo(refusedBefore);
             page.locator("[data-cms-setting]", new Page.LocatorOptions().setHasText("Countries refused entirely"))
                 .scrollIntoViewIfNeeded();
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-refuse.png")));
-            page.onceDialog(com.microsoft.playwright.Dialog::accept);
-            page.navigate(map);
-            waitForHydration();
-            page.waitForSelector("[data-hh-map-rate]", new Page.WaitForSelectorOptions().setTimeout(WAIT.toMillis()));
+            page.onceDialog(Dialog::accept);
 
-            // The visitor of the next steps asks for secret files too, and is to stay.
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.BANS_ENABLED, false);
-
-            // 3. On the page opened anew, Pause holds the picture; the request sent meanwhile is counted once it moves again.
-            click("[data-hh-map-pause]");
-            assertText("[data-hh-map-pause]", "Resume", "step 3: paused");
-            fixture.request(fixture.siteA, "/ok", known);
-            click("[data-hh-map-pause]");
-            page.waitForFunction("() => document.querySelector('" + SURFACE + "').getAttribute('aria-label')"
-                + ".includes('United States: 1.')", null, new Page.WaitForFunctionOptions()
-                .setTimeout(WAIT.toMillis()));
-
-            // 4. Less motion: the surface follows the preference, and an attack lands with nothing flying.
-            page.emulateMedia(new Page.EmulateMediaOptions().setReducedMotion(ReducedMotion.REDUCE));
-            page.waitForFunction("() => document.querySelector('" + SURFACE + "').hasAttribute("
-                + "'data-3d-reduced-motion')");
-            fixture.requestUnserved("nobody.map.test", "/.git/config", known);
-            page.waitForFunction("() => document.querySelector('[data-hh-map-latest] .hh-map-line')?.textContent.includes('/.git/config')",
-                null, new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
-            assertThat(((Number) page.evaluate("() => document.querySelector('" + SURFACE + "').flyingMarks3d"))
-                .intValue()).as("step 4: nothing flies").isZero();
-            page.emulateMedia(new Page.EmulateMediaOptions().setReducedMotion(ReducedMotion.NO_PREFERENCE));
-
-            // 5. A TV link's page of the same traffic as a map, signed out: the country's code, never an address.
+            // 6. A TV link's page of the same traffic as a map, signed out: the country's code, never an address.
             ShareLinks.Minted minted = ShareLinks.create(TenantConduits.operator(), TrafficTvLinkLevel.LEVEL,
                 ControllerIdentity.recordId(), null, ActivityAsk.every().spelled());
             cleanUp.push(() -> ShareLinks.revokeAt(TenantConduits.operator(), TrafficTvLinkLevel.LEVEL,
                 ControllerIdentity.recordId(), each -> each.id().equals(minted.link().id())));
             page.navigate("about:blank");
             page.context().clearCookies();
-            page.setViewportSize(1920, 1080);
+            page.setViewportSize(1280, 720);
             page.navigate(baseUrl() + "/tv/" + minted.token() + "?picture=map");
             page.waitForSelector("hh-world-map[tv] pl-kiosk[data-night] " + SURFACE + "[data-3d-ready]",
                 new Page.WaitForSelectorOptions().setTimeout(WAIT.toMillis()));
@@ -209,23 +226,23 @@ class WorldMapJourneyTest extends HohenheimTestBase {
             page.waitForSelector("[data-hh-map-latest] .hh-map-line", new Page.WaitForSelectorOptions()
                 .setTimeout(WAIT.toMillis()));
             assertThat(page.locator("[data-hh-map-latest] .hh-map-line").first().textContent())
-                .as("step 5: the country's code").contains("US").contains("/.env");
+                .as("step 6: the country's code").contains("US").contains("/.env");
             assertThat(page.locator("[data-hh-map-attacks] [data-country=PK]").textContent())
-                .as("step 5: a page opened later knows the ten minutes before it").contains("1 banned");
-            assertThat(page.content()).as("step 5: never an address").doesNotContain(VISITOR).doesNotContain(SCANNER);
+                .as("step 6: a page opened later knows the ten minutes before it").contains("1 banned");
+            assertThat(page.content()).as("step 6: never an address").doesNotContain(VISITOR).doesNotContain(SCANNER);
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-tv.png")));
 
-            // 6. Our own servers are told from visitors though the operator's never-ban list names both: this server's
+            // 7. Our own servers are told from visitors though the operator's never-ban list names both: this server's
             //    address stays ours, a home he only spares from bans is a visitor's.
             List<String> spared = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NEVER_BAN);
             cleanUp.push(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, spared));
             String own = UpdateSystemIpAddresses.getLocalAddresses().stream()
                 .filter(address -> address.indexOf(':') < 0 && !address.startsWith("127.")).findFirst().orElseThrow();
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of(own, VISITOR));
-            assertThat(ProtectedVisitors.protects(VISITOR)).as("step 6: spared").isTrue();
-            assertThat(ProtectedVisitors.isOurServer(VISITOR)).as("step 6: yet a visitor").isFalse();
-            assertThat(ProtectedVisitors.isOurServer(own)).as("step 6: this server: " + own).isTrue();
-            assertThat(ProtectedVisitors.isOurServer("192.168.200.9")).as("step 6: somebody in an office is a visitor")
+            assertThat(ProtectedVisitors.protects(VISITOR)).as("step 7: spared").isTrue();
+            assertThat(ProtectedVisitors.isOurServer(VISITOR)).as("step 7: yet a visitor").isFalse();
+            assertThat(ProtectedVisitors.isOurServer(own)).as("step 7: this server: " + own).isTrue();
+            assertThat(ProtectedVisitors.isOurServer("192.168.200.9")).as("step 7: somebody in an office is a visitor")
                 .isFalse();
         } finally {
             while (!cleanUp.isEmpty()) {

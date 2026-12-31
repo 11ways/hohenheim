@@ -1,0 +1,32 @@
+{% tag HhTrafficTop {
+    /* The top of a Traffic tab whose picture has controls of its own (hh-world-map, hh-traffic-activity): the page's title
+       and tabs, and at the end of the title's row the picture's buttons (slot `actions`). On a phone one marked
+       `data-hh-wide` is left out: full screen and the way to the TV page are a desk's. */
+
+    style {
+        @use 'plumage/responsive' as bp;
+
+        display: block;
+        position: relative;
+        margin-block-end: var(--pl-space-lg);
+
+        .hh-traffic-actions {
+            position: absolute;
+            inset-block-start: 0;
+            inset-inline-end: 0;
+            display: flex;
+            gap: var(--pl-space-sm);
+        }
+
+        @include bp.until(md) {
+            .hh-traffic-actions [data-hh-wide] {
+                display: none;
+            }
+        }
+    }
+
+    template {
+        <slot></slot>
+        <div class="hh-traffic-actions"><slot name="actions"></slot></div>
+    }
+} %}

@@ -316,10 +316,9 @@ public final class AppsSendingDriver implements SurfaceDriver {
         List<AppsSendingView.Place> places = this.view.places();
         List<AppsSendingView.Flow> flows = this.view.flows();
         float u = this.unit;
-        float small = this.style.sizePx() * 0.85f;
         int muted = this.colours.ink().muted();
-        this.labels.label(HEAD_APPS, 0, (ActivityDriver.HEAD - 12) * u, TextAnchor.LEFT, muted, small);
-        this.labels.label(HEAD_PLACES, width, (ActivityDriver.HEAD - 12) * u, TextAnchor.RIGHT, muted, small);
+        this.labels.heading(HEAD_APPS, 0, (ActivityDriver.HEAD - 12) * u, TextAnchor.LEFT, muted);
+        this.labels.heading(HEAD_PLACES, width, (ActivityDriver.HEAD - 12) * u, TextAnchor.RIGHT, muted);
         float head = ActivityDriver.HEAD * u;
         float scale = GlslMath.clamp((height - head) / Math.max(1f, this.natural() - head),
             ActivityDriver.LEAST_SCALE, ActivityDriver.MOST_SCALE);
@@ -421,8 +420,7 @@ public final class AppsSendingDriver implements SurfaceDriver {
      */
     private void bars(float y, float width, float height) {
         float u = this.unit;
-        float small = this.style.sizePx() * 0.85f;
-        this.labels.label(HEAD_READINGS, 0, y + 16 * u, TextAnchor.LEFT, this.colours.ink().muted(), small);
+        this.labels.heading(HEAD_READINGS, 0, y + 16 * u, TextAnchor.LEFT, this.colours.ink().muted());
         float top = y + 26 * u;
         float plot = Math.max(1f, height - 26 * u);
         long most = 1;

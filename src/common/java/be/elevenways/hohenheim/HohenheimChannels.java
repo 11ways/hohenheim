@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim;
 
+import be.elevenways.hohenheim.traffic.map.LinkedTraffic;
 import be.elevenways.zenit.common.channel.Channel;
 import be.elevenways.zenit.traffic.common.LiveHits;
 import be.elevenways.zenit.common.channel.KeyedChannel;
@@ -70,6 +71,15 @@ public final class HohenheimChannels {
      */
     public static final Channel<Object, LiveHits> TRAFFIC_LIVE = Channel.<Object, LiveHits>builder()
         .identifier(HohenheimIds.id("traffic_live"))
+        .build();
+
+    /**
+     * What a world map hears of the linked servers its viewer is shown, admitted as {@link #TRAFFIC_LIVE}: openData is
+     * the same spelling. Its handler judges every second whom a viewer is shown, and a server is asked for its traffic
+     * only while such a link stays.
+     */
+    public static final Channel<Object, LinkedTraffic> TRAFFIC_LINKED = Channel.<Object, LinkedTraffic>builder()
+        .identifier(HohenheimIds.id("traffic_linked"))
         .build();
 
     /**

@@ -39,20 +39,21 @@ import java.util.UUID;
  * @author Jelle De Loecker
  * @since  0.1.0
  */
-public final class TrafficActivityHandler implements ChannelHandler<Object, LiveHits> {
+public class TrafficActivityHandler<S> implements ChannelHandler<Object, S> {
 
-    private final @NonNull ChannelLink<Object, LiveHits> link;
+    final @NonNull ChannelLink<Object, S> link;
     private volatile @Nullable ActivityAsk ask;
     /** The TV link a TV ask was admitted by, null for any other ask. */
     private volatile @Nullable UUID tvLink;
 
-    public TrafficActivityHandler(@NonNull ChannelLink<Object, LiveHits> link) {
+    public TrafficActivityHandler(@NonNull ChannelLink<Object, S> link) {
         this.link = link;
     }
 
     /** Installs the factory; called at the MODULES boot stage. */
     public static void init() {
-        HohenheimChannels.TRAFFIC_LIVE.setHandlerFactory(TrafficActivityHandler::new);
+        HohenheimChannels.TRAFFIC_LIVE.setHandlerFactory(TrafficActivityHandler<LiveHits>::new);
+        HohenheimChannels.TRAFFIC_LINKED.setHandlerFactory(LinkedTrafficHandler::new);
     }
 
     @Override
@@ -74,6 +75,11 @@ public final class TrafficActivityHandler implements ChannelHandler<Object, Live
         if (tv != null) {
             this.tvLink = tv.id();
         }
+        this.hears(heard, tv);
+    }
+
+    /** Has the admitted link hear what it asks. */
+    void hears(@NonNull ActivityAsk heard, @Nullable ShareLink tv) {
         // A store opens at its first hit or read: a viewer is a reader, so the quiet seconds tick from the open on.
         HohenheimTraffic.store(HohenheimTraffic.Counted.WEB);
         TrafficLive live = HohenheimTraffic.live();

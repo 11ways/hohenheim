@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.traffic.map.StoppedAt;
 import be.elevenways.hohenheim.traffic.map.WorldGrid;
 import be.elevenways.hohenheim.traffic.map.WorldMapDriver;
 import be.elevenways.hohenheim.traffic.map.WorldMapFigures;
+import be.elevenways.hohenheim.traffic.map.LinkedTraffic;
+import be.elevenways.hohenheim.traffic.map.PlateState;
 import be.elevenways.hohenheim.traffic.map.WorldMapModel;
 import be.elevenways.hohenheim.traffic.map.WorldMapPick;
 import be.elevenways.hohenheim.traffic.map.WorldMapSummary;
@@ -60,7 +62,9 @@ class WorldMapTest {
     void open() {
         Blast.ensureAutoLoaded();
         WorldMapView view = view();
-        this.model = new WorldMapModel(view.servers());
+        // Nothing counted what was stopped before this page opened; the journey of what no site answered has that.
+        this.model = new WorldMapModel(view.openings().stream().map(opening -> new WorldMapView.Opening(opening.server(),
+            opening.refused(), null, List.of(), null)).toList());
         this.driver = new WorldMapDriver(this.model, view, WorldMapTest::worded, new WorldMapDriver.Colours(
             0xFFFFFFFF, 0x999999FF, 0x5EE7FFFF, 0xC8F65AFF, 0xFF5C6CFF, 0xFF8C9CFF, 0x070B16FF, 0x0D1424FF, 0x7AA6FFFF),
             TextStyle.DEFAULT, TextStyle.DEFAULT, false, new WorldMapDriver.Shown() {
@@ -160,7 +164,7 @@ class WorldMapTest {
     @Test
     void whatIsNoRequestOfASiteIsToldBesideTheRequestsAndCountedInNoneOfThem() {
         WorldMapView view = view();
-        WorldMapModel model = new WorldMapModel(view.servers(), view.before());
+        WorldMapModel model = new WorldMapModel(view.openings());
         HitFacts door = new HitFacts("US", "door");
         HitFacts banned = new HitFacts("US", "banned");
 
@@ -248,6 +252,65 @@ class WorldMapTest {
         assertTrue(this.driver.picked().isNone(), "step 3: not on a wall screen");
     }
 
+    @Test
+    void aLinkedServerIsDrawnWhileItTellsAndLeavesNoTraceOnceItGoes() {
+        WorldMapView.Today today = new WorldMapView.Today(1_000L, 2L, null, null, null);
+        this.driver.offer("a", frame(SECOND, 5, List.of(), new LiveTally(BELGIUM, 5)));
+
+        // 1. A plate that waits has no rate, and the total says what is known.
+        this.driver.offer(new LinkedTraffic("c", "waiting",
+            WorldMapView.Opening.unheard("c", "Gamma", null, PlateState.WAITING), null));
+        this.draw(1_000);
+        assertEquals("2 of 3", this.summary().live() + " of " + this.summary().servers().size(), "step 1: two tell");
+        assertNull(this.summary().servers().getLast().requests(), "step 1: its rate is not known, never 0");
+
+        // 2. It opens with what it counted, and its second counts with the others'.
+        this.driver.offer(new LinkedTraffic("c", "live", new WorldMapView.Opening(new WorldMapView.Server("c", "Gamma",
+            "BE", "live", 120L, null, today, null), List.of(), List.of(new WorldMapView.Before(SECOND - 60, "BE", 7, 0,
+            0)), List.of(), List.of(new WorldMapView.SignedIn("BE", 3L))), null));
+        this.driver.offer(new LinkedTraffic("c", "live", null, frame(SECOND, 14, List.of(), new LiveTally(BELGIUM, 10),
+            new LiveTally(new HitFacts("US", null), 4))));
+        this.draw(1_100);
+        assertEquals(2, this.lines(), "step 2: a line of the country it alone hears from too");
+        assertEquals(2_019, this.model.today().requests(), "step 2: today over all three");
+        WorldMapSummary.CountrySheet sheet = this.model.summary(WorldMapPick.country("BE")).country();
+        assertEquals("c 10, a 5", sheet.servers().get(0).key() + " " + sheet.servers().get(0).count() + ", "
+            + sheet.servers().get(1).key() + " " + sheet.servers().get(1).count(), "step 2: who was asked");
+        assertEquals(7, sheet.stopped().refused(), "step 2: the attacks it had refused before the page opened");
+        assertEquals("c 3", sheet.signedIn().getFirst().key() + " " + sheet.signedIn().getFirst().count(),
+            "step 2: signed in from there, at which server");
+        WorldMapSummary.CountrySheet refused = this.model.summary(WorldMapPick.country("US")).country();
+        assertFalse(refused.gone(), "step 2: one server lets it in");
+        assertEquals(List.of("Alpha", "Beta"), refused.goneAt(), "step 2: and these refuse it");
+
+        // 3. It falls silent: a name, no figure, and the refused country is refused everywhere that answers.
+        this.driver.offer(new LinkedTraffic("c", "away", null, null));
+        this.draw(1_200);
+        assertNull(this.model.summary(WorldMapPick.server("c")).server().requests(), "step 3: no guess");
+        assertTrue(this.model.summary(WorldMapPick.country("US")).country().gone(), "step 3: by all that answer");
+
+        // 4. Taken away, nothing it told is in any figure, and its sheet closes.
+        this.driver.pick(WorldMapPick.server("c"));
+        this.driver.offer(new LinkedTraffic("c", null, null, null));
+        this.draw(1_300);
+        assertTrue(this.driver.picked().isNone(), "step 4: its sheet is closed");
+        assertEquals(2, this.summary().servers().size(), "step 4: not counted");
+        assertEquals(1_005, this.model.today().requests(), "step 4: nor in today");
+        assertEquals(1, this.lines(), "step 4: nor the line of the country it alone heard from");
+        sheet = this.model.summary(WorldMapPick.country("BE")).country();
+        assertEquals("5 0", sheet.requests() + " " + sheet.stopped().refused(), "step 4: nor of the country");
+
+        // 5. Where nothing counted the minute before, the rate is unknown until a minute was heard.
+        this.driver.offer(new LinkedTraffic("d", "live", new WorldMapView.Opening(new WorldMapView.Server("d", "Delta",
+            null, "live", null, null, today, null), List.of(), null, List.of(), null), null));
+        assertNull(this.summary().servers().getLast().requests(), "step 5: not 0");
+    }
+
+    /** @return how many countries the picture in words names, which are those with a line */
+    private int lines() {
+        return this.said.split("wmap_picture_country", -1).length - 1;
+    }
+
     private void press(double x, double y) {
         this.driver.input(new InputEvent.PointerDown(1, x, y, 0));
         this.driver.input(new InputEvent.PointerUp(1, x, y));
@@ -313,13 +376,15 @@ class WorldMapTest {
 
     private static WorldMapView view() {
         WorldMapView.Today none = new WorldMapView.Today(400L, 0L, null, null, null);
-        return new WorldMapView("every", List.of(new WorldMapView.Server("a", "Alpha", "BE", 60, null, none, null),
-            new WorldMapView.Server("b", "Beta", null, 12, null, new WorldMapView.Today(600L, null, null, null, null), null)),
+        return new WorldMapView("every", false, List.of(
+                new WorldMapView.Opening(new WorldMapView.Server("a", "Alpha", "BE", "live", 60L, null, none, null),
+                    List.of("US"), List.of(new WorldMapView.Before(SECOND - 120, "BE", 5, 0, 1)), List.of(), null),
+                new WorldMapView.Opening(new WorldMapView.Server("b", "Beta", null, "live", 12L, null,
+                    new WorldMapView.Today(600L, null, null, null, null), null), List.of("US"), List.of(), List.of(),
+                    null)),
             true, List.of(new WorldMapView.Place("BE", 50.8f, 4.4f, "Belgium"),
                 new WorldMapView.Place("US", 38f, -97f, "United States"),
-                new WorldMapView.Place("??", -38f, -128f, "Unknown country")),
-            List.of("US"), List.of(new WorldMapView.Before("a", SECOND - 120, "BE", 5, 0, 1)),
-            List.of(), null, null, null,
+                new WorldMapView.Place("??", -38f, -128f, "Unknown country")), null, null,
             thirds());
     }
 

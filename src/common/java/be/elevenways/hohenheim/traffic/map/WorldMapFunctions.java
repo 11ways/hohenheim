@@ -77,8 +77,7 @@ public final class WorldMapFunctions {
                 || onFigures == null) {
             return;
         }
-        WorldMapModel model = new WorldMapModel(view.servers(), view.before());
-        model.tellBefore(view.told());
+        WorldMapModel model = new WorldMapModel(view.openings());
         Watch watch = new Watch(context, model, view, surface, onSummary, onFigures);
         WorldMapDriver driver = new WorldMapDriver(model, view, copy -> copy.resolve(context), colours(surface),
             TextStyle.of(owner), TextStyle.of(surface), Boolean.TRUE.equals(wall), watch);
@@ -86,9 +85,13 @@ public final class WorldMapFunctions {
         watch.driver = driver;
         Surfaces.mount(surface, driver, SurfaceOptions.TRANSPARENT);
         // The link carries this installation's own traffic: the first plate's.
-        String server = view.servers().getFirst().key();
+        String server = view.openings().getFirst().server().key();
         ClientChannelLink<Object, LiveHits> link = ChannelLinks.openWhileConnected(owner,
             HohenheimChannels.TRAFFIC_LIVE, view.open(), frame -> driver.offer(server, frame));
+        if (view.linked()) {
+            // The other plates' traffic: whether a server is shown is judged there every second, so it may go or come.
+            ChannelLinks.openWhileConnected(owner, HohenheimChannels.TRAFFIC_LINKED, view.open(), driver::offer);
+        }
         if (link != null) {
             // Refused at its open or cut later (a revoked TV link): nothing more arrives, and the page says so.
             link.onClose(refusal -> {

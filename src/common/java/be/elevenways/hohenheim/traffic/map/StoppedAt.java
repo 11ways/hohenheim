@@ -83,7 +83,7 @@ public enum StoppedAt implements StorageKeyed {
     }
 
     /** @return the place of this storage key */
-    static @Nullable StoppedAt ofKey(@NonNull String key) {
+    public static @Nullable StoppedAt ofKey(@NonNull String key) {
         return BlastCollection.first(values(), place -> place.key.equals(key));
     }
 }

@@ -7,6 +7,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +20,8 @@ import java.util.function.Predicate;
  * @param attacksSince since when the attacks by country are counted, null once that is the whole ten minutes
  * @param attacks      the countries most attacks came from, the most first
  * @param events       the latest judged requests, the newest first
- * @param servers      each server's last minute
+ * @param servers      each server's last minute, in the order of the plates
+ * @param live         how many of them tell their traffic now
  * @param minuteAttacks the attacks of the last minute, for a reader who is told them
  * @param picture      the picture in words, null before it was drawn
  * @param ended        whether the server ended the link
@@ -31,7 +33,7 @@ import java.util.function.Predicate;
  */
 @HawkeyeClass
 public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attacksSince, @NonNull List<Country> attacks,
-                              @NonNull List<Event> events, @NonNull List<Server> servers, long minuteAttacks,
+                              @NonNull List<Event> events, @NonNull List<Server> servers, int live, long minuteAttacks,
                               @Nullable String picture, boolean ended, boolean speak,
                               @Nullable CountrySheet country, @Nullable ServerSheet server) {
 
@@ -68,9 +70,10 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
                         @Nullable Long banHours, @Nullable Long banDays) {
     }
 
+    /** A server; {@code state} is the {@link PlateState}'s key, and its requests are null while they are not known. */
     @HawkeyeClass
-    public record Server(@NonNull String key, @NonNull String name, @Nullable String country, long requests,
-                         long attacks) {
+    public record Server(@NonNull String key, @NonNull String name, @Nullable String country, @NonNull String state,
+                         @Nullable Long requests, long attacks) {
     }
 
     /** A name with what it counts; {@code share} is its part of the most any beside it counts, 1 to 100. */
@@ -101,18 +104,25 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
      *
      * @param since     since when its requests are counted, null once that is the whole last minute
      * @param servers   the servers it asked in that minute, the most asked first
-     * @param signedIn  from how many of its addresses somebody signed in within 30 days; null when not known
-     * @param gone      whether the kernel refuses it already
-     * @param refuse    the settings with the country added to the refused ones, unsaved; null when not offered
+     * @param signedIn  from how many of its addresses somebody signed in within 30 days, by server; empty for none,
+     *                  null when not known
+     * @param gone      whether the kernel of every server refuses it already
+     * @param goneAt    the servers whose kernel refuses it, named where there are several to tell apart
+     * @param refuse    the settings of this installation with the country added to the refused ones, unsaved; null when
+     *                  not offered, or refused there already
+     * @param refuseAt  this installation by name where there are several servers, else null
      * @param addresses where an address refuses it for itself; null with {@code refuse}
      */
     @HawkeyeClass
     public record CountrySheet(@NonNull String code, @NonNull String name, @Nullable Instant since, long requests,
-                               @NonNull List<Share> servers, @NonNull Stopped stopped, @Nullable Long signedIn,
-                               boolean gone, @Nullable String refuse, @Nullable String addresses) {
+                               @NonNull List<Share> servers, @NonNull Stopped stopped,
+                               @Nullable List<Share> signedIn, boolean gone, @NonNull List<String> goneAt,
+                               @Nullable String refuse, @Nullable String refuseAt, @Nullable String addresses) {
 
         public CountrySheet {
             servers = List.copyOf(servers);
+            signedIn = signedIn == null ? null : List.copyOf(signedIn);
+            goneAt = List.copyOf(goneAt);
         }
     }
 
@@ -120,6 +130,7 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
      * A server that is pressed.
      *
      * @param place   the country it stands in, by name
+     * @param state   the {@link PlateState}'s key: of one that is not live nothing but its name is told
      * @param kernel  the packets its kernel dropped in the last minute read, null while nothing reads them
      * @param packets the same by rule, in {@link WorldMapView#RULES}' order
      * @param since   since when its requests are counted by country, null once that is the whole last minute
@@ -127,7 +138,8 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
      * @param report  its traffic report's address
      */
     @HawkeyeClass
-    public record ServerSheet(@NonNull String key, @NonNull String name, @Nullable String place, long requests,
+    public record ServerSheet(@NonNull String key, @NonNull String name, @Nullable String place,
+                              @NonNull String state, @Nullable Long requests,
                               @NonNull Stopped stopped, @Nullable Long kernel,
                               @NonNull List<WorldMapView.Packets> packets, @Nullable Instant since,
                               @NonNull List<Share> from, @Nullable String report) {
@@ -157,7 +169,7 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
                 long count = stopped(lane, latest);
                 most = Math.max(most, count);
                 attacks.add(new Country(lane.code, names.getOrDefault(lane.code, lane.code), count,
-                    (int) Math.max(3, Math.round(100.0 * count / most)), lane.lately.banned.sum(latest)));
+                    (int) Math.max(3, Math.round(100.0 * count / most)), lane.banned(latest)));
             }
         }
         List<Event> events = new ArrayList<>();
@@ -166,30 +178,34 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
         }
         List<Server> servers = new ArrayList<>();
         long minuteAttacks = 0;
-        for (WorldMapModel.Plate plate : model.plates()) {
-            long stopped = heard ? plate.attacks.sum(latest) : 0;
+        List<WorldMapModel.Plate> plates = new ArrayList<>(model.plates());
+        if (view != null) {
+            Comparator<WorldMapView.Server> order = view.westToEast();
+            plates.sort((one, other) -> order.compare(one.server, other.server));
+        }
+        for (WorldMapModel.Plate plate : plates) {
+            long stopped = heard && plate.state == PlateState.LIVE ? plate.attacks.sum(latest) : 0;
             minuteAttacks += stopped;
             servers.add(new Server(plate.server.key(), plate.server.name(), plate.server.country(),
-                model.perMinute(plate), stopped));
+                plate.state.storageKey(), model.perMinute(plate), stopped));
         }
-        return new WorldMapSummary(heard ? Instant.ofEpochSecond(latest) : null, stoppedSince(model), attacks, events,
-            servers, minuteAttacks, picture, ended, heard && latest % SPEAK_EVERY == 0,
+        return new WorldMapSummary(heard ? Instant.ofEpochSecond(latest) : null, stoppedSince(model, null), attacks, events,
+            servers, model.live(), minuteAttacks, picture, ended, heard && latest % SPEAK_EVERY == 0,
             pick.country() == null ? null : countrySheet(model, view, names, pick.country(), pick.every()),
-            pick.server() == null ? null : serverSheet(model, names, model.plate(pick.server()), pick.every()));
+            pick.server() == null || model.stateOf(pick.server()) == null ? null : serverSheet(model, names, model.plate(pick.server()), pick.every()));
     }
 
     /** @return what the lists count of a country: its attacks refused and what the door stopped of it */
     private static long stopped(WorldMapModel.@NonNull Lane lane, long second) {
-        return lane.lately.refused.sum(second) + lane.lately.door.sum(second);
+        return lane.refused(second) + lane.door(second);
     }
 
-    private static @Nullable Instant stoppedSince(@NonNull WorldMapModel model) {
-        return model.heard() > 0 && !model.knowsBefore() && model.heard() < WorldMapModel.ATTACKS_SECONDS
-            ? Instant.ofEpochSecond(model.first()) : null;
+    private static @Nullable Instant stoppedSince(@NonNull WorldMapModel model, WorldMapModel.@Nullable Plate plate) {
+        return model.since(plate, WorldMapModel.ATTACKS_SECONDS, true);
     }
 
-    private static @Nullable Instant minuteSince(@NonNull WorldMapModel model) {
-        return model.heard() > 0 && model.heard() < WorldMapModel.MINUTE ? Instant.ofEpochSecond(model.first()) : null;
+    private static @Nullable Instant minuteSince(@NonNull WorldMapModel model, WorldMapModel.@Nullable Plate plate) {
+        return model.since(plate, WorldMapModel.MINUTE, false);
     }
 
     private static @NonNull Event told(WorldMapModel.@NonNull Event event) {
@@ -221,21 +237,52 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
                 servers.put(plate.server.key(), plate.server.name());
             }
         }
-        boolean gone = view != null && view.refused().contains(code);
-        boolean offered = view != null && view.refuse() != null && !gone
-            && !code.equals(WorldMapView.Place.UNKNOWN);
-        Long signedIn = null;
-        if (view != null && view.signedIn() != null && !code.equals(WorldMapView.Place.UNKNOWN)) {
-            signedIn = 0L;
-            for (WorldMapView.SignedIn each : view.signedIn()) {
-                signedIn = each.country().equals(code) ? each.addresses() : signedIn;
+        // This installation's plate is dealt first: its settings are the ones a refusal opens.
+        WorldMapModel.Plate here = model.plates().iterator().next();
+        boolean unknown = code.equals(WorldMapView.Place.UNKNOWN);
+        boolean several = model.plates().size() > 1;
+        List<String> goneAt = new ArrayList<>();
+        for (WorldMapModel.Plate plate : model.plates()) {
+            if (plate.state == PlateState.LIVE && plate.opening.refused().contains(code)) {
+                goneAt.add(plate.server.name());
             }
         }
-        return new CountrySheet(code, names.getOrDefault(code, code), minuteSince(model), requests,
+        boolean offered = view != null && view.refuse() != null && !here.opening.refused().contains(code) && !unknown;
+        long second = model.latest();
+        return new CountrySheet(code, names.getOrDefault(code, code), minuteSince(model, null), requests,
             shares(asked, servers, Integer.MAX_VALUE),
-            stoppedOf(model, lane == null ? null : lane.lately, event -> event.country().equals(code), every), signedIn,
-            gone, offered ? CmsRoutes.addingTo(view.refuse().address(), view.refuse().path(), code) : null,
-            offered ? view.addresses() : null);
+            stoppedOf(model, null, lane == null || second == Long.MIN_VALUE ? NOTHING
+                : new Counted(lane.refused(second), lane.banned(second), lane.door(second)),
+                event -> event.country().equals(code), every),
+            unknown ? null : signedIn(model, code), model.refused().contains(code), goneAt,
+            offered ? CmsRoutes.addingTo(view.refuse().address(), view.refuse().path(), code) : null,
+            offered && several ? here.server.name() : null, offered ? view.addresses() : null);
+    }
+
+    /**
+     * @return from how many addresses of a country somebody signed in at each live server, those with none left out;
+     *         null when no server knows of any and one of them does not know
+     */
+    private static @Nullable List<Share> signedIn(@NonNull WorldMapModel model, @NonNull String code) {
+        Map<String, Long> counts = new HashMap<>();
+        Map<String, String> servers = new HashMap<>();
+        boolean known = true;
+        for (WorldMapModel.Plate plate : model.plates()) {
+            if (plate.state != PlateState.LIVE) {
+                continue;
+            }
+            List<WorldMapView.SignedIn> told = plate.opening.signedIn();
+            Long addresses = told == null ? null : Long.valueOf(0);
+            for (WorldMapView.SignedIn each : told == null ? List.<WorldMapView.SignedIn>of() : told) {
+                addresses = each.country().equals(code) ? each.addresses() : addresses;
+            }
+            known &= addresses != null;
+            if (addresses != null && addresses > 0) {
+                counts.put(plate.server.key(), addresses);
+                servers.put(plate.server.key(), plate.server.name());
+            }
+        }
+        return counts.isEmpty() && !known ? null : shares(counts, servers, Integer.MAX_VALUE);
     }
 
     private static @NonNull ServerSheet serverSheet(@NonNull WorldMapModel model, @NonNull Map<String, String> names,
@@ -256,18 +303,22 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
         }
         String country = plate.server.country();
         return new ServerSheet(plate.server.key(), plate.server.name(),
-            country == null ? null : names.getOrDefault(country, country), model.perMinute(plate),
-            stoppedOf(model, plate.lately, event -> event.server().key().equals(plate.server.key()), every),
-            plate.packets(), packets, minuteSince(model), shares(asked, names, FROM), plate.server.report());
+            country == null ? null : names.getOrDefault(country, country), plate.state.storageKey(),
+            model.perMinute(plate), stoppedOf(model, plate, model.latest() == Long.MIN_VALUE ? NOTHING
+                : new Counted(plate.lately.refused.sum(model.latest()), plate.lately.banned.sum(model.latest()),
+                    plate.lately.door.sum(model.latest())), event -> event.server().key().equals(plate.server.key()), every),
+            plate.packets(), packets, minuteSince(model, plate), shares(asked, names, FROM), plate.server.report());
     }
 
-    private static @NonNull Stopped stoppedOf(@NonNull WorldMapModel model, WorldMapModel.@Nullable Stopped counted,
+    /** What was stopped in the ten minutes, counted. */
+    private record Counted(long refused, long banned, long door) {
+    }
+
+    private static final Counted NOTHING = new Counted(0, 0, 0);
+
+    private static @NonNull Stopped stoppedOf(@NonNull WorldMapModel model, WorldMapModel.@Nullable Plate plate,
+                                              @NonNull Counted counted,
                                               @NonNull Predicate<WorldMapModel.Event> wanted, boolean every) {
-        long second = model.latest();
-        boolean known = counted != null && second != Long.MIN_VALUE;
-        long refused = known ? counted.refused.sum(second) : 0;
-        long banned = known ? counted.banned.sum(second) : 0;
-        long door = known ? counted.door.sum(second) : 0;
         List<Event> events = new ArrayList<>();
         long told = 0;
         for (WorldMapModel.Event event : model.told()) {
@@ -279,8 +330,8 @@ public record WorldMapSummary(@Nullable Instant latest, @Nullable Instant attack
             }
         }
         long listed = Math.min(told, EVERY);
-        return new Stopped(stoppedSince(model), refused, banned, door, events, listed,
-            listed >= refused + banned + door);
+        return new Stopped(stoppedSince(model, plate), counted.refused(), counted.banned(), counted.door(), events, listed,
+            listed >= counted.refused() + counted.banned() + counted.door());
     }
 
     /** @return the counts by name, the largest first, equal ones by name */

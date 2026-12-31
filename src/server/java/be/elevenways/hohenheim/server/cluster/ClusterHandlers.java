@@ -42,6 +42,7 @@ import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.PermissionChecker;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.security.StoredRecordPrincipal;
+import be.elevenways.zenit.server.http.EventStreamResult;
 import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.peer.RelayedChannels;
@@ -199,6 +200,18 @@ public final class ClusterHandlers {
             return new JsonResult<>(ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.OUTSIDE_CHECKS,
                 () -> CheckRounds.answer(body)));
         }));
+        // What this server's plate starts from on its master's world map, or its traffic second by second.
+        serve(ClusterEndpoints.TRAFFIC, conduit -> asMaster(conduit, (master, caller) -> {
+            Map<String, Object> body = bodyOf(conduit);
+            if (body == null) {
+                return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+            }
+            if (TrafficWire.OP_OPENING.equals(body.get(TrafficWire.OP))) {
+                return new JsonResult<>(ToldTraffic.opening());
+            }
+            return TrafficWire.OP_WATCH.equals(body.get(TrafficWire.OP))
+                ? held(ToldTraffic.watch(master.get(LinkedServerModel.ID))) : unknownCall(conduit);
+        }));
         serve(ClusterEndpoints.RUN, ClusterHandlers::run);
         serve(ClusterEndpoints.FRAMES, ClusterHandlers::frames);
         serve(ClusterEndpoints.MOVE, ClusterHandlers::move);
@@ -324,6 +337,11 @@ public final class ClusterHandlers {
         } catch (DomainRefusal refused) {
             return refusal(conduit, refused.reason());
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static @NonNull ActionResult<Object> held(@NonNull EventStreamResult answer) {
+        return (ActionResult<Object>) (ActionResult<?>) answer;
     }
 
     /** @return the channel of a call a linked server made with its key: no browser made it */

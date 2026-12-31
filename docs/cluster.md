@@ -66,6 +66,7 @@ Linked servers are reached on the public internet only, unless the host declares
 | codes granted | `/api/cluster/codes/granted` | the key of this server's master, which found this server put back to an earlier state; `granted`: per prefix the highest number it ever granted it | `closed`: how many blocks this server closed; or `refusal` |
 | call | `/api/cluster/call` | the key of this server's master | `answer`: the carried call's answer as its surface's data; or `refusal` |
 | run | `/api/cluster/run` | the key of a server this one manages | `told`; the run the master carried there takes the state |
+| traffic | `/api/cluster/traffic` | the key of this server's master | `op` `opening`: what this server's plate of the master's world map starts from; `op` `watch`: an event stream that stays open, one event a second (see "The traffic of all servers") |
 | frames | `/api/cluster/frames` | the key of a server this one manages | `taken`: whether the master's live view goes on |
 | move | `/api/cluster/move` | the key of a server this one manages, and the `order` the master gave the move's call | `op` `ticket`: `ticket`, `half`, `host`, `address`, `token`, `server` of the server the app lands on; `op` `repoint`: `repointed`; or `refusal` |
 | move open | `/api/cluster/move/open` | no key: the move's single-use `ticket` (30 minutes, for one app from one server) and a `proof` made with the move's agreed key | `transfer`: the open transfer's own token; 401 for a missing or expired ticket, 403 for a spent one, another app, another server or a wrong proof |
@@ -516,6 +517,25 @@ that moves on, 200 runs, 30 seconds), reads so, never an error page. Every value
 kind and range (a fact by its `Fact.Kind`, a weekly time's weekday 1 to 7, hour 0 to 23, minute 0 to 59), and what
 fails is "not known". An older master does not declare the kind: its sync skips it as not declared here and keeps
 nothing of it.
+
+### The traffic of all servers
+
+The master's world map draws a plate for each server it manages (`TrafficAsks`, over the channel `hohenheim:traffic_linked`). It holds
+ONE answer a server open (`traffic`, `op` `watch`) however many people look, from the first who opens a map to the last who leaves;
+the server counts nothing for it otherwise (`ToldTraffic`). A second crosses as one count a country, and what was stopped one by
+one, at most 20, the rest counted (`TrafficWire`, the one home of the shape): a few hundred bytes at 42 requests a second and hardly
+more at ten times that. Every viewer who joins has the opening asked once more (`op` `opening`).
+
+- A server that does not answer, or whose held answer is silent for 12 seconds, reads "No answer" and is asked again every five
+  seconds; one that answers 404 or 409 reads "Older version" and is asked again each minute. Nothing is drawn or guessed of either,
+  the total says "6 of 7 servers", and a plate that comes back starts from a new opening.
+- Whom a viewer is shown is asked every second (`ServerSight.managed`): whoever loses a server hears that it goes and nothing
+  after, and its part leaves every total. A TV link shows what its maker is shown at that moment, and no address.
+- Plates stand west to east, by the country of the address the server answers at until it tells its own. Its sheet leads to
+  the report on its own Traffic page, at its own address; the TV page does not.
+- Seconds are stamped with the master's clock. A call between two servers is told by its bare address and given its plate by
+  the master; one from a server kept to chosen people stays a visitor's for every reader.
+- A managed server's own map draws itself alone.
 
 ## One code per thing
 

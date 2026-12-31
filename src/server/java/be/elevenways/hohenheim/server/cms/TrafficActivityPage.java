@@ -93,12 +93,12 @@ public final class TrafficActivityPage extends PanelPage {
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request) {
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", this.label().asString(request.conduit()));
-        vars.put("pageLead", this.description());
         vars.put("tabs", tabs(request.panelSlug(), Tab.ACTIVITY));
         ActivityAsk every = ActivityAsk.every();
         ActivityView view = view(every, every.spelled(), true, false);
         vars.put("view", view);
         vars.put("apps", AppsSendingReads.at(request.access(), every));
+        vars.put("tvHref", "#tv-page");
         vars.put("tv", TrafficTvLinks.card(request, this, view.names()));
         return new RenderTemplateResult(HohenheimTemplateIds.TRAFFIC_ACTIVITY, vars);
     }

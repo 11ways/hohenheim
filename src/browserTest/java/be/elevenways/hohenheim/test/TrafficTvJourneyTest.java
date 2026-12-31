@@ -166,26 +166,15 @@ class TrafficTvJourneyTest extends HohenheimTestBase {
             assertThat(frames).as("step 3: no frame carries an address").noneMatch(frame -> frame.contains(VISITOR));
             tv.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/traffic-tv-1080.png")));
 
-            // 4. A steady stream at 1080p (fifteen requests a second for four seconds) under the running clock: the
-            //    host writes the picture's frame time over its last 600 frames, read once 240 were drawn since.
-
+            // 4. The clock runs again: a stream keeps dots in flight, still without an address (TrafficActivityJourneyTest
+            //    measures a frame).
             context.clock().resume();
-            Number resumed = (Number) tv.evaluate("() => document.querySelector('" + SURFACE + "').frames3d");
-            int most = 0;
-            for (int second = 0; second < 4; second++) {
-                for (int i = 0; i < 15; i++) {
-                    fixture.request(i % 2 == 0 ? fixture.siteA : fixture.siteB, "/stream-" + i, visitor);
-                }
-                this.awaitLined(tv, counted + 15 * (second + 1));
-                most = Math.max(most, ((Number) tv.evaluate("() => document.querySelector('" + SURFACE
-                    + "').flyingDots3d")).intValue());
+            for (int i = 0; i < 15; i++) {
+                fixture.request(i % 2 == 0 ? fixture.siteA : fixture.siteB, "/stream-" + i, visitor);
             }
-            tv.waitForFunction("least => { const s = document.querySelector('" + SURFACE + "'); return "
-                + "s.frames3d >= least && typeof s.tickP95Ms3d === 'number'; }", resumed.intValue() + 240,
+            this.awaitLined(tv, counted + 15);
+            tv.waitForFunction("() => document.querySelector('" + SURFACE + "').flyingDots3d > 0", null,
                 new Page.WaitForFunctionOptions().setTimeout(WAIT.toMillis()));
-            System.out.println("[traffic-tv] tickP95Ms3d=" + tv.evaluate("() => document.querySelector('" + SURFACE
-                + "').tickP95Ms3d") + " at 1920x1080 with at most " + most + " dots in flight");
-            assertThat(most).as("step 4: the stream kept dots in flight").isPositive();
             assertThat(frames).as("step 4: still no address").noneMatch(frame -> frame.contains(VISITOR));
 
             // 5. A 4K screen opening the same link: its type about twice the 1080p one, and the picture drawn from

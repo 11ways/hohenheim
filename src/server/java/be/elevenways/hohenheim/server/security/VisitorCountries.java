@@ -121,6 +121,12 @@ public final class VisitorCountries {
         }
     }
 
+    /** Forgets every country's networks, as before the first reading. */
+    void forget() {
+        this.table = null;
+        this.readAt = null;
+    }
+
     /** Takes a new table only whole and of one edition; the one in use stays when a country cannot be read. */
     void read() {
         TreeSet<String> codes = new TreeSet<>(Arrays.asList(Locale.getISOCountries()));

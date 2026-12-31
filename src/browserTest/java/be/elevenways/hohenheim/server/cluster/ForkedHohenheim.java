@@ -1,5 +1,8 @@
 package be.elevenways.hohenheim.server.cluster;
 
+import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
+import be.elevenways.zenit.traffic.common.HitFacts;
+import be.elevenways.zenit.traffic.common.TrafficHit;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
@@ -928,6 +931,17 @@ public final class ForkedHohenheim implements AutoCloseable {
                         String.valueOf((Object) site.get(SiteModel.ID))));
                 }
                 case "rows" -> rows();
+                // "traffic N COUNTRY ADDRESS PATH": N requests of a country in one second, and one attack of the address.
+                case "traffic" -> {
+                    for (int i = 0; i <= Integer.parseInt(words[1]); i++) {
+                        boolean attack = i == Integer.parseInt(words[1]);
+                        HohenheimTraffic.live().offer(new TrafficHit(Now.instant(), "1", "", attack ? words[4] : "/",
+                            "GET", 200, 0, 0, 0, words[3], null, null,
+                            new HitFacts(words[2], attack ? "attack" : null)));
+                    }
+                    yield "ok";
+                }
+                case "traffic-heard" -> "heard " + HohenheimTraffic.live().heardInside();
                 case "offset" -> {
                     Now.setOffset(Duration.ofMinutes(Long.parseLong(words[1])));
                     yield "ok";

@@ -8,6 +8,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.routing.Endpoint;
+import be.elevenways.zenit.server.net.BodySink;
 import be.elevenways.zenit.server.net.FetchOutcome;
 import be.elevenways.zenit.server.net.FetchRequest;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
@@ -15,12 +16,15 @@ import be.elevenways.zenit.server.net.PinnedFetcher;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * THE way this server calls another Hohenheim it is linked to: one pinned fetcher, a deadline, TLS verified, no
@@ -292,6 +296,81 @@ final class LinkCalls {
     static @NonNull Answer codesGranted(@NonNull String baseUrl, @NonNull String key,
                                         @NonNull Map<String, Object> body) {
         return send(request(baseUrl, ClusterEndpoints.CODES_GRANTED, body, key), toolFetcher());
+    }
+
+    /** How long a held answer may be silent: its server says a line every five seconds at the latest. */
+    private static final Duration HELD_SILENCE = Duration.ofSeconds(12);
+
+    /** The longest line of a held answer read, far above the second of a busy server. */
+    private static final int MAX_LINE = 256 * 1024;
+
+    /** @return what the managed server's plate of the world map starts from, null when it did not say */
+    static @Nullable Map<String, Object> trafficOpening(@NonNull String baseUrl, @NonNull String key) {
+        return call(baseUrl, ClusterEndpoints.TRAFFIC, Map.of(TrafficWire.OP, TrafficWire.OP_OPENING), key)
+            instanceof Answered answered && answered.status() == 200 ? answered.body() : null;
+    }
+
+    /**
+     * Holds a managed server's answer telling its traffic second by second, until it ends, falls silent or is
+     * abandoned.
+     *
+     * @return whether it answered that it does not know this call, or this link protocol
+     */
+    static boolean watchTraffic(@NonNull String baseUrl, @NonNull String key,
+                                @NonNull Consumer<Map<String, Object>> second, PinnedFetcher.@NonNull Abandon abandon) {
+        HeldLines lines = new HeldLines(second);
+        try {
+            fetcher().fetchLive(request(baseUrl, ClusterEndpoints.TRAFFIC,
+                Map.of(TrafficWire.OP, TrafficWire.OP_WATCH), key), lines, new PinnedFetcher.LiveBounds(HELD_SILENCE),
+                abandon);
+        } catch (IOException unread) {
+            Blast.log("CLUSTER:", OutboundUrlGuard.originOf(URI.create(baseUrl)), "sent what is no traffic");
+        }
+        return lines.status == 404 || lines.status == 409;
+    }
+
+    /** The data lines of a held answer, each handed on as it is whole. */
+    private static final class HeldLines implements BodySink {
+
+        private final @NonNull Consumer<Map<String, Object>> second;
+        private final ByteArrayOutputStream line = new ByteArrayOutputStream();
+        private int status;
+        /** Whether the event being read is a second. */
+        private boolean named;
+
+        HeldLines(@NonNull Consumer<Map<String, Object>> second) {
+            this.second = second;
+        }
+
+        @Override
+        public boolean accepts(int status, @NonNull Map<String, List<String>> headers) {
+            this.status = status;
+            return status == 200;
+        }
+
+        @Override
+        public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
+            for (int i = offset; i < offset + length; i++) {
+                if (bytes[i] != '\n') {
+                    this.line.write(bytes[i]);
+                    if (this.line.size() > MAX_LINE) {
+                        throw new IOException("a line without an end");
+                    }
+                    continue;
+                }
+                String whole = this.line.toString(StandardCharsets.UTF_8).strip();
+                this.line.reset();
+                if (whole.startsWith("event:")) {
+                    this.named = whole.substring(6).strip().equals(ToldTraffic.SECOND);
+                } else if (whole.startsWith("data:") && this.named) {
+                    // A sign of life is no second, and neither is a line that is no object.
+                    if (!whole.endsWith("}")) {
+                        throw new IOException("a second that is no object");
+                    }
+                    this.second.accept(jsonOf(whole.substring(5).strip().getBytes(StandardCharsets.UTF_8)));
+                }
+            }
+        }
     }
 
     private static @NonNull Answer call(@NonNull String baseUrl, @NonNull Endpoint<?> endpoint,

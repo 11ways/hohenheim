@@ -191,7 +191,8 @@ public final class TrafficTvLinks {
             if (HohenheimEndpoints.TV_MAP.equals(conduit.getParameter(HohenheimEndpoints.TV_PICTURE))) {
                 // The same link, its traffic by country: its frames carry no address, and the page names no site.
                 vars.put("view", WorldMapReads.view(conduit, shows,
-                    ActivityAsk.tv(Objects.requireNonNull(token)).spelled(), false));
+                    ActivityAsk.tv(Objects.requireNonNull(token)).spelled(), false,
+                    TrafficTvLinkLevel.makerNow(Objects.requireNonNull(TrafficTvLinkLevel.open(token)).createdBy())));
                 return new RenderTemplateResult(HohenheimTemplateIds.TRAFFIC_MAP_TV, vars);
             }
             vars.put("view", TrafficActivityPage.view(shows, ActivityAsk.tv(Objects.requireNonNull(token)).spelled(),

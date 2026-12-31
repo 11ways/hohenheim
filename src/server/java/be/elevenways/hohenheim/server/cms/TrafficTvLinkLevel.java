@@ -19,12 +19,15 @@ import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.auth.server.ShareLink;
 import be.elevenways.zenit.auth.server.ShareLinkLevel;
 import be.elevenways.zenit.auth.server.ShareLinks;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.security.RecordCapabilityRules;
+import be.elevenways.zenit.common.security.StoredPrincipalResolver;
 import be.elevenways.zenit.server.http.ExternalUrls;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -241,6 +244,13 @@ public final class TrafficTvLinkLevel {
     public static @Nullable ActivityAsk shows(@Nullable String scope) {
         ActivityAsk shows = scope == null ? null : ActivityAsk.parse(scope);
         return shows == null || shows.kind() == ActivityAsk.Kind.TV ? null : shows;
+    }
+
+    /** @return whoever made a TV link as they stand now, null once they are gone or disabled: their sight is the link's */
+    static @Nullable AccessContext makerNow(@Nullable UUID maker) {
+        StoredPrincipalResolver resolver = Zenit.getStoredPrincipalResolver();
+        Principal principal = maker == null || resolver == null ? null : resolver.resolveStoredPrincipal(maker);
+        return principal == null ? null : AccessContext.detached(principal);
     }
 
     private static boolean isTv(@NonNull ShareLink link) {

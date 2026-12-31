@@ -25,6 +25,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -101,6 +102,10 @@ public final class WorldMapDriver implements SurfaceDriver {
     private static final Microcopy PICTURE_COUNTRY = copy("map_picture_country");
     private static final Microcopy PICTURE_ATTACKS = copy("map_picture_attacks");
     private static final Microcopy PICTURE_SERVER = copy("map_picture_server");
+    private static final Microcopy PICTURE_AWAY = copy("map_picture_away");
+    private static final Microcopy PICTURE_OLDER = copy("map_picture_older");
+    private static final Microcopy AWAY = copy("map_away");
+    private static final Microcopy OLDER = copy("map_older");
 
     /** What the page hears of the picture as it is drawn. */
     public interface Shown {
@@ -146,7 +151,6 @@ public final class WorldMapDriver implements SurfaceDriver {
         float width;
         float height;
         double shown = -1;
-        float nameShare = 1f;
 
         Deck(WorldMapModel.@NonNull Plate plate) {
             this.plate = plate;
@@ -210,6 +214,8 @@ public final class WorldMapDriver implements SurfaceDriver {
 
     private @NonNull Form form = Form.PANEL;
     private float scale = 1f;
+    /** The model's deal the plates were laid out by. */
+    private int dealt;
     private float width;
     private float height;
     private float mapX;
@@ -217,6 +223,9 @@ public final class WorldMapDriver implements SurfaceDriver {
     private float mapWidth;
     private float mapHeight;
     private float busY;
+    /** What the names are drawn at of their full size, and whether the country stands beside them: one for all plates. */
+    private float nameShare = 1f;
+    private boolean countries;
     private float hubX;
     private float hubY;
     private double landAt;
@@ -259,8 +268,29 @@ public final class WorldMapDriver implements SurfaceDriver {
         for (WorldMapView.Place place : view.places()) {
             this.places.put(place.code(), place);
         }
-        for (WorldMapModel.Plate plate : model.plates()) {
-            this.decks.add(new Deck(plate));
+        this.deal();
+    }
+
+    /** Lays the plates out anew, each keeping what stands on it: servers came, went or started again. */
+    private void deal() {
+        Map<String, Deck> before = new HashMap<>();
+        this.decks.forEach(deck -> before.put(deck.plate.server.key(), deck));
+        this.decks.clear();
+        for (WorldMapModel.Plate plate : this.model.plates()) {
+            Deck deck = new Deck(plate);
+            Deck was = before.get(plate.server.key());
+            if (was != null) {
+                deck.landed.addAll(was.landed);
+            }
+            this.decks.add(deck);
+        }
+        Comparator<WorldMapView.Server> order = this.view.westToEast();
+        this.decks.sort((one, other) -> order.compare(one.plate.server, other.plate.server));
+        this.dealt = this.model.dealt();
+        this.width = 0f;
+        if (this.pick.server() != null && this.decks.stream()
+                .noneMatch(deck -> deck.plate.server.key().equals(this.pick.server()))) {
+            this.pick(WorldMapPick.NONE);
         }
     }
 
@@ -273,6 +303,29 @@ public final class WorldMapDriver implements SurfaceDriver {
         this.model.accept(server, frame);
         if (this.paused) {
             this.model.landBirths();
+        }
+    }
+
+    /** Takes what a linked server told: its opening, a second, or how it stands; it goes when it is not shown any more. */
+    public void offer(@NonNull LinkedTraffic told) {
+        PlateState was = this.model.stateOf(told.server());
+        if (told.state() == null) {
+            this.model.take(told.server());
+        } else {
+            if (told.opening() != null) {
+                this.model.open(told.opening());
+            }
+            this.model.stands(told.server(), PlateState.of(told.state()));
+            if (told.second() != null) {
+                this.offer(told.server(), told.second());
+            }
+        }
+        if (this.dealt != this.model.dealt()) {
+            this.deal();
+            this.pickedNow = true;
+        } else if (was != this.model.stateOf(told.server())) {
+            // Another set of servers decides which countries are refused everywhere.
+            this.pickedNow = true;
         }
     }
 
@@ -296,7 +349,7 @@ public final class WorldMapDriver implements SurfaceDriver {
     }
 
     /** Marks what is pressed, or nothing, and hands the page its sheet at the next draw, paused or not. */
-    void pick(@NonNull WorldMapPick pick) {
+    public void pick(@NonNull WorldMapPick pick) {
         if (!pick.equals(this.pick)) {
             this.pick = pick;
             this.pickedNow = true;
@@ -377,7 +430,7 @@ public final class WorldMapDriver implements SurfaceDriver {
     /** Hands the page the second and the figures this draw showed. */
     private void tell(boolean second) {
         WorldMapView.Today today = this.model.today();
-        WorldMapFigures rolled = new WorldMapFigures(this.rolling[0].to(this.model.perMinute(), this.still),
+        WorldMapFigures rolled = new WorldMapFigures(this.rolled(0, this.model.perMinute()),
             new WorldMapView.Today(this.rolled(1, today.requests()), this.rolled(2, today.attacks()),
                 this.rolled(3, today.banned()), this.rolled(4, today.door()), this.rolled(5, today.kernel())));
         if (!rolled.equals(this.figures)) {
@@ -500,8 +553,9 @@ public final class WorldMapDriver implements SurfaceDriver {
             deck.y = head;
             deck.width = plateWidth;
             deck.height = plateHeight;
-            deck.nameShare = 1f;
         }
+        this.nameShare = 1f;
+        this.countries = this.form != Form.PHONE;
         this.busY = head + plateHeight + Math.round(gap * 0.62f);
         this.routes.clear();
         this.flights.reroute(this::route);
@@ -557,7 +611,7 @@ public final class WorldMapDriver implements SurfaceDriver {
             this.flashes.add(this.nowMs);
         }
         for (Deck deck : this.decks) {
-            if (deck.plate == birth.to()) {
+            if (deck.plate.server.key().equals(birth.to().server.key())) {
                 if (verdict == HitVerdict.DOOR) {
                     if (!quiet) {
                         deck.landed.add(new Landed(Effect.DOOR, this.nowMs, false));
@@ -577,7 +631,11 @@ public final class WorldMapDriver implements SurfaceDriver {
         Deck to = this.deck(birth.to());
         WorldMapModel.Lane lane = birth.lane();
         if (lane == null) {
-            return this.between(this.deck(Objects.requireNonNull(birth.from(), "a call of ours names both")), to);
+            Deck from = this.deck(Objects.requireNonNull(birth.from(), "a call of ours names both"));
+            return to == null || from == null ? this.nowhere() : this.between(from, to);
+        }
+        if (to == null) {
+            return this.line(lane.code, birth.verdict() != null);
         }
         boolean high = birth.verdict() != null;
         boolean door = birth.verdict() == HitVerdict.DOOR;
@@ -592,13 +650,19 @@ public final class WorldMapDriver implements SurfaceDriver {
         return known;
     }
 
-    private @NonNull Deck deck(WorldMapModel.@NonNull Plate plate) {
+    /** @return the plate's place, null when its server went while something flew to it */
+    private @Nullable Deck deck(WorldMapModel.@NonNull Plate plate) {
         for (Deck deck : this.decks) {
-            if (deck.plate == plate) {
+            if (deck.plate.server.key().equals(plate.server.key())) {
                 return deck;
             }
         }
-        throw new IllegalStateException("A plate the picture does not draw");
+        return null;
+    }
+
+    /** @return the way of a call whose server went while it flew: it ends at the hub, unseen */
+    private @NonNull Route nowhere() {
+        return new Route(this.hubX, this.hubY).lines(1f, Route.Pace.EVEN, this.hubX, this.hubY);
     }
 
     /** @return the kept line of a country to the hub */
@@ -653,7 +717,7 @@ public final class WorldMapDriver implements SurfaceDriver {
     /** @return how brightly a country's land shines by what it sends, 0 to 1 */
     private float shine(WorldMapModel.@NonNull Lane lane) {
         long second = this.model.latest();
-        return clamp(tens(lane.ordinary.sum(second) + lane.judged.sum(second) * 5.0) / 3f, 0f, 1f);
+        return clamp(tens(lane.ordinary(second) + lane.judged(second) * 5.0) / 3f, 0f, 1f);
     }
 
     private @NonNull String landKey() {
@@ -690,7 +754,7 @@ public final class WorldMapDriver implements SurfaceDriver {
         }
         shines[0] = 0f;
         boolean[] refused = new boolean[256];
-        for (String country : this.view.refused()) {
+        for (String country : this.model.refused()) {
             int number = WorldGrid.numberOf(this.view.places(), country);
             if (number > 0 && number < refused.length) {
                 refused[number] = true;
@@ -792,7 +856,7 @@ public final class WorldMapDriver implements SurfaceDriver {
             if (alive <= 0f) {
                 continue;
             }
-            long ordinary = lane.ordinary.sum(second);
+            long ordinary = lane.ordinary(second);
             if (lane.code.equals(this.pick.country())) {
                 float line = 2.6f * s;
                 this.lines.style(line, Rgba.withAlpha(this.ink.primary, 0.95f)).glow(line * 3f, 0.2f, line * 7f, 0.08f)
@@ -817,25 +881,32 @@ public final class WorldMapDriver implements SurfaceDriver {
     /** @return how much of a country's line is left: whole while it keeps sending, gone a minute after its last */
     private float alive(WorldMapModel.@NonNull Lane lane) {
         long second = this.model.latest();
-        if (lane.ordinary.sum(second) + lane.judged.sum(second) >= 4) {
+        if (lane.ordinary(second) + lane.judged(second) >= 4) {
             return 1f;
         }
-        return lane.lastSecond == Long.MIN_VALUE ? 0f
-            : clamp(1f - (float) (second - lane.lastSecond) / WorldMapModel.MINUTE, 0f, 1f);
+        long last = lane.lastSecond();
+        return last == Long.MIN_VALUE ? 0f : clamp(1f - (float) (second - last) / WorldMapModel.MINUTE, 0f, 1f);
     }
 
     /** @return how strongly the line of a country's attacks shows */
     private float hot(WorldMapModel.@NonNull Lane lane) {
         long second = this.model.latest();
-        long attacks = lane.judged.sum(second);
+        long attacks = lane.judged(second);
         float steady = attacks >= 3 ? clamp(0.45f + 0.35f * tens(attacks), 0.45f, 0.95f) : 0f;
-        float fading = lane.lastJudged == Long.MIN_VALUE ? 0f
-            : clamp(1f - (float) (second - lane.lastJudged) / WorldMapModel.MINUTE, 0f, 1f) * 0.85f;
+        long last = lane.lastJudged();
+        float fading = last == Long.MIN_VALUE ? 0f
+            : clamp(1f - (float) (second - last) / WorldMapModel.MINUTE, 0f, 1f) * 0.85f;
         return Math.max(steady, fading);
     }
 
+    /** @return the requests a minute the picture's light follows, 0 while they are not known */
+    private long rate() {
+        Long rate = this.model.perMinute();
+        return rate == null ? 0 : rate;
+    }
+
     private float load() {
-        return clamp(tens(this.model.perMinute()) / 4.2f, 0f, 1f);
+        return clamp(tens(this.rate()) / 4.2f, 0f, 1f);
     }
 
     /** The trunk from the hub, breathing with the load, and the bus to each door; the calls between our servers. */
@@ -844,7 +915,11 @@ public final class WorldMapDriver implements SurfaceDriver {
         float load = this.load();
         float breath = this.still ? 0.85f : 0.72f + 0.28f * (float) Math.sin(this.nowMs / (900 - 560 * load));
         for (Deck deck : this.decks) {
-            float sent = tens(this.model.perMinute(deck.plate));
+            Long rate = this.model.perMinute(deck.plate);
+            if (deck.plate.state != PlateState.LIVE) {
+                continue;
+            }
+            float sent = rate == null ? 0f : tens(rate);
             float strength = clamp(0.25f + 0.2f * sent, 0.25f, 0.9f);
             float line = (1f + 0.5f * sent) * s;
             this.trunk.style(line, Rgba.withAlpha(this.ink.signal, strength)).glow(0f, 0f, line * 5f, 0.2f * breath)
@@ -857,18 +932,19 @@ public final class WorldMapDriver implements SurfaceDriver {
             .glow(7f * s, (0.12f + 0.3f * load) * breath / strength, 16f * s,
                 (0.05f + 0.16f * load) * breath / strength)
             .leg(up, 0);
-        if (!this.still && this.model.perMinute() > 0) {
+        if (!this.still && this.rate() > 0) {
             this.trunk.style(1.2f * s, Rgba.withAlpha(this.ink.text, 0.3f + 0.5f * load))
                 .dashed(3f * s, 12f * s, (float) (0 - this.nowMs / 24 % 3_600) * s).leg(up, 0);
         }
         this.model.own().forEach((pair, sent) -> {
             long calls = sent.sum(this.model.latest());
-            if (calls > 0) {
+            Deck from = this.deck(this.model.plate(pair.get(0)));
+            Deck to = this.deck(this.model.plate(pair.get(1)));
+            if (calls > 0 && from != null && to != null) {
                 float own = clamp(0.3f + 0.16f * tens(calls), 0.3f, 0.75f);
                 this.trunk.style(1.3f * s, Rgba.withAlpha(this.ink.own, own * 0.85f)).dashed(1.5f * s, 4f * s, 0f)
                     .glow(0f, 0f, 3.4f * s, 0.12f)
-                    .leg(this.between(this.deck(this.model.plate(pair.get(0))),
-                        this.deck(this.model.plate(pair.get(1)))), 0);
+                    .leg(this.between(from, to), 0);
             }
         });
     }
@@ -889,8 +965,8 @@ public final class WorldMapDriver implements SurfaceDriver {
             }
             float x = this.placeX(lane.code);
             float y = this.placeY(lane.code);
-            long ordinary = lane.ordinary.sum(second);
-            boolean red = lane.judged.sum(second) > ordinary;
+            long ordinary = lane.ordinary(second);
+            boolean red = lane.judged(second) > ordinary;
             int colour = red ? this.ink.attack : this.ink.signal;
             float strength = clamp(0.3f + 0.22f * tens(ordinary), 0.3f, 0.95f) * alive;
             if (Math.hypot(x - this.hubX, y - this.hubY) > 40f * s) {
@@ -933,9 +1009,10 @@ public final class WorldMapDriver implements SurfaceDriver {
         Map<String, Double> scores = new HashMap<>();
         for (WorldMapModel.Lane lane : this.model.lanes()) {
             if (this.alive(lane) > 0f) {
-                boolean fresh = lane.lastJudged != Long.MIN_VALUE && second - lane.lastJudged < 6;
+                long judged = lane.lastJudged();
+                boolean fresh = judged != Long.MIN_VALUE && second - judged < 6;
                 scores.put(lane.code, (lane.code.equals(this.pick.country()) ? 1e7 : 0) + (fresh ? 1e6 : 0)
-                    + lane.ordinary.sum(second) + lane.judged.sum(second) * 20.0);
+                    + lane.ordinary(second) + lane.judged(second) * 20.0);
                 ranked.add(lane);
             }
         }
@@ -948,8 +1025,8 @@ public final class WorldMapDriver implements SurfaceDriver {
         this.paintRefused(style, size);
         int shown = 0;
         for (WorldMapModel.Lane lane : ranked) {
-            long ordinary = lane.ordinary.sum(second);
-            long judged = lane.judged.sum(second);
+            long ordinary = lane.ordinary(second);
+            long judged = lane.judged(second);
             boolean hot = judged > ordinary;
             if (shown >= most + 3 || !hot && shown >= most) {
                 break;
@@ -1003,7 +1080,7 @@ public final class WorldMapDriver implements SurfaceDriver {
     /** The countries the kernel refuses, by name on their own land. */
     private void paintRefused(@NonNull TextStyle style, float size) {
         String why = this.word(REFUSED_THERE);
-        for (String country : this.view.refused()) {
+        for (String country : this.model.refused()) {
             WorldMapView.Place place = this.places.get(country);
             if (place == null || why.isEmpty()) {
                 continue;
@@ -1062,30 +1139,37 @@ public final class WorldMapDriver implements SurfaceDriver {
             Rgba.withAlpha(Rgba.mix(this.ink.plate, this.ink.attack, 0.16f * hot), 0.92f), edge, pressed ? 2f * s : s);
         this.paintDoor(deck, door);
 
-        long rate = this.model.perMinute(deck.plate);
-        deck.shown = deck.shown < 0 || this.still || Math.abs(rate - deck.shown) < 0.5 ? rate
+        Long known = this.model.perMinute(deck.plate);
+        long rate = known == null ? 0 : known;
+        deck.shown = known == null ? -1 : deck.shown < 0 || this.still || Math.abs(rate - deck.shown) < 0.5 ? rate
             : deck.shown + (rate - deck.shown) * 0.05;
         String figure = this.number(deck.at, Math.round(deck.shown));
         float pad = (phone ? 5f : 9f) * s;
         String name = phone && this.decks.size() > 1 ? this.shortName(deck.plate.server.name())
             : deck.plate.server.name();
-        float room = deck.width - 2f * pad - (phone || deck.plate.server.country() == null ? 0f : 17f * s);
-        float nameSize = Math.round((phone ? 10f : 12.5f) * s * deck.nameShare);
+        boolean silent = deck.plate.state == PlateState.AWAY || deck.plate.state == PlateState.OLDER;
+        float room = deck.width - 2f * pad - (this.countries ? 17f * s : 0f);
+        float nameSize = Math.round((phone ? 10f : 12.5f) * s * this.nameShare);
         TextStyle nameStyle = (phone ? this.mono : this.sans).weighted(600).sized(nameSize);
-        float asWide = this.text.width(deck.at + ".name", name, nameStyle);
-        if (deck.nameShare == 1f && asWide > room) {
-            // A name longer than its plate is drawn smaller, down to three fifths, then cut by the plate's edge.
-            deck.nameShare = Math.max(0.6f, room / asWide * 0.99f);
-        }
+        this.fitNames(this.text.width(deck.at + ".name", name, nameStyle), room);
         TextBatch words = this.text.under;
-        words.clip(deck.x, deck.y, deck.width - pad, deck.height);
+        words.clip(deck.x, deck.y, pad + room, deck.height);
         this.text.write(words, deck.at + ".name", name, nameStyle, deck.x + pad, deck.y + pad + nameSize * 0.82f,
-            TextAnchor.LEFT, this.ink.text);
+            TextAnchor.LEFT, phone && silent ? this.ink.muted : this.ink.text);
         words.unclipped();
         TextStyle small = this.mono.sized(Math.round(10f * s)).weighted(500);
-        if (!phone && deck.plate.server.country() != null) {
+        if (this.countries && deck.plate.server.country() != null) {
             this.text.write(words, deck.at + ".country", deck.plate.server.country(), small,
                 deck.x + deck.width - pad, deck.y + pad + nameSize * 0.8f, TextAnchor.RIGHT, this.ink.muted);
+        }
+        if (deck.plate.state != PlateState.LIVE) {
+            if (!phone) {
+                this.paintSilence(deck, small, deck.y + pad + nameSize + 16f * s, pad);
+            }
+            return;
+        }
+        if (known == null) {
+            return;
         }
         float figureSize = Math.round((phone ? 13f : 19f) * s);
         TextStyle figureStyle = this.mono.sized(figureSize).weighted(700);
@@ -1094,14 +1178,60 @@ public final class WorldMapDriver implements SurfaceDriver {
             this.ink.text);
         if (!phone) {
             float figureWidth = this.text.width(deck.at + ".rate", figure, figureStyle);
-            this.text.write(words, deck.at + ".per", this.word(PER_MINUTE), small, deck.x + pad + figureWidth + 3f * s,
-                baseline, TextAnchor.LEFT, this.ink.muted);
+            String per = this.word(PER_MINUTE);
+            if (figureWidth + 3f * s + this.text.width(deck.at + ".per", per, small) <= deck.width - 2f * pad) {
+                this.text.write(words, deck.at + ".per", per, small, deck.x + pad + figureWidth + 3f * s, baseline,
+                    TextAnchor.LEFT, this.ink.muted);
+            }
             this.paintStopped(deck, pad);
         }
         if (ban != null) {
             this.paintBan(deck, ban, cut, pad);
         } else if (skull != null) {
             this.paintSkull(deck, skull);
+        }
+    }
+
+    /**
+     * Has the names of every plate drawn at one size the widest of them fits its plate at, down to three fifths, then
+     * cut. Where the country beside them would cost them more than three tenths, the names keep that room.
+     */
+    private void fitNames(float asWide, float room) {
+        if (asWide <= room || this.nameShare <= 0.6f) {
+            return;
+        }
+        float share = this.nameShare * room / asWide * 0.99f;
+        if (this.countries && share < 0.7f) {
+            this.countries = false;
+            this.nameShare = 1f;
+        } else {
+            this.nameShare = Math.max(0.6f, share);
+        }
+        this.wordsPending = true;
+    }
+
+    /**
+     * Why a plate has no figures: its server does not answer, or its version cannot tell; nothing while it is asked. A
+     * phone's plate has no room for it: its name is drawn faint, and the list under the picture says why.
+     */
+    private void paintSilence(@NonNull Deck deck, @NonNull TextStyle style, float baseline, float pad) {
+        Microcopy why = switch (deck.plate.state) {
+            case LIVE, WAITING -> null;
+            case AWAY -> AWAY;
+            case OLDER -> OLDER;
+        };
+        if (why != null) {
+            TextBatch words = this.text.under;
+            String said = this.word(why);
+            boolean whole = this.text.width(deck.at + ".silence", said, style) <= deck.width - 2f * pad;
+            // Two words that do not fit beside each other stand under each other.
+            String[] lines = whole ? new String[] {said} : said.split(" ");
+            words.clip(deck.x, deck.y, deck.width - pad, deck.height);
+            for (int i = 0; i < lines.length; i++) {
+                this.text.write(words, deck.at + ".silence" + (whole ? "" : "." + i), lines[i], style, deck.x + pad,
+                    baseline + i * style.sizePx() * 1.3f, TextAnchor.LEFT, this.ink.muted);
+            }
+            words.unclipped();
         }
     }
 
@@ -1272,8 +1402,15 @@ public final class WorldMapDriver implements SurfaceDriver {
         return (float) Math.min(1, (this.nowMs - landed.atMs()) / lasts);
     }
 
+    /** @return a name in three characters: its first ones, or the first and the number it ends in */
     private @NonNull String shortName(@NonNull String name) {
-        return BlastString.upper(name.length() <= 3 ? name : name.substring(0, 3));
+        int number = name.length();
+        while (number > 0 && Character.isDigit(name.charAt(number - 1))) {
+            number--;
+        }
+        String digits = name.substring(number);
+        return BlastString.upper(name.length() <= 3 ? name : number > 0 && !digits.isEmpty() && digits.length() < 3
+            ? name.charAt(0) + digits : name.substring(0, 3));
     }
 
     /** @return the number in the reader's writing, worded once for each value a place shows */
@@ -1311,22 +1448,33 @@ public final class WorldMapDriver implements SurfaceDriver {
     private @NonNull String described() {
         long second = this.model.latest();
         List<Microcopy> said = new ArrayList<>();
-        said.add(PICTURE.withArg("count", this.model.perMinute()));
+        Long rate = this.model.perMinute();
+        if (rate != null) {
+            said.add(PICTURE.withArg("count", rate));
+        }
         for (Deck deck : this.decks) {
+            Long its = this.model.perMinute(deck.plate);
+            if (its == null) {
+                if (deck.plate.state == PlateState.AWAY || deck.plate.state == PlateState.OLDER) {
+                    said.add((deck.plate.state == PlateState.AWAY ? PICTURE_AWAY : PICTURE_OLDER)
+                        .withArg("name", deck.plate.server.name()));
+                }
+                continue;
+            }
             said.add(PICTURE_SERVER.withArg("name", deck.plate.server.name())
-                .withArg("count", this.model.perMinute(deck.plate)).withArg("attacks", deck.plate.attacks.sum(second)));
+                .withArg("count", its).withArg("attacks", deck.plate.attacks.sum(second)));
         }
         List<WorldMapModel.Lane> lanes = new ArrayList<>(this.model.lanes());
         lanes.removeIf(lane -> this.alive(lane) <= 0f);
         lanes.sort((one, other) -> {
-            int byCount = Long.compare(other.ordinary.sum(second) + other.judged.sum(second),
-                one.ordinary.sum(second) + one.judged.sum(second));
+            int byCount = Long.compare(other.ordinary(second) + other.judged(second),
+                one.ordinary(second) + one.judged(second));
             return byCount != 0 ? byCount : one.code.compareTo(other.code);
         });
         for (WorldMapModel.Lane lane : lanes.subList(0, Math.min(6, lanes.size()))) {
-            long judged = lane.judged.sum(second);
+            long judged = lane.judged(second);
             said.add((judged > 0 ? PICTURE_ATTACKS.withArg("attacks", judged) : PICTURE_COUNTRY)
-                .withArg("country", this.place(lane.code).name()).withArg("count", lane.ordinary.sum(second)));
+                .withArg("country", this.place(lane.code).name()).withArg("count", lane.ordinary(second)));
         }
         return this.words.word(Microcopy.sentences(said));
     }

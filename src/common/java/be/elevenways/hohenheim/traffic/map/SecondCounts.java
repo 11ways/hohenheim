@@ -8,12 +8,12 @@ package be.elevenways.hohenheim.traffic.map;
  */
 final class SecondCounts {
 
-    private final int[] counts;
+    private final long[] counts;
     private long latest = Long.MIN_VALUE;
     private long sum;
 
     SecondCounts(int seconds) {
-        this.counts = new int[seconds];
+        this.counts = new long[seconds];
     }
 
     /** Moves the window up to the second, forgetting what fell out of it. */
@@ -33,7 +33,7 @@ final class SecondCounts {
 
     void add(long second, long count) {
         this.reach(second);
-        this.counts[this.at(this.latest)] += (int) count;
+        this.counts[this.at(this.latest)] += count;
         this.sum += count;
     }
 

@@ -103,6 +103,9 @@ public final class ActivityDriver implements SurfaceDriver {
      */
     static final float TYPE_PX = 14f;
 
+    /** How wide a picture is drawn as a phone's, at the panel's type: its rows narrower, a site's figure under its name. */
+    static final float NARROW = 480f;
+
     /** The share of the height the rows take when the minute's bars stand under them. */
     static final float ROWS_SHARE = 0.72f;
 
@@ -370,11 +373,12 @@ public final class ActivityDriver implements SurfaceDriver {
         List<Origin> origins = this.model.origins();
         List<SiteRow> sites = this.model.sites();
         float u = this.unit;
-        float originWidth = clamp(width * 0.2f, 140f * u, 260f * u);
-        this.siteWidth = clamp(width * 0.26f, 170f * u, 320f * u);
+        boolean narrow = width < NARROW * u;
+        float originWidth = narrow ? width * 0.42f : clamp(width * 0.2f, 140f * u, 260f * u);
+        this.siteWidth = narrow ? width * 0.42f : clamp(width * 0.26f, 170f * u, 320f * u);
         float small = this.style.sizePx() * 0.85f;
-        this.labels.label(HEAD_VISITORS, 0, (HEAD - 12) * u, TextAnchor.LEFT, this.colours.muted, small);
-        this.labels.label(HEAD_SITES, width, (HEAD - 12) * u, TextAnchor.RIGHT, this.colours.muted, small);
+        this.labels.heading(HEAD_VISITORS, 0, (HEAD - 12) * u, TextAnchor.LEFT, this.colours.muted);
+        this.labels.heading(HEAD_SITES, width, (HEAD - 12) * u, TextAnchor.RIGHT, this.colours.muted);
         float scale = clamp((height - HEAD * u) / (this.natural() - HEAD * u), LEAST_SCALE, MOST_SCALE);
         this.rowPx = ROW * u * scale;
         this.gapPx = GAP * u * scale;
@@ -423,25 +427,64 @@ public final class ActivityDriver implements SurfaceDriver {
             Origin origin = origins.get(i);
             float y = this.rowTop(i);
             this.boxes.rect(0, y, originWidth, this.rowPx, 8 * u, this.colours.box, this.colours.edge, u);
-            this.labels.row(this.originName(origin), this.originSub(origin), 12 * u, y, this.rowPx,
-                originWidth - 24 * u, this.colours.text, this.colours.muted);
+            float pad = (narrow ? 8 : 12) * u;
+            this.labels.row(this.originName(origin), this.originSub(origin, narrow), pad, y, this.rowPx,
+                originWidth - 2 * pad, this.colours.text, this.colours.muted);
         }
         for (int i = 0; i < sites.size(); i++) {
             SiteRow row = sites.get(i);
             float y = this.rowTop(i);
             boolean none = row.kind() == SiteKind.UNSERVED;
-            this.boxes.rect(toX, y, this.siteWidth, this.rowPx, 8 * u, none ? 0 : this.colours.box, this.colours.edge,
-                u);
+            if (none) {
+                this.dashed(toX, y, this.siteWidth, this.rowPx, 8 * u);
+            } else {
+                this.boxes.rect(toX, y, this.siteWidth, this.rowPx, 8 * u, this.colours.box, this.colours.edge, u);
+            }
             float glow = still || i >= SITE_ROWS ? 0f : this.pulses[i].at(surface);
             if (glow > 0f) {
                 this.lit = true;
                 this.boxes.rect(toX, y, this.siteWidth, this.rowPx, 8 * u,
                     Rgba.withAlpha(this.pulseColours[i], PULSE_ALPHA * glow));
             }
-            this.labels.row(this.siteName(row), null, toX + 12 * u, y, this.rowPx, this.siteWidth - 70 * u,
-                this.colours.text, this.colours.muted);
+            int ink = none ? this.colours.muted : this.colours.text;
+            if (narrow) {
+                // No room beside a name: its figure stands under it.
+                this.labels.row(this.siteName(row), ORIGIN_REQUESTS.withArg("count", this.model.requests(row)),
+                    toX + 8 * u, y, this.rowPx, this.siteWidth - 16 * u, ink, this.colours.muted);
+                continue;
+            }
+            this.labels.row(this.siteName(row), null, toX + 12 * u, y, this.rowPx, this.siteWidth - 70 * u, ink,
+                this.colours.muted);
             this.labels.label(this.rate(row), width - 10 * u, y + this.rowPx / 2 + this.style.sizePx() * 0.35f,
                 TextAnchor.RIGHT, this.colours.muted, small);
+        }
+    }
+
+    /** The outline of a row that stands for no site: dashed, with round corners. */
+    private void dashed(float x, float y, float width, float height, float radius) {
+        float u = this.unit;
+        this.guides.style(u, this.colours.edge);
+        for (float at = radius; at < width - radius; at += 7 * u) {
+            float to = Math.min(at + 4 * u, width - radius);
+            this.guides.moveTo(x + at, y).lineTo(x + to, y).moveTo(x + at, y + height).lineTo(x + to, y + height);
+        }
+        for (float at = radius; at < height - radius; at += 7 * u) {
+            float to = Math.min(at + 4 * u, height - radius);
+            this.guides.moveTo(x, y + at).lineTo(x, y + to).moveTo(x + width, y + at).lineTo(x + width, y + to);
+        }
+        for (int corner = 0; corner < 4; corner++) {
+            float middleX = corner == 0 || corner == 3 ? x + width - radius : x + radius;
+            float middleY = corner < 2 ? y + height - radius : y + radius;
+            for (int step = 0; step <= 4; step++) {
+                double angle = (corner + step / 4.0) * Math.PI / 2;
+                float atX = middleX + radius * (float) Math.cos(angle);
+                float atY = middleY + radius * (float) Math.sin(angle);
+                if (step == 0) {
+                    this.guides.moveTo(atX, atY);
+                } else {
+                    this.guides.lineTo(atX, atY);
+                }
+            }
         }
     }
 
@@ -571,6 +614,8 @@ public final class ActivityDriver implements SurfaceDriver {
         float u = this.unit;
         float small = this.style.sizePx() * 0.85f;
         float room = this.toX - this.fromX - 20 * u;
+        // A phone's flights leave no room for words: the skull stands there alone.
+        boolean words = room >= 60 * u;
         for (int i = 0; i < sites.size() && i < SITE_ROWS && room > 0; i++) {
             String path;
             int tint;
@@ -583,6 +628,9 @@ public final class ActivityDriver implements SurfaceDriver {
                 this.marks.mark(MarkShape.SKULL, beside - SKULL * u * 0.8f, middle, SKULL * u,
                     Rgba.withAlpha(this.colours.attack, Math.min(1f, fading * 1.6f)));
                 beside -= SKULL * 2f * u;
+                if (!words) {
+                    continue;
+                }
                 this.labels.clip(this.fromX + 10 * u, this.rowTop(i), beside - this.fromX - 10 * u, this.rowPx);
                 this.labels.label(ATTACK_PATH.withArg("path", attacked), beside, this.rowTop(i) + small + 2 * u,
                     TextAnchor.RIGHT, Rgba.withAlpha(this.colours.attackText, fading), small);
@@ -602,7 +650,7 @@ public final class ActivityDriver implements SurfaceDriver {
                 this.lit |= path != null;
                 tint = Rgba.withAlpha(this.colours.muted, fading);
             }
-            if (path == null || path.isEmpty()) continue;
+            if (path == null || path.isEmpty() || !words) continue;
             float y = this.rowTop(i);
             this.labels.clip(this.fromX + 10 * u, y, beside - this.fromX - 10 * u, this.rowPx);
             this.labels.label(Microcopy.literal(path), beside, y + small + 2 * u, TextAnchor.RIGHT, tint,
@@ -616,8 +664,7 @@ public final class ActivityDriver implements SurfaceDriver {
      * heard is drawn hollow, a second before the picture opened not at all.
      */
     private void bars(float x, float y, float width, float height) {
-        float small = this.style.sizePx() * 0.85f;
-        this.labels.label(HEAD_SECONDS, x, y + 16 * this.unit, TextAnchor.LEFT, this.colours.muted, small);
+        this.labels.heading(HEAD_SECONDS, x, y + 16 * this.unit, TextAnchor.LEFT, this.colours.muted);
         float top = y + 26 * this.unit;
         float plot = Math.max(1f, height - 26 * this.unit);
         List<long[]> seconds = this.model.perSecond();
@@ -654,7 +701,7 @@ public final class ActivityDriver implements SurfaceDriver {
     private @NonNull Microcopy described() {
         List<Microcopy> origins = new ArrayList<>();
         for (Origin origin : this.model.origins()) {
-            Microcopy sub = this.originSub(origin);
+            Microcopy sub = this.originSub(origin, false);
             origins.add(sub == null ? this.originName(origin)
                 : PICTURE_ORIGIN.withArg("name", this.originName(origin)).withArg("detail", sub));
         }
@@ -681,8 +728,11 @@ public final class ActivityDriver implements SurfaceDriver {
         };
     }
 
-    /** @return the line under a row: its requests, or the families it stands for; null for none */
-    private @Nullable Microcopy originSub(@NonNull Origin origin) {
+    /**
+     * @param narrow whether a country is said by its code alone
+     * @return the line under a row: its requests, or the families it stands for; null for none
+     */
+    private @Nullable Microcopy originSub(@NonNull Origin origin, boolean narrow) {
         return switch (origin.kind()) {
             case BOTS, TOOLS -> {
                 List<String> families = this.model.families(origin.kind());
@@ -699,7 +749,8 @@ public final class ActivityDriver implements SurfaceDriver {
                 String country = this.model.countryOf(origin);
                 Microcopy requests = ORIGIN_REQUESTS.withArg("count", this.model.hits(origin));
                 yield country == null ? requests
-                    : ORIGIN_COUNTRY.withArg("country", Regions.name(country)).withArg("requests", requests);
+                    : ORIGIN_COUNTRY.withArg("country", narrow ? Microcopy.literal(country) : Regions.name(country))
+                        .withArg("requests", requests);
             }
             case OURS -> ORIGIN_REQUESTS.withArg("count", this.model.hits(origin));
             // Beside rows of their own, the others are counted in their name; alone, the row says their requests.

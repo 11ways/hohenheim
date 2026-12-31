@@ -67,6 +67,8 @@ public final class HohenheimSystemPurposes {
      */
     public static final @NonNull SystemPurpose APP_MOVE_SETTLE = SystemPurpose.declare(
         HohenheimIds.id("app_move_settle"), HohenheimSources.ADMIN_ACCESS);
+    /** The traffic a server tells its master, and the master's asking for it while somebody looks at the world map. */
+    public static final @NonNull SystemPurpose LINKED_TRAFFIC = declare("linked_traffic");
     /** The checks from outside: a round's asks and the outages they move on, led here or asked by the master. */
     public static final @NonNull SystemPurpose OUTSIDE_CHECKS = declare("outside_checks");
     /** A watched thing reporting in at its route: its token was the gate. */

@@ -11,16 +11,20 @@
        tone): the server's name and the clock over the four figures, the bars of the last minute under the dots, the
        kiosk staged from the start, every size taken from the screen (its type grows with the shorter side, and the
        picture draws its rows and dots from that type), and the pictures filling what the screen leaves under the
-       figures, the requests and where the apps send side by side. Pause is one control for both pictures. */
+       figures, the requests and where the apps send side by side. In the panel the head it is given (the page's title
+       and tabs) stands above it, with Pause, one for both pictures, Full screen, and the way to the TV page. */
     public required view: ActivityView
     attribute tv: Boolean = false
     /* Where the apps send data, drawn under the requests (beside them on the wall screen); null for none. */
     public apps: Live<AppsSendingView> = null
     /* The TV link's token the apps picture's re-reads present; null in the panel. */
     public credential: String = null
+    /* Where the TV page's links are made, null for a page without a way there. */
+    public tvHref: String = null
 
     private summary: ActivitySummary
     private paused: Boolean = false
+    private staged: Boolean = false
     private surfaceEl: DominoElement
     private regionEl: DominoElement
 
@@ -51,6 +55,10 @@
             @include m.picture(var(--hh-swatch), 50%);
         }
 
+        [data-hh-activity-attack] hh-map-mark {
+            display: flex;
+        }
+
         /* The picture's box: the surface draws in it, its font is the labels' (TextStyle.of); in its place it is as
            tall as its rows fit (the driver's --hh-activity-fit), never under 14rem. */
         .hh-activity-surface {
@@ -73,6 +81,10 @@
         pl-kiosk[data-staged] {
             display: flex;
             flex-direction: column;
+        }
+
+        pl-kiosk[data-staged][bar="own"] {
+            padding: var(--pl-space-lg);
         }
 
         pl-kiosk[data-staged] [data-hh-activity-picture],
@@ -184,8 +196,31 @@
         TrafficActivity.pause(this, paused)
     }
 
+    function stage() {
+        staged = true
+        Browser.fullScreen(true)
+    }
+
+    /* Left with Escape or the browser's own control: the pictures stand in their page again. */
+    @event:fullscreenchange(target: "document")
+    function followFullScreen() {
+        staged = staged && Browser.isFullScreen()
+    }
+
     template {
-        <pl-kiosk always={% tv %} tone={% tv ? "dark" : "default" %}>
+        {% if !tv %}
+        <hh-traffic-top>
+            <slot></slot>
+            <pl-button slot="actions" variant="outline" type={% "button" %} event:click={% togglePause() %} data-hh-activity-pause>
+                {% if paused{:} %}{{ t("activity_resume") }}{% else %}{{ t("activity_pause") }}{% /if %}
+            </pl-button>
+            <pl-button slot="actions" variant="outline" type={% "button" %} event:click={% stage() %} data-hh-wide data-hh-activity-stage>{{ t("map_full_screen") }}</pl-button>
+            {% if tvHref != null %}
+            <pl-button slot="actions" variant="primary" href={% tvHref %} data-hh-wide>{{ t("tv_card") }}</pl-button>
+            {% /if %}
+        </hh-traffic-top>
+        {% /if %}
+        <pl-kiosk always={% tv || staged{:} %} bar={% tv ? "stands" : "own" %} tone={% tv ? "dark" : "default" %}>
             {% if tv %}
             <header class="hh-activity-tv-top" data-hh-activity-tv-top>
                 <h1 class="hh-activity-tv-name">{{ Brand.nameOrDefault() }}</h1>
@@ -226,11 +261,6 @@
                 {% /if %}
                 {% if summary{:} != null && summary{:}.missed > 0 %}
                 <span class="hh-activity-line" data-hh-activity-missed>{{ t("activity_missed", count: summary{:}.missed) }}</span>
-                {% /if %}
-                {% if !tv %}
-                <pl-button variant="outline" size="sm" type={% "button" %} event:click={% togglePause() %} data-hh-activity-pause>
-                    {% if paused{:} %}{{ t("activity_resume") }}{% else %}{{ t("activity_pause") }}{% /if %}
-                </pl-button>
                 {% /if %}
             </div>
             <div class="hh-activity-pictures">

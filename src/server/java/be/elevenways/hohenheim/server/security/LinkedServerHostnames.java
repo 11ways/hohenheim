@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
@@ -40,6 +41,9 @@ public final class LinkedServerHostnames extends ResolvedHostnames {
 
     /** What of the resolved addresses only a server kept to chosen people stands for, here or at this one's master. */
     private volatile Set<String> nameless = Set.of();
+
+    /** Which linked server each resolved address is, those kept to chosen people left out. */
+    private volatile Map<String, UUID> serverAt = Map.of();
 
     private LinkedServerHostnames() {
     }
@@ -78,6 +82,14 @@ public final class LinkedServerHostnames extends ResolvedHostnames {
         Set<String> alone = new HashSet<>(all);
         alone.removeAll(known);
         this.nameless = Set.copyOf(alone);
+        Map<String, UUID> at = new HashMap<>();
+        for (Row server : LinkedServers.all()) {
+            String host = ServerSight.kept(server) ? null : hostOf(server.get(LinkedServerModel.BASE_URL));
+            for (String address : host == null ? Set.<String>of() : byHost.getOrDefault(host, Set.of())) {
+                at.put(address, server.get(LinkedServerModel.ID));
+            }
+        }
+        this.serverAt = Map.copyOf(at);
         return all;
     }
 
@@ -106,6 +118,11 @@ public final class LinkedServerHostnames extends ResolvedHostnames {
      */
     @NonNull Set<String> nameless() {
         return this.nameless;
+    }
+
+    /** @return the linked server that answers at this address, null for none and, the same, for one kept to people */
+    public @Nullable UUID serverAt(@NonNull String address) {
+        return this.serverAt.get(address);
     }
 
     /**

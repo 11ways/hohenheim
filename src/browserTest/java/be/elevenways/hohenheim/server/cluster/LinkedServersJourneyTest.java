@@ -3987,6 +3987,7 @@ class LinkedServersJourneyTest {
         shapes.add("carried call " + keys(ClusterCalls.carriedBody("person", "name", MasterWord.of(
             TestAccessContexts.allAllowed(), List.of()).withOrder("order"), McpCarriedCalls.SURFACE, Map.of())));
         shapes.addAll(ClusterSftp.shapes());
+        shapes.addAll(TrafficWire.shapes());
         shapes.addAll(SpeedHeld.shapes());
         shapes.addAll(SystemHeld.shapes());
         shapes.addAll(SpeedStates.shapes());

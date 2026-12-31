@@ -14,6 +14,7 @@ import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.PanelPage;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Permission;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -57,7 +58,8 @@ public final class WorldMapPage extends PanelPage {
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", this.label().asString(request.conduit()));
         vars.put("tabs", TrafficActivityPage.tabs(request.panelSlug(), TrafficActivityPage.Tab.MAP));
-        vars.put("view", WorldMapReads.view(request.conduit(), every, every.spelled(), true));
+        vars.put("view", WorldMapReads.view(request.conduit(), every, every.spelled(), true,
+            AccessContext.of(request.conduit())));
         // The TV links are made on the Activity tab, for either picture.
         vars.put("tvHref", CmsRoutes.list(request.panelSlug(), HohenheimSlugs.TRAFFIC_ACTIVITY).toUrl() + "#tv-page");
         return new RenderTemplateResult(HohenheimTemplateIds.TRAFFIC_MAP, vars);

@@ -51,7 +51,7 @@ class ServerSightGuardTest {
         Map.entry("cluster/ServerSight.java", 6),
         Map.entry("outside/CheckRounds.java", 1),
         Map.entry("outside/CheckTargets.java", 1),
-        Map.entry("security/LinkedServerHostnames.java", 1),
+        Map.entry("security/LinkedServerHostnames.java", 2),
         Map.entry("vpn/VpnDeviceNames.java", 1),
         // Kept entries joined to the servers ServerSight shows, or of one server whose row was loaded through it.
         Map.entry("cms/AppStates.java", 3),

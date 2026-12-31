@@ -13,8 +13,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.ToLongFunction;
 
 /**
  * What the world map counts: each server's and each country's last minute, the attacks of the last ten, today, and the
@@ -25,7 +28,8 @@ import java.util.Map;
  * second flies no more dots than a quiet one; what a unit has not filled waits for the next second. An attack is
  * always one mark and is counted as it LANDS ({@link #land}), so the plate, the lists and the skull agree; one the
  * frame had no room for is counted at once. A request stopped at the door is no attack refused: its server counts it
- * apart, while its country's list holds both. A verdict this build does not know is a request and nothing more.
+ * apart, while its country's list holds both. Everything is kept by server, so one that comes back is made anew and one
+ * a viewer is not shown any more leaves no trace in any total. A verdict this build does not know is a request and nothing more.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -51,7 +55,9 @@ public final class WorldMapModel {
 
     /** A server of the deck and what it counts. */
     static final class Plate {
+        final WorldMapView.@NonNull Opening opening;
         final WorldMapView.@NonNull Server server;
+        @NonNull PlateState state;
         final SecondCounts requests = new SecondCounts(MINUTE);
         final SecondCounts attacks = new SecondCounts(MINUTE);
         final SecondCounts door = new SecondCounts(MINUTE);
@@ -61,9 +67,19 @@ public final class WorldMapModel {
         final Map<String, Long> kernel = new HashMap<>();
         long kernelSecond = Long.MIN_VALUE;
         long kernelSince;
+        /** What was counted there since it was opened, on top of its opening's today. */
+        long requestsSince;
+        long attacksSince;
+        long bannedSince;
+        long doorSince;
+        /** The first second heard of it. */
+        long first = Long.MIN_VALUE;
 
-        Plate(WorldMapView.@NonNull Server server) {
+        Plate(WorldMapView.@NonNull Opening opening) {
+            WorldMapView.Server server = opening.server();
+            this.opening = opening;
             this.server = server;
+            this.state = PlateState.of(server.state());
             if (server.kernelMinute() != null) {
                 server.kernelMinute().forEach(read -> this.kernel.put(read.rule(), read.count()));
             }
@@ -101,25 +117,72 @@ public final class WorldMapModel {
     /** A country that sent something, and what it sent. */
     static final class Lane {
         final @NonNull String code;
-        final SecondCounts ordinary = new SecondCounts(MINUTE);
-        final SecondCounts judged = new SecondCounts(MINUTE);
-        final Stopped lately = new Stopped();
-        /** Per server, the ordinary requests its next dot still waits to be filled with. */
+        /** What it sent each server, by the server's key: one that starts anew or goes takes its part along. */
         final Map<String, Owed> owed = new HashMap<>();
-        long lastSecond = Long.MIN_VALUE;
-        long lastJudged = Long.MIN_VALUE;
 
         Lane(@NonNull String code) {
             this.code = code;
+        }
+
+        @NonNull Owed at(@NonNull String server) {
+            return this.owed.computeIfAbsent(server, key -> new Owed());
+        }
+
+        /** @return the latest second it sent something in, {@code Long.MIN_VALUE} for none */
+        long lastSecond() {
+            long last = Long.MIN_VALUE;
+            for (Owed each : this.owed.values()) {
+                last = Math.max(last, each.lastSecond);
+            }
+            return last;
+        }
+
+        /** @return the latest second something of it was judged in, {@code Long.MIN_VALUE} for none */
+        long lastJudged() {
+            long last = Long.MIN_VALUE;
+            for (Owed each : this.owed.values()) {
+                last = Math.max(last, each.lastJudged);
+            }
+            return last;
+        }
+
+        long ordinary(long second) {
+            return this.over(each -> each.sent.sum(second));
+        }
+
+        long judged(long second) {
+            return this.over(each -> each.judged.sum(second));
+        }
+
+        /** @return the attacks of it refused in the last ten minutes, those at the door left out */
+        long refused(long second) {
+            return this.over(each -> each.lately.refused.sum(second));
+        }
+
+        long door(long second) {
+            return this.over(each -> each.lately.door.sum(second));
+        }
+
+        long banned(long second) {
+            return this.over(each -> each.lately.banned.sum(second));
+        }
+
+        private long over(@NonNull ToLongFunction<Owed> count) {
+            return this.owed.values().stream().mapToLong(count).sum();
         }
     }
 
     /** What one country sends one server. */
     static final class Owed {
         final SecondCounts sent = new SecondCounts(MINUTE);
+        final SecondCounts judged = new SecondCounts(MINUTE);
+        final Stopped lately = new Stopped();
         /** Every request a site of it answered, the attacks among them. */
         final SecondCounts asked = new SecondCounts(MINUTE);
+        /** The ordinary requests its next dot still waits to be filled with. */
         long waiting;
+        long lastSecond = Long.MIN_VALUE;
+        long lastJudged = Long.MIN_VALUE;
     }
 
     /**
@@ -160,36 +223,65 @@ public final class WorldMapModel {
     private List<Birth> births = new ArrayList<>();
     private long first = Long.MIN_VALUE;
     private long latest = Long.MIN_VALUE;
-    private long requestsSince;
-    private long attacksSince;
-    private long bannedSince;
-    private long doorSince;
     private long scattered;
-    private boolean knowsBefore;
+    /** Rises whenever a plate is made, made anew or taken away. */
+    private int dealt;
 
-    /** @param before what was stopped in the ten minutes before, null when that is not known */
-    public WorldMapModel(@NonNull List<WorldMapView.Server> servers, @Nullable List<WorldMapView.Before> before) {
-        this(servers);
-        this.knowsBefore = before != null;
-        for (WorldMapView.Before minute : before == null ? List.<WorldMapView.Before>of() : before) {
-            this.lane(minute.country()).lately.add(minute);
-            Plate plate = this.plates.get(minute.server());
-            if (plate != null) {
-                plate.lately.add(minute);
+    public WorldMapModel(@NonNull List<WorldMapView.Opening> openings) {
+        openings.forEach(this::open);
+    }
+
+    /** Makes a server's plate from what it counted before, or makes it anew: what was counted of it here is dropped. */
+    public void open(WorldMapView.@NonNull Opening opening) {
+        String key = opening.server().key();
+        this.drop(key);
+        Plate plate = new Plate(opening);
+        this.plates.put(key, plate);
+        this.dealt++;
+        for (WorldMapView.Before minute : opening.before() == null ? List.<WorldMapView.Before>of()
+                : opening.before()) {
+            this.lane(minute.country()).at(key).lately.add(minute);
+            plate.lately.add(minute);
+        }
+        for (WorldMapView.Told each : opening.told()) {
+            StoppedAt place = StoppedAt.ofKey(each.place());
+            if (place != null && place.verdict() != null) {
+                this.tell(this.told, TOLD, new Event(this.tellings++, each.at(), each.country(), place.verdict(),
+                    plate.server, place == StoppedAt.SITE ? null : place, each.method(), each.asked(),
+                    each.visitor()));
             }
         }
     }
 
-    /** Takes what was stopped one by one before the page opened, oldest first, at the first plate's server. */
-    void tellBefore(@NonNull List<WorldMapView.Told> before) {
-        WorldMapView.Server server = this.plates.values().iterator().next().server;
-        for (WorldMapView.Told each : before) {
-            StoppedAt place = StoppedAt.ofKey(each.place());
-            if (place != null && place.verdict() != null) {
-                this.tell(this.told, TOLD, new Event(this.tellings++, each.at(), each.country(), place.verdict(),
-                    server, place == StoppedAt.SITE ? null : place, each.method(), each.asked(), each.visitor()));
-            }
+    /** Says how a server stands: of one that is not live its plate keeps its name alone. */
+    public void stands(@NonNull String server, @NonNull PlateState state) {
+        Plate plate = this.plates.get(server);
+        if (plate != null) {
+            plate.state = state;
         }
+    }
+
+    /** Takes a server away with everything told of it, as if it never was here. */
+    public void take(@NonNull String server) {
+        if (this.plates.remove(server) != null) {
+            this.drop(server);
+            this.events.removeIf(event -> event.server().key().equals(server));
+            this.own.keySet().removeIf(pair -> pair.contains(server));
+            this.dealt++;
+        }
+    }
+
+    private void drop(@NonNull String server) {
+        this.lanes.values().removeIf(lane -> lane.owed.remove(server) != null && lane.owed.isEmpty());
+        this.told.removeIf(event -> event.server().key().equals(server));
+        this.own.keySet().removeIf(pair -> pair.get(1).equals(server));
+        this.births.removeIf(birth -> birth.to().server.key().equals(server)
+            || birth.from() != null && birth.from().server.key().equals(server));
+    }
+
+    /** @return a number that is another one once a plate was made, made anew or taken away */
+    int dealt() {
+        return this.dealt;
     }
 
     /** Keeps an event in a list of the newest first, by when each happened. */
@@ -204,12 +296,6 @@ public final class WorldMapModel {
         }
     }
 
-    public WorldMapModel(@NonNull List<WorldMapView.Server> servers) {
-        for (WorldMapView.Server server : servers) {
-            this.plates.put(server.key(), new Plate(server));
-        }
-    }
-
     /** Counts a server's frame and sets off what flies; a frame of a server without a plate is nobody's to see. */
     public void accept(@NonNull String server, @NonNull LiveHits frame) {
         Plate plate = this.plates.get(server);
@@ -219,8 +305,11 @@ public final class WorldMapModel {
         long second = frame.second();
         if (this.first == Long.MIN_VALUE) {
             this.first = second;
-            // From here on the frames tell it themselves.
-            this.told.removeIf(event -> event.at().getEpochSecond() >= second);
+        }
+        if (plate.first == Long.MIN_VALUE) {
+            plate.first = second;
+            // From here on its frames tell it themselves.
+            this.told.removeIf(event -> event.server() == plate.server && event.at().getEpochSecond() >= second);
         }
         this.latest = Math.max(this.latest, second);
         Map<String, Long> ordinary = new LinkedHashMap<>();
@@ -238,7 +327,7 @@ public final class WorldMapModel {
             }
             if (place == null) {
                 plate.requests.add(second, source.requests());
-                this.requestsSince += source.requests();
+                plate.requestsSince += source.requests();
             }
             Map<HitFacts, Long> judged = new LinkedHashMap<>();
             long told = 0;
@@ -298,15 +387,16 @@ public final class WorldMapModel {
             birth = new Birth(plate, null, from, verdict, 1, offset(hit, second), hit, place);
         } else {
             Lane lane = this.lane(countryOf(facts));
+            Owed owed = lane.at(plate.server.key());
             if (place == null) {
-                lane.owed.computeIfAbsent(plate.server.key(), key -> new Owed()).asked.add(second, 1);
+                owed.asked.add(second, 1);
             }
             if (verdict != HitVerdict.BANNED) {
                 // A ban is told beside the attack it was earned with, never as one more.
-                lane.judged.add(second, 1);
+                owed.judged.add(second, 1);
             }
-            lane.lastSecond = second;
-            lane.lastJudged = second;
+            owed.lastSecond = second;
+            owed.lastJudged = second;
             birth = new Birth(plate, lane, null, verdict, 1, offset(hit, second), hit, place);
         }
         if (hit == null) {
@@ -318,14 +408,13 @@ public final class WorldMapModel {
 
     private void ordinary(@NonNull Plate plate, long second, @NonNull String country, long count) {
         Lane lane = this.lane(country);
-        lane.ordinary.add(second, count);
-        lane.lastSecond = second;
-        Owed owed = lane.owed.computeIfAbsent(plate.server.key(), key -> new Owed());
+        Owed owed = lane.at(plate.server.key());
+        owed.lastSecond = second;
         owed.sent.add(second, count);
         owed.asked.add(second, count);
         owed.waiting += count;
         // Over ten seconds at least: a first second alone says nothing of a rate.
-        double perSecond = (double) owed.sent.sum(second) / Math.max(10, Math.min(MINUTE, this.heard()));
+        double perSecond = (double) owed.sent.sum(second) / Math.max(10, Math.min(MINUTE, this.heard(plate)));
         int unit = perSecond <= SINGLES ? 1 : perSecond <= TENS ? 10 : 100;
         while (owed.waiting >= unit) {
             owed.waiting -= unit;
@@ -340,7 +429,8 @@ public final class WorldMapModel {
     void land(@NonNull Birth birth) {
         HitVerdict verdict = birth.verdict();
         Lane lane = birth.lane();
-        if (verdict == null || lane == null) {
+        if (verdict == null || lane == null || this.plates.get(birth.to().server.key()) != birth.to()) {
+            // Ordinary, a call of ours, or of a plate that was made anew or taken away while it flew.
             return;
         }
         long second = this.latest;
@@ -350,17 +440,17 @@ public final class WorldMapModel {
             }
             case ATTACK -> {
                 birth.to().attacks.add(second, 1);
-                this.attacksSince++;
+                birth.to().attacksSince++;
             }
             case BANNED -> {
-                this.bannedSince++;
+                birth.to().bannedSince++;
             }
             case DOOR -> {
                 birth.to().door.add(second, 1);
-                this.doorSince++;
+                birth.to().doorSince++;
             }
         }
-        lane.lately.add(second, verdict);
+        lane.at(birth.to().server.key()).lately.add(second, verdict);
         birth.to().lately.add(second, verdict);
         LiveHit hit = birth.hit();
         if (hit != null) {
@@ -437,34 +527,79 @@ public final class WorldMapModel {
         return this.latest;
     }
 
-    /** @return whether the attacks of before the page opened are counted too */
-    boolean knowsBefore() {
-        return this.knowsBefore;
-    }
-
-    /** @return the first second heard */
-    long first() {
-        return this.first;
-    }
-
     /** @return the seconds from the first heard to the latest, the latest one included */
     long heard() {
         return this.first == Long.MIN_VALUE ? 0 : this.latest - this.first + 1;
     }
 
-    /** @return the server's requests in the last minute, the minute before the page opened standing in for its part */
-    long perMinute(@NonNull Plate plate) {
-        long before = Math.max(0, MINUTE - this.heard());
-        return Math.round((double) plate.server.lastMinute() * before / MINUTE) + (this.heard() == 0 ? 0
-            : plate.requests.sum(this.latest));
+    /** @return the same of one server */
+    long heard(@NonNull Plate plate) {
+        return plate.first == Long.MIN_VALUE ? 0 : this.latest - plate.first + 1;
     }
 
-    long perMinute() {
-        long sum = 0;
+    /**
+     * @param plate one server, null for all of them
+     * @param span  the seconds a count is over
+     * @param before whether what a server counted before it was opened is in that count
+     * @return since when the count is of everything it is said of; null once it is of its whole span
+     */
+    @Nullable Instant since(@Nullable Plate plate, int span, boolean before) {
+        long since = Long.MIN_VALUE;
+        for (Plate each : plate == null ? this.plates.values() : List.of(plate)) {
+            if (each.first != Long.MIN_VALUE && this.heard(each) < span && !(before && each.opening.before() != null)) {
+                since = Math.max(since, each.first);
+            }
+        }
+        return since == Long.MIN_VALUE ? null : Instant.ofEpochSecond(since);
+    }
+
+    /**
+     * @return the server's requests in the last minute, the minute before it was opened standing in for its part; null
+     *         when it is not live, or while nothing counted the part before
+     */
+    @Nullable Long perMinute(@NonNull Plate plate) {
+        long before = Math.max(0, MINUTE - this.heard(plate));
+        Long last = plate.server.lastMinute();
+        if (plate.state != PlateState.LIVE || last == null && before > 0) {
+            return null;
+        }
+        return Math.round((double) (last == null ? 0 : last) * before / MINUTE)
+            + (this.heard(plate) == 0 ? 0 : plate.requests.sum(this.latest));
+    }
+
+    /** @return the requests a minute over every server that is known of, null while none is */
+    @Nullable Long perMinute() {
+        Long sum = null;
         for (Plate plate : this.plates.values()) {
-            sum += this.perMinute(plate);
+            sum = sum(sum, this.perMinute(plate));
         }
         return sum;
+    }
+
+    /** @return how a server stands, null for one without a plate */
+    @Nullable PlateState stateOf(@NonNull String server) {
+        Plate plate = this.plates.get(server);
+        return plate == null ? null : plate.state;
+    }
+
+    /** @return the countries every live server's kernel refuses: nothing of them reaches any of the servers drawn */
+    @NonNull Set<String> refused() {
+        Set<String> everywhere = null;
+        for (Plate plate : this.plates.values()) {
+            if (plate.state == PlateState.LIVE) {
+                if (everywhere == null) {
+                    everywhere = new LinkedHashSet<>(plate.opening.refused());
+                } else {
+                    everywhere.retainAll(plate.opening.refused());
+                }
+            }
+        }
+        return everywhere == null ? Set.of() : everywhere;
+    }
+
+    /** @return how many servers tell their traffic now */
+    int live() {
+        return (int) this.plates.values().stream().filter(plate -> plate.state == PlateState.LIVE).count();
     }
 
     /** @return what the page says of the model now, its countries by code, outside a picture */
@@ -477,7 +612,7 @@ public final class WorldMapModel {
         return WorldMapSummary.of(this, null, Map.of(), null, false, pick);
     }
 
-    /** @return today's figures over every plate, each one null while no server counts it */
+    /** @return today's figures over every plate, as far as each told them; each one null while no server counts it */
     public WorldMapView.@NonNull Today today() {
         Long requests = null;
         Long attacks = null;
@@ -486,15 +621,14 @@ public final class WorldMapModel {
         Long kernel = null;
         for (Plate plate : this.plates.values()) {
             WorldMapView.Today today = plate.server.today();
-            requests = sum(requests, today.requests());
-            attacks = sum(attacks, today.attacks());
-            banned = sum(banned, today.banned());
-            door = sum(door, today.door());
+            requests = sum(requests, plus(today.requests(), plate.requestsSince));
+            attacks = sum(attacks, plus(today.attacks(), plate.attacksSince));
+            banned = sum(banned, plus(today.banned(), plate.bannedSince));
+            door = sum(door, plus(today.door(), plate.doorSince));
             kernel = sum(kernel, plate.kernelSecond == Long.MIN_VALUE ? today.kernel()
                 : Long.valueOf((today.kernel() == null ? 0 : today.kernel()) + plate.kernelSince));
         }
-        return new WorldMapView.Today(plus(requests, this.requestsSince), plus(attacks, this.attacksSince),
-            plus(banned, this.bannedSince), plus(door, this.doorSince), kernel);
+        return new WorldMapView.Today(requests, attacks, banned, door, kernel);
     }
 
     private static @Nullable Long sum(@Nullable Long one, @Nullable Long other) {
