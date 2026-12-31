@@ -74,6 +74,8 @@ public final class ComputerCare {
 
     private static final Duration CHECK_EVERY = Duration.ofDays(7);
     private static final Duration SLICE = Duration.ofMinutes(10);
+    /** How long a check waits for others at the drive at most: one that is always read would never be checked. */
+    private static final Duration GIVES_WAY_FOR = Duration.ofDays(2);
     private static final Duration LEAST_SLICE = Duration.ofMinutes(1);
 
     /** Between these the check reads nothing: other work of the night has the drives. */
@@ -245,11 +247,15 @@ public final class ComputerCare {
             // Nothing went since: this one holds all of that one.
             drop(place, before);
         }
+        // A copy is needed until what went after it can no longer be put back: so for as long after the NEXT one was
+        // taken, which for a computer that was away for weeks is much later than its own day.
         Instant old = Now.instant().minus(COPIES_FOR);
+        Row next = null;
         for (Row each : copiesOf(place.id())) {
-            if (each.get(BackupPlaceCopyModel.TAKEN_AT).isBefore(old)) {
+            if (next != null && next.get(BackupPlaceCopyModel.TAKEN_AT).isBefore(old)) {
                 drop(place, each);
             }
+            next = each;
         }
     }
 
@@ -358,7 +364,8 @@ public final class ComputerCare {
     private static void check(@NonNull Tended place, @NonNull BorgPlaceKeeper keeper, @NonNull Duration slice)
             throws IOException {
         boolean damaged = place.place().get(BackupPlaceModel.DAMAGED_AT) != null;
-        switch (keeper.check(slice)) {
+        Instant since = place.place().get(BackupPlaceModel.CHECK_SINCE);
+        switch (keeper.check(slice, since == null || since.isAfter(Now.instant().minus(GIVES_WAY_FOR)))) {
             case SOUND -> {
                 write(place.id()).assign(BackupPlaceModel.CHECKED_AT, Now.instant())
                     .assign(BackupPlaceModel.CHECK_SINCE, null).assign(BackupPlaceModel.DAMAGED_AT, null).updateAll();
@@ -566,7 +573,7 @@ public final class ComputerCare {
     }
 
     /** One place's named columns alone: a computer that tells, a sweep and a person write it at once. */
-    private static @NonNull QueryBuilder<Row> write(int instanceId) {
+    static @NonNull QueryBuilder<Row> write(int instanceId) {
         return Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(instanceId));
     }
 }

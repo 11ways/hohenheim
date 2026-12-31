@@ -62,15 +62,20 @@ final class ComputerReports implements SshProgram {
 
     private final int instanceId;
     private final String what;
+    private final boolean onlyFiles;
     private final Supplier<BorgPlaceServe.Admission> admission;
     private final Function<Microcopy, String> say;
     private final @Nullable String address;
 
-    /** @param admission whether the place takes a backup now, asked when the computer asks */
-    ComputerReports(int instanceId, @NonNull String command, @NonNull Supplier<BorgPlaceServe.Admission> admission,
+    /**
+     * @param onlyFiles whether it only gets files back: it has nothing to tell of the place's backups
+     * @param admission whether the place takes a backup now, asked when the computer asks
+     */
+    ComputerReports(int instanceId, @NonNull String command, boolean onlyFiles, @NonNull Supplier<BorgPlaceServe.Admission> admission,
                     @NonNull Function<Microcopy, String> say, @Nullable String address) {
         this.instanceId = instanceId;
         this.what = command.substring(COMMAND.length()).strip();
+        this.onlyFiles = onlyFiles;
         this.admission = admission;
         this.say = say;
         this.address = address;
@@ -108,16 +113,19 @@ final class ComputerReports implements SshProgram {
             return full[0] ? answer(channel, told[0] + "\n" + this.say.apply(ComputerBackups.words("refused_full")), FULL)
                 : answer(channel, told[0], 0);
         }
+        if (SAVED.equals(this.what)) {
+            asSystem(() -> ComputerConnectLinks.saved(this.instanceId));
+            return 0;
+        }
+        if (this.onlyFiles) {
+            return UNSEEN;
+        }
         if (THINNED.equals(this.what)) {
             asSystem(() -> ComputerBackups.thinned(this.instanceId, RawValues.parsedInt(figures.get("removed"))));
             return 0;
         }
         if (OPENED.equals(this.what)) {
             asSystem(() -> ComputerBackups.opened(this.instanceId));
-            return 0;
-        }
-        if (SAVED.equals(this.what)) {
-            asSystem(() -> ComputerConnectLinks.saved(this.instanceId));
             return 0;
         }
         Told told = Told.ofToken(this.what);

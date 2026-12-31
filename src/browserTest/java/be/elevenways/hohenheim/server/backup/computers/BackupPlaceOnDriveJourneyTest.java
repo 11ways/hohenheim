@@ -206,13 +206,13 @@ class BackupPlaceOnDriveJourneyTest {
     }
 
     private BorgPlaceServe.@NonNull Place admitted(int place) {
-        BorgPlaceServe.Admission admission = ComputerBackups.admit(place);
+        BorgPlaceServe.Admission admission = ComputerBackups.admit(place, false);
         assertThat(admission).isInstanceOf(BorgPlaceServe.Admission.Admitted.class);
         return ((BorgPlaceServe.Admission.Admitted) admission).place();
     }
 
     private @NonNull String refusal(int place) {
-        BorgPlaceServe.Admission admission = ComputerBackups.admit(place);
+        BorgPlaceServe.Admission admission = ComputerBackups.admit(place, false);
         assertThat(admission).isInstanceOf(BorgPlaceServe.Admission.Refused.class);
         return said(((BorgPlaceServe.Admission.Refused) admission).words());
     }

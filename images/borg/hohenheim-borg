@@ -89,11 +89,11 @@ if [ "${1:-}" = "hohenheim-receive" ]; then
     exit "$code"
 fi
 
-# hohenheim-keep ID room|check|size [SECONDS]: what Hohenheim itself does to the place bound at /place while no computer
+# hohenheim-keep ID room|check|size [SECONDS [regardless]]: what Hohenheim itself does to the place bound at /place while no computer
 # has it open (BorgPlaceKeeper); none of it needs the passphrase. What came of it, "BEFORE AFTER WHOLE", is left in the
 # marks folder. "room" frees what the computer marked as removed. "check" reads the stored blocks for SECONDS, going on
 # where the slice before it ended; WHOLE is "whole" once the last of them was read, "part" before that. "size" measures.
-# Exit 75: others read the drive now, nothing was read. Exit 70 as above.
+# Exit 75: others read the drive now, nothing was read; never with "regardless". Exit 70 as above.
 if [ "${1:-}" = "hohenheim-keep" ]; then
     expected="$2"
     place=/place/backups
@@ -117,7 +117,7 @@ if [ "${1:-}" = "hohenheim-keep" ]; then
             END { if (found) printf "%.0f", sum }' - /proc/diskstats
     }
     size() { du -sb "$place" 2>/dev/null | cut -f1; }
-    if [ "$3" = check ]; then
+    if [ "$3" = check ] && [ "${5:-}" != regardless ]; then
         before="$(sectors)"
         sleep 5
         after="$(sectors)"

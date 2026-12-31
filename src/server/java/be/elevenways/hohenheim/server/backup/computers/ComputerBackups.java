@@ -103,6 +103,9 @@ public final class ComputerBackups {
     /** Within this a computer turned away again for the same reason, from the same address, is one line. */
     private static final Duration SAME_TRY = Duration.ofHours(1);
 
+    /** The least size limit Borg takes, in MB. */
+    private static final long LEAST_LIMIT_MB = 10;
+
     /** How long a computer that only gets files back is let in. */
     static final Duration FILES_FOR = Duration.ofDays(7);
 
@@ -146,9 +149,8 @@ public final class ComputerBackups {
             known.set(BackupPlaceKeyModel.FINGERPRINT, fingerprint);
             known.set(BackupPlaceKeyModel.CREATED_AT, Now.instant());
             keys.save(known);
-            Row seen = placeRowOrNew(instanceId);
-            seen.set(BackupPlaceModel.TELLS, tells);
-            Models.get(BackupPlaceModel.class).save(seen);
+            placeRowOrNew(instanceId);
+            ComputerCare.write(instanceId).assign(BackupPlaceModel.TELLS, tells).updateAll();
             if (!tells) {
                 // Connected by hand: nothing is left to follow of a line.
                 ComputerConnectLinks.forget(instanceId);
@@ -216,10 +218,13 @@ public final class ComputerBackups {
     /**
      * Judges one connection of a computer whose key opens this place.
      *
+     * @param onlyFiles whether it only gets files back: its limit is then below what is there, so Borg gives everything
+     *                  back and takes nothing
+     *
      * AIDEV-NOTE: every answer that is not a plain yes turns it away and changes nothing: a computer tries again, and
      * a backup taken where its folder is unknown could begin a second, empty history beside the real one.
      */
-    static BorgPlaceServe.@NonNull Admission admit(int instanceId) {
+    static BorgPlaceServe.@NonNull Admission admit(int instanceId, boolean onlyFiles) {
         Row app = Models.get(InstanceModel.class).findById(instanceId);
         if (app == null || !ComputerBackupsKind.isPlace(app)) {
             return refused("refused_gone");
@@ -256,7 +261,7 @@ public final class ComputerBackups {
         long room = (held == null ? 0 : held) + space.freeBytes() - kept;
         return new BorgPlaceServe.Admission.Admitted(new BorgPlaceServe.Place(instanceId, serverName,
             InstanceVolumes.hostPathOf(folders.getFirst(), serverName),
-            Math.max(1, Math.min(ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)), room / 1_000_000)),
+            onlyFiles ? LEAST_LIMIT_MB : Math.max(LEAST_LIMIT_MB, Math.min(ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)), room / 1_000_000)),
             known == null ? null : known.get(BackupPlaceModel.REPOSITORY_ID)));
     }
 
@@ -268,11 +273,17 @@ public final class ComputerBackups {
         return Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(instanceId)).first();
     }
 
+    /**
+     * @return what is known of the place, its row made when there was none; changed by its named columns alone
+     *         ({@link ComputerCare#write}), as a sweep, a computer and a person write it at once
+     */
     private static @NonNull Row placeRowOrNew(int instanceId) {
         Row place = placeRow(instanceId);
         if (place == null) {
             place = Models.get(BackupPlaceModel.class).createEmptyRow();
             place.set(BackupPlaceModel.INSTANCE_ID, instanceId);
+            Models.get(BackupPlaceModel.class).insertAllIfAbsent(List.of(place), BackupPlaceModel.INSTANCE_ID);
+            place = Objects.requireNonNull(placeRow(instanceId));
         }
         return place;
     }
@@ -308,10 +319,11 @@ public final class ComputerBackups {
         boolean began = place.get(BackupPlaceModel.REPOSITORY_ID) == null;
         Long after = received.bytes();
         if (began && received.repositoryId() != null) {
-            place.set(BackupPlaceModel.REPOSITORY_ID, received.repositoryId());
+            ComputerCare.write(received.instanceId()).and(BackupPlaceModel.REPOSITORY_ID.isNull())
+                .assign(BackupPlaceModel.REPOSITORY_ID, received.repositoryId()).updateAll();
         }
         if (after != null) {
-            place.set(BackupPlaceModel.HELD_BYTES, after);
+            ComputerCare.write(received.instanceId()).assign(BackupPlaceModel.HELD_BYTES, after).updateAll();
         }
         // A Borg that was killed ends its ssh in order all the same: only its own commit says that it was done.
         Outcome outcome = !received.whole() || received.wrote() == BorgPlaceServe.Wrote.UNFINISHED ? Outcome.CUT_OFF
@@ -319,10 +331,9 @@ public final class ComputerBackups {
         // Of a computer that tells, what arrived is a backup once it said so too (told).
         if (outcome == Outcome.SERVED && received.wrote() == BorgPlaceServe.Wrote.FINISHED
                 && !Boolean.TRUE.equals(place.get(BackupPlaceModel.TELLS))) {
-            place.set(BackupPlaceModel.LAST_BACKUP_AT, received.until());
-            place.set(BackupPlaceModel.PUT_BACK_TO, null);
+            ComputerCare.write(received.instanceId()).assign(BackupPlaceModel.LAST_BACKUP_AT, received.until())
+                .assign(BackupPlaceModel.PUT_BACK_TO, null).updateAll();
         }
-        Models.get(BackupPlaceModel.class).save(place);
         record(received.instanceId(), outcome, address, received.since(), received.until(), received.exitCode(), after,
             received.added());
         if (received.wrote() == BorgPlaceServe.Wrote.FINISHED) {
@@ -430,11 +441,10 @@ public final class ComputerBackups {
                 || last.get(BackupConnectionModel.ADDED_BYTES) == null) {
             return false;
         }
-        Row place = placeRowOrNew(instanceId);
-        place.set(BackupPlaceModel.LAST_BACKUP_AT, last.get(BackupConnectionModel.ENDED_AT));
         // Its Borg went on after the place was put back: nobody has to do anything any more.
-        place.set(BackupPlaceModel.PUT_BACK_TO, null);
-        Models.get(BackupPlaceModel.class).save(place);
+        ComputerCare.write(instanceId)
+            .assign(BackupPlaceModel.LAST_BACKUP_AT, last.get(BackupConnectionModel.ENDED_AT))
+            .assign(BackupPlaceModel.PUT_BACK_TO, null).updateAll();
         return true;
     }
 

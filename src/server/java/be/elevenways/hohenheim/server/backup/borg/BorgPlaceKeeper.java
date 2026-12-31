@@ -103,9 +103,13 @@ public final class BorgPlaceKeeper implements AutoCloseable {
         return this.run(List.of("size"), AT_MOST, false).kept().after();
     }
 
-    /** Reads the stored blocks for about that long, from where the slice before it ended. */
-    public @NonNull Checked check(@NonNull Duration slice) throws IOException {
-        Ran ran = this.run(List.of("check", String.valueOf(slice.toSeconds())), slice.plus(Duration.ofMinutes(30)), true);
+    /**
+     * Reads the stored blocks for about that long, from where the slice before it ended.
+     *
+     * @param givesWay whether it reads nothing now while others read the drive
+     */
+    public @NonNull Checked check(@NonNull Duration slice, boolean givesWay) throws IOException {
+        Ran ran = this.run(List.of("check", String.valueOf(slice.toSeconds()), givesWay ? "" : "regardless"), slice.plus(Duration.ofMinutes(30)), true);
         if (this.held.isCut() || ran.exit() == BUSY || ran.whole() == null) {
             return Checked.NOTHING;
         }
@@ -141,6 +145,10 @@ public final class BorgPlaceKeeper implements AutoCloseable {
                 return new Ran(BUSY, new Kept(null, null), null);
             }
             docker.startContainer(name);
+            if (makesWay && this.held.isCut()) {
+                // Asked between the two: what was stopped then had not begun.
+                stop(docker, name);
+            }
             int exit = docker.waitContainer(name, atMost.toMillis());
             String[] said = exit == BUSY ? new String[0]
                 : new String(docker.getArchiveFile(name, KEPT, 1024), StandardCharsets.UTF_8).strip().split(" ");

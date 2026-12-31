@@ -8,11 +8,14 @@ import be.elevenways.hohenheim.model.BackupPlaceCopyModel;
 import be.elevenways.hohenheim.model.BackupPlaceKeyModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.backup.computers.ComputerCare;
+import be.elevenways.hohenheim.server.host.BtrfsVolumeKind;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.backup.computers.ComputerConnectLinks;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
@@ -33,6 +36,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -72,6 +76,9 @@ class ComputerConnectLineLiveTest {
 
     private int place;
 
+    /** What kind the storage was before this said that it makes copies. */
+    private @Nullable String kindBefore;
+
     @Test
     void onePastedLineConnectsAComputerAndWhatItTellsCountsOnlyWhereItArrived() throws Exception {
         LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.isWritable(Path.of(DockerClient.DEFAULT_SOCKET)),
@@ -107,6 +114,9 @@ class ComputerConnectLineLiveTest {
             new InstanceService().deploy(this.place);
             Files.createDirectories(Path.of(InstanceVolumes.hostPathOf(
                 InstanceVolumes.declaredFor(this.place).getFirst(), HostModel.LOCAL_HOST_NAME)));
+            // The storage says that it makes instant copies; the fake one copies the files.
+            StorageAreas.first(server);
+            this.kindOfStorage(server, BtrfsVolumeKind.ID.toString());
             UUID owner = ApiSupport.user("pasted-" + COMPUTER + "@hohenheim.local", "Jelle");
             assertThat(run(List.of("docker", "run", "-d", "--init", "--name", COMPUTER, "--network", "host", "-e",
                 "HOME=/root", "--entrypoint", "sleep", image, "600")).code()).as("the computer").isZero();
@@ -186,6 +196,8 @@ class ComputerConnectLineLiveTest {
             this.tend(LocalTime.of(4, 0));
             assertThat(this.known(BackupPlaceModel.CHECKED_AT)).as("step 5c: not at night").isNull();
             assertThat(this.known(BackupPlaceModel.CHECK_SINCE)).as("step 5c: it waits").isNotNull();
+            // After two days it no longer waits for whoever reads the drive, which this machine's builds do.
+            this.write(BackupPlaceModel.CHECK_SINCE, Now.instant().minus(Duration.ofDays(3)));
             this.tend(LocalTime.NOON);
             assertThat(this.known(BackupPlaceModel.CHECKED_AT)).as("step 5c: read whole, sound").isNotNull();
             assertThat(this.copies()).as("step 5c: one copy").isEqualTo(1);
@@ -203,17 +215,19 @@ class ComputerConnectLineLiveTest {
             Long removed = this.known(BackupPlaceModel.REMOVED_BYTES);
             assertThat(removed).as("step 5d: told").isGreaterThan(2_500_000L);
             assertThat((Long) this.known(BackupPlaceModel.HELD_BYTES)).as("step 5d: freed").isLessThan(1_000_000L);
-            FakeHostVolumes.DURING_REVERT.set(path -> this.open());
-            this.open();
+            Instant sound = this.firstCopy();
+            FakeHostVolumes.DURING_REVERT.set(path -> this.files("rm -rf /work/places && cp -a /work/copy-1 /work/places"));
             ComputerCare.putBack(this.place, null);
             FakeHostVolumes.DURING_REVERT.set(null);
-            this.ownedByRoot(image);
+            assertThat((Instant) this.known(BackupPlaceModel.PUT_BACK_TO)).as("step 5d: from before the removal")
+                .isEqualTo(sound);
             assertThat((Object) this.known(BackupPlaceModel.REMOVED_AT)).as("step 5d: answered").isNull();
             Ran again = this.on("hohenheim-backup list");
             assertThat(again.said()).as("step 5d: everything is there").endsWith(had).contains("was put back to an earlier day");
             assertThat(this.on("hohenheim-backup list").said()).as("step 5d: said once").isEqualTo(had);
 
             // 5e. It thins its own by the rules set in the panel, and says how many went.
+            app = Models.get(InstanceModel.class).findById(this.place);
             app.set(InstanceModel.SETTINGS, with(InstanceModel.settingsOf(app), Map.of("keep_daily", 1,
                 "keep_weekly", 0, "keep_monthly", 0)));
             Models.get(InstanceModel.class).save(app);
@@ -227,6 +241,10 @@ class ComputerConnectLineLiveTest {
             Ran files = this.paste(ComputerConnectLinks.make(app, owner, true), word);
             assertThat(files.code()).as("step 5f: " + files.said()).isZero();
             assertThat(this.on("hohenheim-files list").said().lines()).as("step 5f: the same backups").hasSize(1);
+            assertThat(this.on("head -c 20000000 /dev/urandom > /tmp/large && cd /etc/hohenheim-files && BORG_BASE_DIR=$PWD BORG_REPO=ssh://hohenheim-backup/./backups"
+                + " BORG_RSH='ssh -F /etc/hohenheim-files/way-1' BORG_PASSCOMMAND='cat /etc/hohenheim-files/passphrase'"
+                + " borg create ::sneaked /tmp/large").code()).as("step 5f: nor can it add one").isNotZero();
+            assertThat(this.on("hohenheim-files list").said().lines()).as("step 5f: nothing added").hasSize(1);
             assertThat(this.on("hohenheim-files run").code()).as("step 5f: it makes none").isEqualTo(1);
             assertThat(this.on("hohenheim-backup run").code()).as("step 5f: the computer goes on").isZero();
             Models.get(BackupPlaceKeyModel.class).find().where(BackupPlaceKeyModel.FILES_UNTIL.isNotNull())
@@ -256,7 +274,7 @@ class ComputerConnectLineLiveTest {
             // 5i. A damaged block is found by the check.
             this.damage(image);
             this.write(BackupPlaceModel.CARE_DUE_AT, null);
-            this.write(BackupPlaceModel.CHECK_SINCE, Now.instant());
+            this.write(BackupPlaceModel.CHECK_SINCE, Now.instant().minus(Duration.ofDays(3)));
             ComputerCare.tend(this.place, LocalTime.NOON);
             assertThat((Object) this.known(BackupPlaceModel.DAMAGED_AT)).as("step 5i").isNotNull();
             this.damage(image);
@@ -274,6 +292,7 @@ class ComputerConnectLineLiveTest {
                 .endsWith("77\n0\n");
         } finally {
             run(List.of("docker", "rm", "-f", COMPUTER));
+            this.kindOfStorage(server, this.kindBefore);
             FakeHostVolumes.uninstall();
             server.set(HostModel.TAKES_BACKUPS, false);
             Models.get(HostModel.class).save(server);
@@ -283,7 +302,16 @@ class ComputerConnectLineLiveTest {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, bindBefore);
             HohenheimSftp.startIfEnabled();
             run(List.of("docker", "run", "--rm", "--network", "none", "-v", this.work + ":/work", "--entrypoint",
-                "rm", image, "-rf", "/work/places"));
+                "sh", image, "-c", "rm -rf /work/places /work/copy-*"));
+        }
+    }
+
+    private void kindOfStorage(@NonNull Row server, @Nullable String kind) {
+        Row first = Models.get(StorageAreaModel.class).firstOf(server.get(HostModel.ID));
+        if (first != null) {
+            this.kindBefore = first.get(StorageAreaModel.KIND);
+            Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.eq(first.get(StorageAreaModel.ID)))
+                .assign(StorageAreaModel.KIND, kind).updateAll();
         }
     }
 
@@ -291,23 +319,28 @@ class ComputerConnectLineLiveTest {
         this.write(BackupPlaceModel.CARE_DUE_AT, Now.instant());
     }
 
-    /** Tends the place as a sweep does; the fake storage copies files as this user, so they are opened to it first. */
+    /**
+     * Tends the place as a sweep does. The fake storage keeps a tree of its own, so the copy of the files Borg wrote is
+     * made here at the moment it is asked for; that Btrfs itself copies and puts back is JoinedPoolLiveTest's.
+     */
     private void tend(@NonNull LocalTime now) {
-        FakeHostVolumes.DURING_SNAPSHOT.set(this::open);
+        FakeHostVolumes.DURING_SNAPSHOT.set(() -> this.files("n=1; while [ -e /work/copy-$n ]; do n=$((n + 1)); done;"
+            + " cp -a /work/places /work/copy-$n"));
         ComputerCare.tend(this.place, now);
         FakeHostVolumes.DURING_SNAPSHOT.set(null);
     }
 
-    private void open() {
+    private void files(@NonNull String script) {
         try {
-            this.inPlaces(BorgImage.reference(), "chmod -R a+rwX /work/places");
+            this.inPlaces(BorgImage.reference(), script);
         } catch (Exception failed) {
             throw new IllegalStateException(failed);
         }
     }
 
-    private void ownedByRoot(@NonNull String image) throws Exception {
-        this.inPlaces(image, "chown -R 0:0 /work/places");
+    private Instant firstCopy() {
+        return Models.get(BackupPlaceCopyModel.class).find().where(BackupPlaceCopyModel.INSTANCE_ID.eq(this.place))
+            .orderBy(BackupPlaceCopyModel.ID, SortOrder.ASC).first().get(BackupPlaceCopyModel.TAKEN_AT);
     }
 
     /** Turns one byte of the largest segment over, and back the second time. */

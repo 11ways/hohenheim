@@ -205,7 +205,8 @@ class ComputerBackupsLiveTest {
             assertThat(vanished.get(BackupConnectionModel.OUTCOME)).as("step 5: it was not whole").isEqualTo("cut_off");
             assertThat(vanished.get(BackupConnectionModel.ADDED_BYTES)).as("step 5: what arrived of it")
                 .isGreaterThan(500_000L);
-            assertThat(this.helpers()).as("step 5: its helper is gone").isBlank();
+            // Hohenheim's own care may have one of its own for a moment.
+            Poll.until("step 5: its helper is gone", Duration.ofSeconds(30), () -> this.helpers().isBlank());
 
             // 5b. A Borg that is killed alone lets its ssh end in order, which says nothing: it was never finished, so
             //     it is no backup either. Then one goes through.

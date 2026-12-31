@@ -199,12 +199,13 @@ public final class ComputerBackupDoor implements SshService {
             // Asked now, not at the sign-in: the connection may have stood open since, its key ended meanwhile.
             AtomicReference<BorgPlaceServe.Admission> admission = new AtomicReference<>();
             asSystem(() -> admission.set(ComputerBackups.keyStillOpens(opens.instanceId(), opens.login())
-                ? ComputerBackups.admit(opens.instanceId())
+                ? ComputerBackups.admit(opens.instanceId(), opens.onlyFiles())
                 : new BorgPlaceServe.Admission.Refused(ComputerBackups.words("refused_key_ended"))));
             return admission.get();
         };
         if (report) {
-            return new ComputerReports(opens.instanceId(), command.line(), admit, words -> say(words, locales), address);
+            return new ComputerReports(opens.instanceId(), command.line(), opens.onlyFiles(), admit,
+                words -> say(words, locales), address);
         }
         return new BorgPlaceServe(opens.instanceId(), admit, words -> say(words, locales),
             received -> asSystem(() -> ComputerBackups.received(received, address, opens.onlyFiles())),

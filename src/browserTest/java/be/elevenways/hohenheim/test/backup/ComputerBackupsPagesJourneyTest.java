@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.ComputerPresence;
 import be.elevenways.hohenheim.model.BackupConnectionModel;
+import be.elevenways.hohenheim.model.BackupPlaceCopyModel;
 import be.elevenways.hohenheim.model.BackupPlaceModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -28,6 +29,7 @@ import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.model.Models;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
@@ -197,6 +199,9 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("main").textContent()).as("step 4: connected").doesNotContain("not connected yet");
             this.shoot("page", null);
 
+            // 4a. What Hohenheim keeps watch of, and what can be done about it, in words and in the two dialogs.
+            this.careOf(placeId, placePage, "en");
+
             // 4b. The server's card counts it, and "Show them" opens the computers of this server alone.
             this.open(serverPage);
             assertThat(page.locator("[data-server-backups]").textContent()).as("step 4b").contains("1 computer,");
@@ -219,6 +224,7 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
 
             // 4c. The same pages for a Dutch reader.
             page.setExtraHTTPHeaders(Map.of("Accept-Language", "nl"));
+            this.careOf(placeId, placePage, "nl");
             this.open(placePage);
             assertThat(page.locator("main").textContent()).as("step 4c").contains("Laatste back-up",
                 "Verloren of gestolen");
@@ -283,6 +289,63 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, portBefore);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, bindBefore);
         }
+    }
+
+    /** Walks the page of a place that is nearly full, then full, of which most was removed, then put back. */
+    private void careOf(int placeId, @NonNull String placePage, @NonNull String language) {
+        boolean english = language.equals("en");
+        BackupPlaceCopyModel copies = Models.get(BackupPlaceCopyModel.class);
+        Row copy = copies.createEmptyRow();
+        copy.set(BackupPlaceCopyModel.INSTANCE_ID, placeId);
+        copy.set(BackupPlaceCopyModel.TAKEN_AT, Now.instant().minus(Duration.ofDays(9)));
+        copy.set(BackupPlaceCopyModel.HELD_BYTES, 61_300_000_000L);
+        copy.set(BackupPlaceCopyModel.FREED_BYTES, 6_200_000_000L);
+        copies.save(copy);
+        Row known = Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(placeId)).first();
+        Long held = known.get(BackupPlaceModel.HELD_BYTES);
+        String repository = known.get(BackupPlaceModel.REPOSITORY_ID);
+        known.set(BackupPlaceModel.REPOSITORY_ID, "ab".repeat(32));
+        known.set(BackupPlaceModel.HELD_BYTES, 249_000_000_000L);
+        known.set(BackupPlaceModel.CHECKED_AT, Now.instant().minus(Duration.ofDays(3)));
+        known.set(BackupPlaceModel.OPENED_AT, Now.instant().minus(Duration.ofDays(20)));
+        Models.get(BackupPlaceModel.class).save(known);
+        this.open(placePage);
+        assertThat(page.locator("[data-computer-full]").textContent()).as("step 4a: full")
+            .contains(english ? "Full: new backups are refused" : "Vol: nieuwe back-ups worden geweigerd");
+        assertThat(page.locator("[data-computer-held-back]").textContent()).as("step 4a").contains("6.2 GB".replace('.', english ? '.' : ','));
+        this.shoot("care-full-" + language, null);
+
+        page.locator("[data-computer-restore]").click();
+        Locator dialog = page.locator("[role=dialog]:visible").first();
+        dialog.getByText("hohenheim-backup restore").first().waitFor();
+        this.shoot("care-restore-itself-" + language, dialog);
+        dialog.getByText(english ? "On another computer" : "Op een andere computer").first().click();
+        dialog.locator("[data-computer-files-line]").waitFor();
+        this.shoot("care-restore-other-" + language, dialog);
+
+        known.set(BackupPlaceModel.HELD_BYTES, 25_000_000_000L);
+        known.set(BackupPlaceModel.REMOVED_AT, Now.instant().minus(Duration.ofHours(2)));
+        known.set(BackupPlaceModel.REMOVED_BYTES, 118_000_000_000L);
+        known.set(BackupPlaceModel.REMOVED_OF, 143_000_000_000L);
+        known.set(BackupPlaceModel.REMOVED_FROM, "185.220.101.4");
+        Models.get(BackupPlaceModel.class).save(known);
+        this.open(placePage);
+        assertThat(page.locator("[data-computer-removed]").textContent()).as("step 4a: a removal")
+            .contains("185.220.101.4").contains(english ? "removed 118" : "verwijderde 118");
+        this.shoot("care-removed-" + language, null);
+        page.locator("[data-computer-put-back]").first().click();
+        page.locator("[data-computer-put-back-now]").waitFor();
+        this.shoot("care-put-back-" + language, page.locator("[role=dialog]:visible").first());
+
+        for (DateTimeField at : List.of(BackupPlaceModel.REMOVED_AT, BackupPlaceModel.CHECKED_AT,
+                BackupPlaceModel.OPENED_AT)) {
+            known.set(at, null);
+        }
+        known.set(BackupPlaceModel.REPOSITORY_ID, repository);
+        known.set(BackupPlaceModel.HELD_BYTES, held);
+        Models.get(BackupPlaceModel.class).save(known);
+        copies.delete(copy);
+        this.open(placePage);
     }
 
     private void open(@NonNull String url) {
