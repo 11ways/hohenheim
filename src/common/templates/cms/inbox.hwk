@@ -1,19 +1,27 @@
 {#- The operator's own notification inbox: zenit-notifications' inbox screen (znt-inbox-page: Unread / All, one card
-    per record, its pager) under the panel's page header, "Mark all read" in the header's actions. This page owns only
+    per record, "Mark all read", its pager) under the panel's page header. This page owns only
     the route and the heading (zenitcms:page-header, so a cluster landing has one h1). -#}
 {% declare title: String %}
 {% declare page: NotificationInboxPageView %}
 {% declare lead: Microcopy %}
 {#- True on the Activity cluster's landing, headed by its cluster (CmsClusterDecorator): the page header draws no h1. -#}
 {% declare headedByCluster: Boolean = false %}
+{#- What may be done about an alert, by its item's id (AdminInboxPage), and the items that have such buttons. -#}
+{% declare ways: Map<String, List<AlertWay>> %}
+{% declare withWays: List<String> %}
 {% extend "zenitcms:shell" var:title %}
 
-{% snippet markAll() %}<znt-inbox-mark-all target={% page.markAllTarget %}></znt-inbox-mark-all>{% /snippet %}
+{#- An alert with something to do about it (board FO307): its headline, what it means, and the buttons under them. -#}
+{% snippet wayLine(group: NotificationInboxGroupView, item: NotificationInboxItemView) %}
+<strong>{{ item.title }}</strong>
+{% if item.body != null %}<p class="znt-line-said hh-alert-said">{{ item.body }}</p>{% /if %}
+<div class="hh-alert-ways">{% each ways["" + item.id] as way %}<pl-button size="sm" variant={% way.quiet ? "outline" : "secondary" %} href={% way.url %}>{{ way.label }}</pl-button>{% /each %}</div>
+{% /snippet %}
 
 {% block "main" %}
 <section class="cms-resource-form-page" data-admin-inbox>
-    {% render "zenitcms:page-header" var:title var:lead var:actions=markAll %}
+    {% render "zenitcms:page-header" var:title var:lead %}
 
-    <znt-inbox-page {% page %}></znt-inbox-page>
+    <znt-inbox-page {% page %} hostLines={% withWays %} hostLine={% wayLine %}></znt-inbox-page>
 </section>
 {% /block %}

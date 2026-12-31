@@ -46,10 +46,15 @@ public final class AlertNotification extends Notification {
     private final String about;
     private final Microcopy subject;
     private final @Nullable Microcopy message;
+    private final @Nullable String url;
 
-    /** @param about what the alert is about ({@link Alerts#about}), the scope of its repeat key */
+    /**
+     * @param about what the alert is about ({@link Alerts#about}), the scope of its repeat key
+     * @param url   the page of the panel it opens, null for none; what leaves this server carries it whole
+     */
     public AlertNotification(@NonNull String event, @NonNull String about, @NonNull Microcopy subject,
-                             @Nullable Microcopy message) {
+                             @Nullable Microcopy message, @Nullable String url) {
+        this.url = url;
         this.event = event;
         this.about = about;
         this.subject = subject;
@@ -93,6 +98,7 @@ public final class AlertNotification extends Notification {
             .setTitle(this.subject)
             .setBody(this.message)
             .setIcon("bell")
+            .setUrl(this.url)
             .setRepeatKey(repeatKey(this.event, this.about));
     }
 
@@ -112,7 +118,7 @@ public final class AlertNotification extends Notification {
 
     @Override
     public @Nullable ChatEnvelope toChat(@NonNull NotificationRecipient recipient) {
-        return new ChatEnvelope().setTitle(this.sentSubject()).setBody(this.message);
+        return new ChatEnvelope().setTitle(this.sentSubject()).setBody(this.message).setUrl(this.url);
     }
 
     /**
@@ -121,7 +127,7 @@ public final class AlertNotification extends Notification {
      */
     @Override
     public @Nullable MailEnvelope toMail(@NonNull NotificationRecipient recipient) {
-        return new MailEnvelope().setSubject(this.sentSubject())
+        return new MailEnvelope().setSubject(this.sentSubject()).setUrl(this.url)
             .setTextBody(HohenheimMicrocopy.ALERT.of("sent_text")
                 .withFallback("{$message}\n\nSent by Hohenheim on {$server}.")
                 .withArg("server", LinkedServers.ownName())

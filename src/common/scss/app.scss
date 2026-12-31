@@ -1591,4 +1591,16 @@
             margin: 0;
         }
     }
+
+    // An alert's words in the inbox, the key's on a line of their own, and the buttons under them.
+    .hh-alert-said {
+        white-space: pre-line;
+    }
+
+    .hh-alert-ways {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--pl-space-sm);
+        margin-block: var(--pl-space-md) var(--pl-space-xs);
+    }
 }

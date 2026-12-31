@@ -28,6 +28,8 @@ import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.ServerRecords;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -2075,6 +2077,14 @@ public final class ForkedHohenheim implements AutoCloseable {
                     SpeedResults.REFERENCE.install(() -> ReferenceTable.Lookup.of(SpeedStandIn.reference()));
                     Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, words[2]);
                     yield "host " + HostModel.localHostId();
+                }
+                // "ssh-key ACCOUNT FINGERPRINT": its own machine last said this one key and no sign-in is known: "ok".
+                case "ssh-key" -> {
+                    String at = Now.instant().toString();
+                    ServerRecords.change(HostModel.localHostId(), record -> HostPreflight.recordKeyed(record,
+                        Map.of("ssh_keys", Map.of("asked", at, "read", at, "keys", List.of(Map.of("account", words[1],
+                            "key", words[2], "type", "ED25519", "changed", at, "seen", at)))), Now.instant()));
+                    yield "ok";
                 }
                 // "speed-runs": its own machine's runs, newest first: "runs <outcome>/<reason>,...".
                 case "speed-runs" -> {

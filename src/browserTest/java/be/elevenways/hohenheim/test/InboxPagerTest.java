@@ -57,11 +57,7 @@ class InboxPagerTest extends HohenheimHttpTestBase {
                 .contains("<pl-pager")
                 .contains("page=2");
             String body = first.body();
-            int actions = body.indexOf("<pl-page-header-actions");
-            int markAll = body.indexOf("<znt-inbox-mark-all");
-            assertThat(actions).as("step 2: the page header has actions").isNotNegative();
-            assertThat(markAll).as("step 2: and Mark all read stands in them")
-                .isGreaterThan(actions).isLessThan(body.indexOf("</pl-page-header-actions>", actions));
+            assertThat(body.split("<znt-inbox-mark-all", -1).length - 1).as("step 2: and Mark all read, once").isEqualTo(1);
 
             // 3. Page 2 renders under the same pager (the window has two pages either way).
             HttpResponse<String> second = adminGet("/admin/inbox?show=all&page=2");

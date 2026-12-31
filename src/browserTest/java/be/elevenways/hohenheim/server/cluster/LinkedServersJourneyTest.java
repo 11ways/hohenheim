@@ -23,6 +23,7 @@ import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.cms.SystemOperations;
 import be.elevenways.hohenheim.model.InstanceLinkModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
@@ -2376,6 +2377,19 @@ class LinkedServersJourneyTest {
             assertThat(shown(tab)).as("step 2: Kuifje's tab on the master")
                 .contains("Never measured.").contains("data-hh-speed-measure")
                 .doesNotContain("data-hh-speed-told");
+
+            // 2b. Kuifje's SSH keys on the master are read there too, and named there: the name is Kuifje's own.
+            String key = "SHA256:kuifje0000000000000000000000000000000000000";
+            assertThat(kuifje.ask("ssh-key root " + key)).isEqualTo("ok");
+            String keys = "/admin/" + HohenheimSlugs.HOSTS + "/" + listKey + "/page/" + HohenheimSlugs.Tab.SSH_KEYS;
+            assertThat(shown(keys)).as("step 2b").contains("SHA256:kuifje00", "No name", "Name it")
+                .contains("When a key was used is not known");
+            OperationPipeline.invoke(OperationRequest.of(SystemOperations.NAME_SSH_KEY,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(listKey))
+                .invocation(Uuids.v7()).form(Map.of(SystemOperations.SSH_KEY.getName(), key,
+                    SystemOperations.SSH_KEY_NAME.getName(), "Jelle, laptop"))).run();
+            assertThat(shown(keys)).as("step 2b: named at Kuifje").contains("Jelle, laptop", "Change the name")
+                .doesNotContain("No name");
 
             // 3. The master's operator measures Kuifje from the master: the run is the master's own, carried to
             //    Kuifje, which measures itself and keeps the run; Kuifje's tab and row on the master then show that

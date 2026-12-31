@@ -1,5 +1,12 @@
 package be.elevenways.hohenheim.server.security;
 
+import be.elevenways.zenit.notifications.inbox.NotificationInboxItemView;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.common.ui.Regions;
+import be.elevenways.hohenheim.server.cms.BanParts;
+import be.elevenways.hohenheim.AlertWay;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
@@ -70,6 +77,9 @@ public final class SshSignIns {
     public static final SshSignIns INSTANCE = new SshSignIns();
 
     static final String KEY = "ssh_sign_ins";
+
+    /** The argument of a message's title that holds the address, which its sentence does not say. */
+    private static final String ADDRESS = "address";
 
     /** How long a network stays usual after the last sign-in from it, and how many days sign-ins are counted over. */
     public static final int PLACE_DAYS = 30;
@@ -294,9 +304,7 @@ public final class SshSignIns {
         String subject = news.contains(News.KEY) ? signIn.byKey() ? "ssh_sign_in_key" : "ssh_sign_in_other"
             : news.contains(News.ACCOUNT) ? "ssh_sign_in_account" : "ssh_sign_in_place";
         List<Microcopy> said = new ArrayList<>();
-        String from = nameAt(signIn.connection().ip());
-        said.add(alert(from == null ? "ssh_sign_in_from" : "ssh_sign_in_from_server").withArg("at", arrival.at())
-            .withArg("ip", signIn.connection().ip()).withArg("server", from == null ? "" : from));
+        said.add(whence(signIn.connection().ip()).withArg("at", arrival.at()));
         if (news.contains(News.PLACE)) {
             said.add(alert(before.since().isAfter(arrival.at().minus(Duration.ofDays(PLACE_DAYS)))
                 ? "ssh_sign_in_place_since" : "ssh_sign_in_place_days").withArg("days", PLACE_DAYS)
@@ -306,17 +314,57 @@ public final class SshSignIns {
             said.add((lastOn == null ? alert("ssh_sign_in_account_never").withArg("since", before.since())
                 : alert("ssh_sign_in_account_last").withArg("last", lastOn)).withArg("account", signIn.account()));
         }
+        List<Microcopy> ofKey = new ArrayList<>();
         if (signIn.byKey()) {
-            said.add(keyWords(server, signIn, keys));
+            ofKey.add(keyWords(server, signIn, keys));
         }
         if (news.contains(News.KEY)) {
-            said.add(whereItStands(signIn, keys));
-            said.add(alert("ssh_sign_in_known_since").withArg("since", before.since()));
+            ofKey.add(whereItStands(signIn, keys));
+            ofKey.add(alert("ssh_sign_in_known_since").withArg("since", before.since()));
+        }
+        ofKey.removeIf(Objects::isNull);
+        Microcopy message = Microcopy.sentences(said);
+        if (!ofKey.isEmpty()) {
+            message = Microcopy.concat(List.of(message, Microcopy.literal("\n"), Microcopy.sentences(ofKey)));
         }
         Alerts.trySend(NotificationEvents.SSH_SIGN_IN_NEW, Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID))
                 + ":" + signIn.account() + ":" + signIn.key() + ":" + placeOf(signIn.connection().ip()),
-            alert(subject).withArg("server", name).withArg("account", signIn.account()).withArg("way", signIn.key()),
-            Microcopy.sentences(said.stream().filter(Objects::nonNull).toList()));
+            alert(subject).withArg("server", name).withArg("account", signIn.account()).withArg("way", signIn.key())
+                .withArg(ADDRESS, signIn.connection().ip()),
+            message, CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, server.get(HostModel.ID),
+                HohenheimSlugs.Tab.SSH_KEYS).toUrl());
+    }
+
+    /** Where it came from: one of our own by its name, else the address with its country where that is known. */
+    private static @NonNull Microcopy whence(@NonNull String ip) {
+        String name = nameAt(ip);
+        if (name != null && !namesKept(name)) {
+            return alert("ssh_sign_in_from_server").withArg("ip", ip).withArg("server", name);
+        }
+        String country = VisitorCountries.INSTANCE.of(ip);
+        return country == null ? alert("ssh_sign_in_from").withArg("ip", ip)
+            : alert("ssh_sign_in_from_country").withArg("ip", ip).withArg("country", Regions.name(country));
+    }
+
+    /**
+     * What a person may do from the message of a sign-in in the panel's inbox: see the server's keys, and block the
+     * address where a block of it would hold and there is none yet.
+     *
+     * @return none for an item that tells no sign-in
+     */
+    public static @NonNull List<AlertWay> waysOf(@NonNull NotificationInboxItemView item, @NonNull AccessContext reader) {
+        Microcopy title = item.title();
+        if (title == null || item.url() == null || !(title.args().get(ADDRESS) instanceof String ip)) {
+            return List.of();
+        }
+        List<AlertWay> ways = new ArrayList<>();
+        ways.add(new AlertWay(reader.text(alert("ssh_sign_in_see_keys")), item.url(), false));
+        if (!ProtectedVisitors.protects(ip) && !BanService.INSTANCE.isBannedFromEverything(ip)) {
+            ways.add(new AlertWay(reader.text(alert("ssh_sign_in_block")), BanParts.blockUrl(ip,
+                reader.text(alert("ssh_sign_in_block_reason")
+                    .withArg("account", String.valueOf(title.args().get("account"))))), true));
+        }
+        return ways;
     }
 
     private static @NonNull Microcopy alert(@NonNull String key) {
@@ -330,11 +378,11 @@ public final class SshSignIns {
         SshKeys.State keys = now != null ? now : SshKeys.stateOf(server);
         SshKeys.Key key = keys == null ? null : keys.of(signIn.account(), signIn.key());
         if (given != null && !namesKept(given)) {
-            return alert("ssh_sign_in_named").withArg("name", given).withArg("key", signIn.key());
+            return alert("ssh_sign_in_named").withArg("name", given).withArg("key", SshKeys.shortOf(signIn.key()));
         }
         return key == null || key.comment().isEmpty() || namesKept(key.comment())
-            ? alert("ssh_sign_in_unnamed").withArg("key", signIn.key())
-            : alert("ssh_sign_in_comment").withArg("key", signIn.key()).withArg("comment", key.comment());
+            ? alert("ssh_sign_in_unnamed").withArg("key", SshKeys.shortOf(signIn.key()))
+            : alert("ssh_sign_in_comment").withArg("key", SshKeys.shortOf(signIn.key())).withArg("comment", key.comment());
     }
 
     private static @Nullable Microcopy whereItStands(SshAuthLine.@NonNull SignIn signIn,
@@ -361,10 +409,13 @@ public final class SshSignIns {
         return ServerSight.hiddenNamesEver().stream().anyMatch(name -> lower.contains(name.toLowerCase(Locale.ROOT)));
     }
 
-    /** @return the linked server that signs in from this address; null for none and, the same, for a kept one */
+    /**
+     * @return the linked server that signs in from this address, else the name on the never-ban list that stands there;
+     *         null for neither and, the same, for a server kept to chosen people
+     */
     public static @Nullable String nameAt(@NonNull String ip) {
         UUID id = LinkedServerHostnames.INSTANCE.serverAt(ip);
-        return id == null ? null : LinkedServers.all().stream().filter(server -> !ServerSight.kept(server)
+        return id == null ? NeverBanHostnames.INSTANCE.nameAt(ip) : LinkedServers.all().stream().filter(server -> !ServerSight.kept(server)
             && id.equals(server.get(LinkedServerModel.ID))).map(server -> server.get(LinkedServerModel.NAME))
             .findFirst().orElse(null);
     }

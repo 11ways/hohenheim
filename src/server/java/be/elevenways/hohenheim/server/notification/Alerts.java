@@ -91,6 +91,12 @@ public final class Alerts {
      */
     public static int send(@NonNull NotificationEvents event, @NonNull Set<NotificationEvents> heardAs,
                            @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message) {
+        return send(event, heardAs, about, subject, message, null);
+    }
+
+    private static int send(@NonNull NotificationEvents event, @NonNull Set<NotificationEvents> heardAs,
+                            @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message,
+                            @Nullable String url) {
         List<NotificationRecipient> recipients = new ArrayList<>(administrators());
 
         for (Row row : Models.get(NotificationChannelModel.class).find().all()) {
@@ -105,7 +111,7 @@ public final class Alerts {
             }
             recipients.add(recipient);
         }
-        return sendTo(recipients, event, about, subject, message);
+        return sendTo(recipients, event, about, subject, message, url);
     }
 
     /** {@link #trySendOf(Collection, NotificationEvents, String, Microcopy, Microcopy)} about one linked server itself. */
@@ -196,7 +202,13 @@ public final class Alerts {
 
     private static int sendTo(@NonNull List<NotificationRecipient> recipients, @NonNull NotificationEvents event,
                               @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message) {
-        AlertNotification notification = new AlertNotification(event.token(), about, subject, message);
+        return sendTo(recipients, event, about, subject, message, null);
+    }
+
+    private static int sendTo(@NonNull List<NotificationRecipient> recipients, @NonNull NotificationEvents event,
+                              @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message,
+                              @Nullable String url) {
+        AlertNotification notification = new AlertNotification(event.token(), about, subject, message, url);
         // AIDEV-NOTE: an alert's delivery rows and inbox items record at the level zenit-notifications declares for
         // its own models (OPTIONAL); Hohenheim no longer suppresses another module's writes.
         for (NotificationRecipient recipient : recipients) {
@@ -232,8 +244,20 @@ public final class Alerts {
     /** {@link #send(NotificationEvents, Set, String, Microcopy, Microcopy)} that never throws, as {@link #trySend}. */
     public static int trySend(@NonNull NotificationEvents event, @NonNull Set<NotificationEvents> heardAs,
                               @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message) {
+        return trySend(event, heardAs, about, subject, message, null);
+    }
+
+    /** {@link #trySend(NotificationEvents, String, Microcopy, Microcopy)} with the panel's page the alert opens. */
+    public static int trySend(@NonNull NotificationEvents event, @NonNull String about, @NonNull Microcopy subject,
+                              @Nullable Microcopy message, @NonNull String url) {
+        return trySend(event, Set.of(), about, subject, message, url);
+    }
+
+    private static int trySend(@NonNull NotificationEvents event, @NonNull Set<NotificationEvents> heardAs,
+                               @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message,
+                               @Nullable String url) {
         try {
-            return send(event, heardAs, about, subject, message);
+            return send(event, heardAs, about, subject, message, url);
         } catch (RuntimeException failed) {
             Blast.log("ALERT: could not queue the", event.token(), "notification -",
                 failed.getMessage());
@@ -294,7 +318,7 @@ public final class Alerts {
             return DeliveryOutcome.failed("Channel row has no usable destination for its kind");
         }
         return Notifications.notifyNowWithReason(new AlertNotification("test", about(NotificationChannelModel.MODEL_ID,
-                row.get(NotificationChannelModel.ID)), subject, message), recipient);
+                row.get(NotificationChannelModel.ID)), subject, message, null), recipient);
     }
 
     private static boolean subscribes(@NonNull Row channel, @NonNull NotificationEvents event,

@@ -304,7 +304,7 @@ class AlertsTest {
         assertThat(FakeTransport.sent().getLast().messageAs(MailEnvelope.class).getTextBody())
             .as("step 3: the mail").isEqualTo("Backup failed\n\nSent by Hohenheim on " + own + ".");
         ChatEnvelope chat = new AlertNotification(NotificationEvents.BACKUP_FAILED.token(), Alerts.INSTALLATION,
-            lit("Backup failed"), null).toChat(new AdHocRecipient());
+            lit("Backup failed"), null, null).toChat(new AdHocRecipient());
         assertThat(chat.getTitle()).as("step 3: the chat").isEqualTo(own + ": Backup failed");
     }
 

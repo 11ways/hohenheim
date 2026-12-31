@@ -212,6 +212,11 @@ public final class SshKeys {
 
     // -- the names people gave ---------------------------------------------------------------------------------------
 
+    /** @return the start of a key's fingerprint, by which people tell keys apart; what is no longer is whole */
+    public static @NonNull String shortOf(@NonNull String fingerprint) {
+        return fingerprint.length() > 15 ? fingerprint.substring(0, 15) : fingerprint;
+    }
+
     /** @return the name a person gave a key on this machine, null for none */
     public static @Nullable String nameOf(@NonNull Row through, @NonNull String fingerprint) {
         return RawValues.map(HostPreflight.storedMap(through, null).get(NAMES)).get(fingerprint)

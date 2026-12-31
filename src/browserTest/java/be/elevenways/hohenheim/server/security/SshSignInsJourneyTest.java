@@ -1,5 +1,9 @@
 package be.elevenways.hohenheim.server.security;
 
+import com.microsoft.playwright.Locator;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import org.checkerframework.checker.nullness.qual.Nullable;
+import java.nio.file.Path;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.host.SshKeyLine;
@@ -10,7 +14,8 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.SshKeys;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
-import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.HohenheimTestBase;
+import com.microsoft.playwright.Page;
 import be.elevenways.hohenheim.test.TabPresses;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
@@ -40,17 +45,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Who signs in to this server over SSH: what the first reading learns, which later sign-in is told and in what words,
  * and the list of keys with what is not known said. What a failed login costs is SshAuthWatchTest's; the ssh-keys arm
- * answers here as its printout says (bound to it by PrivilegedHelperDriftTest).
+ * answers here as its printout says (bound to it by PrivilegedHelperDriftTest). Pictures of the list, the name's dialog
+ * and the messages: build/ssh-sign-ins.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-class SshSignInsJourneyTest extends HohenheimHttpTestBase {
+class SshSignInsJourneyTest extends HohenheimTestBase {
 
     private static final String USUAL = "SHA256:usual00000000000000000000000000000000000000";
     private static final String OLDER = "SHA256:older00000000000000000000000000000000000000";
     private static final String FRESH = "SHA256:fresh00000000000000000000000000000000000000";
     private static final String PROOF = "SHA256:proof00000000000000000000000000000000000000";
+    private static final Path SHOTS = Path.of("build", "ssh-sign-ins");
     private static final String AWAY = "SHA256:away000000000000000000000000000000000000000";
 
     @Test
@@ -73,6 +80,17 @@ class SshSignInsJourneyTest extends HohenheimHttpTestBase {
                 : real.of(row));
             cleanUp.push(() -> HostShell.SHELLS.restoreInstalled(before));
             long changed = Now.instant().minus(Duration.ofDays(20)).getEpochSecond();
+            // One of the operator's own places by its name, and a country's networks.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of("office.example.net"));
+            NeverBanHostnames.INSTANCE.setResolver(hostname -> List.of("10.47.0.9"));
+            NeverBanHostnames.INSTANCE.refresh();
+            KnownCountries.holding(Map.of("DE", List.of("203.0.113.0-203.0.113.255")));
+            cleanUp.push(() -> {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NEVER_BAN, List.of());
+                NeverBanHostnames.INSTANCE.setResolver(null);
+                NeverBanHostnames.INSTANCE.resetForTests();
+                KnownCountries.forget();
+            });
             box.says = "key root " + USUAL + " ED25519 whole " + changed + " skerit@archdev\nread";
             SshKeys.readNow(server(server));
 
@@ -100,9 +118,9 @@ class SshSignInsJourneyTest extends HohenheimHttpTestBase {
             watcher.consume(line("root", "203.0.113.9", FRESH, 700));
             assertThat(told()).as("step 3").singleElement().satisfies(item -> {
                 assertThat(title(item)).as("step 3").endsWith(": root signed in with a key never used there");
-                assertThat(body(item)).as("step 3").contains(", from 203.0.113.9.",
+                assertThat(body(item)).as("step 3").contains(", from 203.0.113.9 in Germany.",
                     "Nobody signed in from this network in the 30 days before.",
-                    "The key has no name: " + FRESH + ", with \"eve@nowhere\" behind it.",
+                    "The key has no name: " + SshKeys.shortOf(FRESH) + ", with \"eve@nowhere\" behind it.",
                     "It stands in root's authorized_keys since ", "What was used before ");
             });
 
@@ -138,15 +156,22 @@ class SshSignInsJourneyTest extends HohenheimHttpTestBase {
             SshSignIns.INSTANCE.forgetThisRun();
             watcher = started(log + accepted(Duration.ZERO, "root", "203.0.113.9", AWAY));
             assertThat(told()).as("step 7").hasSize(4);
-            assertThat(body(told().getLast())).as("step 7").contains("The key has no name: " + AWAY + ".")
+            assertThat(body(told().getLast())).as("step 7").contains("The key has no name: " + SshKeys.shortOf(AWAY) + ".")
                 .doesNotContain("gobelinus");
+
+            // A sign-in from one of the operator's own places says which.
+            watcher.consume(line("deploy", "10.47.0.9", USUAL, 940));
+            assertThat(told()).as("step 7: an own place").hasSize(5);
+            assertThat(body(told().getLast())).as("step 7").contains(", from office.example.net (10.47.0.9).");
 
             // 8. Every key at every account: named by a person, else by nobody, and what is not known said so.
             SshKeyLine usualLine = lineOf(server, USUAL, operator);
             assertThat(List.of(usualLine.name(), usualLine.account(), usualLine.from()))
                 .as("step 8").containsExactly("No name (skerit@archdev)", "root", "192.0.2.77, 198.51.100.20, "
                     + "198.51.100.19, 198.51.100.18, 198.51.100.17");
-            assertThat(usualLine.added()).as("step 8").startsWith("Before ").endsWith(", not known when");
+            assertThat(usualLine.added()).as("step 8").startsWith("Before ");
+            box.says += "\nkey backups " + OLDER + " ED25519 whole " + changed + " backup";
+            assertThat(lineOf(server, OLDER, operator).from()).as("step 8: an own place").isEqualTo("office.example.net");
             assertThat(lineOf(server, FRESH, operator).limited()).as("step 8").isEqualTo("With limits of its own");
             assertThat(lineOf(server, FRESH, operator).added()).as("step 8: since a reading").doesNotContain("known");
             assertThat(lineOf(server, AWAY, operator).name()).as("step 8").doesNotContain("gobelinus");
@@ -158,14 +183,56 @@ class SshSignInsJourneyTest extends HohenheimHttpTestBase {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SSH_SIGN_INS_TOLD, false);
             cleanUp.push(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.SSH_SIGN_INS_TOLD, true));
             watcher.consume(line("newcomer", "203.0.114.1", OLDER, 950));
-            assertThat(told()).as("step 9").hasSize(4);
+            assertThat(told()).as("step 9").hasSize(5);
             assertThat(SshSignIns.memoryOf(server(server)).of("newcomer", OLDER)).as("step 9").isNotNull();
+
+            // 10. In the panel: the list with the name's dialog, and under each message what may be done about it. An
+            //     address nobody may block, one of our own, offers no block.
+            this.draw(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, server,
+                    HohenheimSlugs.Tab.SSH_KEYS).toUrl(), "keys", () -> {
+                page.locator("[data-hh-ssh-key='" + FRESH + "'] button").click();
+                page.locator("[role=alertdialog], [role=dialog]").last().waitFor();
+            });
+            this.draw("/admin/inbox", "messages", null);
+            page.context().setExtraHTTPHeaders(Map.of());
+            navigateToApp("/admin/inbox");
+            assertThat(page.locator(".hh-alert-ways").filter(new Locator.FilterOptions().setHasText("See the keys"))
+                .count()).as("step 10").isEqualTo(5);
+            assertThat(page.getByText("See the keys").first().getAttribute("href")).as("step 10").isEqualTo(
+                CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, server, HohenheimSlugs.Tab.SSH_KEYS).toUrl());
+            assertThat(page.getByText("Block this address").count()).as("step 10").isEqualTo(4);
+            page.locator(".znt-line-words").filter(new Locator.FilterOptions().setHasText(SshKeys.shortOf(FRESH)))
+                .getByText("Block this address").click();
+            page.waitForURL("**/admin/bans/**");
+            assertThat(List.of(page.locator("input[name=ip]").inputValue(), page.locator("input[name=reason]").inputValue()))
+                .as("step 10").containsExactly("203.0.113.9", "A new SSH sign-in as root");
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();
             }
             SshSignIns.INSTANCE.forgetThisRun();
         }
+    }
+
+    /** Draws a page in both languages at a desktop's and a phone's width, and what a press on it opens. */
+    private void draw(String path, String name, @Nullable Runnable press) {
+        for (String language : List.of("en", "nl")) {
+            for (int width : List.of(1440, 390)) {
+                page.context().setExtraHTTPHeaders(Map.of("Accept-Language", language));
+                page.setViewportSize(width, 900);
+                navigateToApp(path);
+                shoot(name + "-" + language + "-" + width);
+                if (press != null) {
+                    press.run();
+                    shoot(name + "-pressed-" + language + "-" + width);
+                }
+            }
+        }
+        page.setViewportSize(1440, 900);
+    }
+
+    private void shoot(String name) {
+        page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + ".png")).setFullPage(true));
     }
 
     private static Row server(int id) {

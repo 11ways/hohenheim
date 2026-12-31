@@ -1,5 +1,9 @@
 package be.elevenways.hohenheim.server.cms;
 
+import java.util.List;
+import be.elevenways.zenit.notifications.inbox.NotificationInboxPageView;
+import be.elevenways.hohenheim.server.security.SshSignIns;
+import be.elevenways.hohenheim.AlertWay;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -63,7 +67,18 @@ public final class AdminInboxPage extends PanelPage {
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", label().asString(conduit));
         vars.put("lead", description());
-        vars.put("page", NotificationInbox.page(conduit, CmsRoutes.list(HohenheimSlugs.ADMIN, slug()).toUrl()));
+        NotificationInboxPageView page = NotificationInbox.page(conduit,
+            CmsRoutes.list(HohenheimSlugs.ADMIN, slug()).toUrl());
+        Map<String, List<AlertWay>> ways = new HashMap<>();
+        page.groups().stream().flatMap(group -> group.items().stream()).forEach(item -> {
+            List<AlertWay> its = SshSignIns.waysOf(item, request.access());
+            if (!its.isEmpty()) {
+                ways.put(String.valueOf(item.id()), its);
+            }
+        });
+        vars.put("page", page);
+        vars.put("ways", ways);
+        vars.put("withWays", List.copyOf(ways.keySet()));
         return new RenderTemplateResult(HohenheimTemplateIds.INBOX, vars);
     }
 }

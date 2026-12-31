@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.zenit.common.routing.ParameterDefinition;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.StateLineCell;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -98,6 +100,9 @@ public final class BanParts {
     /** The form-only duration entry's name; it backs no column. */
     private static final String DURATION_NAME = "duration";
 
+    private static final ParameterDefinition<String> IP_PREFILL = prefill(BanModel.IP.getName());
+    private static final ParameterDefinition<String> REASON_PREFILL = prefill(BanModel.REASON.getName());
+
     private static final SubjectType<Row> SUBJECT = SubjectType.record(BanModel.REF);
 
     /** Duration choices for a manual ban; "permanent" maps to a null TTL. */
@@ -148,6 +153,16 @@ public final class BanParts {
     }
 
     private BanParts() {
+    }
+
+    private static @NonNull ParameterDefinition<String> prefill(@NonNull String name) {
+        return ParameterDefinition.builder(String.class).name(name).stringResolver(value -> value).build();
+    }
+
+    /** @return the page that blocks an address by hand, with the address and the reason filled in */
+    public static @NonNull String blockUrl(@NonNull String ip, @NonNull String reason) {
+        return CmsRoutes.create(HohenheimSlugs.ADMIN, HohenheimSlugs.BANS).with(IP_PREFILL, ip)
+            .with(REASON_PREFILL, reason).toUrl();
     }
 
     /** @return the admin ban resource */
@@ -242,6 +257,7 @@ public final class BanParts {
             // quick-add bar beside it.
             .form(ResourceForm.<Row>of(form)
                 .bindings(bindings())
+                .createDefaultsFromQuery(IP_PREFILL, REASON_PREFILL)
                 .build())
             .writes(ResourceMutations.rows().create(BanParts::create).build())
             .actions(List.of(PanelAction.<Row, Void>places(LIFT, ActionPlacement.ROW, (request, result) ->

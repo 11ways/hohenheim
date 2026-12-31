@@ -67,14 +67,12 @@ public final class ServerSshKeysTab implements RecordTab.Rendered<Row> {
     /** The read line of a server's keys. */
     static final String READ_KEYS = "ssh_keys";
 
-    private static final int SHORT = 15;
-
     private static final PanelAction<Row> NAME = PanelAction.<Row, Microcopy>places(SystemOperations.NAME_SSH_KEY,
             ActionPlacement.ROW, (request, told) -> CmsActionResult.refreshWithToast(told))
         .perItem(SystemOperations.SSH_KEY.getName())
         .label(words("name_it"))
-        .style(ActionStyle.OUTLINE)
-        .confirmation(ConfirmationSpec.builder().title(words("name_it")).body(words("name_help"))
+        .style(ActionStyle.QUIET)
+        .confirmation(ConfirmationSpec.builder().title(words("name_it"))
             .confirmLabel(words("name_save")).build())
         .build();
 
@@ -126,8 +124,8 @@ public final class ServerSshKeysTab implements RecordTab.Rendered<Row> {
             String whole = RawValues.trimmed(key.get("key"));
             InvokeActionState offered = CmsSupport.tabAction(request, NAME, HohenheimSlugs.HOSTS, server, this.slug(),
                 whole, page);
-            lines.add(new SshKeyLine(access.text(told.apply(nameWords(key))), whole.length() > SHORT
-                ? whole.substring(0, SHORT) : whole, whole, Boolean.TRUE.equals(key.get("limited"))
+            lines.add(new SshKeyLine(access.text(told.apply(nameWords(key))), SshKeys.shortOf(whole), whole,
+                Boolean.TRUE.equals(key.get("limited"))
                 ? access.text(words("limited")) : null, RawValues.trimmed(key.get("account")),
                 access.text(addedWords(key)), access.text(usedWords(key, since)),
                 access.text(told.apply(fromWords(key))), access.text(countWords(key, since)),

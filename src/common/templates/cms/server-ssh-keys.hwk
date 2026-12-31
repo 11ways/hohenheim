@@ -14,8 +14,7 @@
 <section class="cms-resource-list-page cms-record-tab-page" data-hh-ssh-keys>
     {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
     {% if trouble != null %}<pl-alert variant="warning"><pl-alert-title>{{ t("silent") }}</pl-alert-title><pl-alert-description>{{ trouble }}</pl-alert-description></pl-alert>{% /if %}
-    <p class="text-muted" data-hh-ssh-keys-lead>{{ lead }}</p>
-    {% each notes as note %}<p class="text-muted" data-hh-ssh-keys-note>{{ note }}</p>{% /each %}
+    <p class="text-muted" data-hh-ssh-keys-lead>{{ lead }}{% each notes as note %} {{ note }}{% /each %}</p>
     {% if empty != null %}<p data-hh-ssh-keys-none>{{ empty }}</p>{% else %}
     <pl-table variant="card" stack="md" stack-shape="line">
         <pl-table-header><pl-table-row>
@@ -32,8 +31,8 @@
             <pl-table-row data-hh-ssh-key={% line.whole %}>
                 <pl-table-cell wide><div>{{ line.name }}</div><div class="text-muted" title={% line.whole %}>{{ line.key }}</div>{% if line.limited != null %}<div class="text-muted">{{ line.limited }}</div>{% /if %}</pl-table-cell>
                 <pl-table-cell label={% t("account") %}>{{ line.account }}</pl-table-cell>
-                <pl-table-cell label={% t("added") %}>{{ line.added }}</pl-table-cell>
-                <pl-table-cell label={% t("used") %}>{{ line.used }}</pl-table-cell>
+                <pl-table-cell label={% t("added") %} nowrap={% true %}>{{ line.added }}</pl-table-cell>
+                <pl-table-cell label={% t("used") %} nowrap={% true %}>{{ line.used }}</pl-table-cell>
                 <pl-table-cell label={% t("from") %}>{{ line.from }}</pl-table-cell>
                 <pl-table-cell label={% t("count") %}>{{ line.count }}</pl-table-cell>
                 <pl-table-cell nowrap={% true %}>{% if line.rename != null %}{% render "zenitcms:action/invoke" var:action=line.rename %}{% /if %}</pl-table-cell>
