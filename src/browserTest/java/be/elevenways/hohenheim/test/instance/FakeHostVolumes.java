@@ -132,6 +132,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** Folders whose storage gives no file's data to another folder. */
     public static final Set<String> UNSHARED = ConcurrentHashMap.newKeySet();
 
+    /** Run at the start of each listing of a folder in use: what its app writes meanwhile. */
+    public static final AtomicReference<Runnable> DURING_LIST = new AtomicReference<>();
+
     /** Run at the start of each step of a split, before anything of it: a failure, a death, or what an app does then. */
     public static final AtomicReference<Consumer<VolumeOperations.SplitStep>> DURING_SPLIT = new AtomicReference<>();
 
@@ -219,6 +222,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         CREATE_FAILS.clear();
         UNSHARED.clear();
         DURING_SPLIT.set(null);
+        DURING_LIST.set(null);
         COPIES_UNREAD.clear();
         DURING_REVERT.set(null);
         FOLDER_FILE_GROUPS.clear();
@@ -713,6 +717,8 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         @Override
         public void listFiles(@NonNull String hostPath, @Nullable String below, @NonNull OutputStream sink,
                               long maxBytes) {
+            Runnable during = DURING_LIST.get();
+            if (during != null) during.run();
             in(below == null ? dir(hostPath) : dir(hostPath).resolve(below), "find . -printf '%y\\t%s\\t%T@\\t%C@\\t%U:%G:%m\\t%p\\0'", null, sink);
         }
 

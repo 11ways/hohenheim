@@ -152,8 +152,9 @@ public final class FileSets {
         List<String> restless = new ArrayList<>();
         for (FileSource.Found now : source.list()) {
             FileSetList.Entry held = run.held.get(now.path());
-            // A file made since the second pass is the next backup's; one of this backup that changed since is not held.
-            if (held != null && !held.stillIs(now)) restless.add(now.path());
+            // A file made since the second pass is the next backup's, and gives its folder a new time, which nothing
+            // is judged by; a file of this backup that changed since is not held.
+            if (held != null && !now.folder() && !held.stillIs(now)) restless.add(now.path());
         }
         restless.addAll(run.restless(source));
         if (!restless.isEmpty()) {

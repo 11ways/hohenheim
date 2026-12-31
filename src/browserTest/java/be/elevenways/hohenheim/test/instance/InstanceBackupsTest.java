@@ -3852,8 +3852,14 @@ class InstanceBackupsTest {
             write(album.resolve("2026/12/aa11"), "first photo, retouched");
             Files.delete(album.resolve("2026/12/bb22"));
             write(album.resolve("2026/12/dd44"), "fourth photo");
-            assertThat(photosSent(backups.backupNow(liveId, targetId, target)))
-                .as("step 7b: THE ASSERTION, one gone and one changed are said").isEqualTo("5 2 1 1");
+            //     The app adds a photo each time the folder is looked at: those of the first two looks are sent, the last
+            //     one is the next backup's, and the new time of the folder it lies in fails nothing.
+            int[] look = new int[1];
+            FakeHostVolumes.DURING_LIST.set(() -> write(album.resolve("later-" + ++look[0]), "later"));
+            int thirdPhotos = backups.backupNow(liveId, targetId, target);
+            FakeHostVolumes.DURING_LIST.set(null);
+            assertThat(photosSent(thirdPhotos)).as("step 7b: THE ASSERTION, one gone and one changed are said")
+                .isEqualTo("7 4 1 1");
             backups.restoreInPlace(secondPhotos, "photos", () -> { });
             assertThat(List.of(Files.readString(album.resolve("2026/12/aa11")),
                     Files.readString(album.resolve("2026/12/bb22")),
