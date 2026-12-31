@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.SshPasswords;
 import be.elevenways.hohenheim.server.host.SshRecording;
 import be.elevenways.hohenheim.server.security.AuditTrail.Happening;
 import be.elevenways.protoblast.common.Blast;
@@ -45,7 +47,10 @@ import java.util.stream.Stream;
  */
 public final class SshRecorder {
 
-    public static final SshRecorder INSTANCE = new SshRecorder(Path.of("/run/hohenheim-ssh"), SshRecorder::askedOfSystemd);
+    /** The PAM services sshd signs in by, Hohenheim's own that takes no passwords included. */
+    private static final Set<String> SSHD = Set.of("sshd", SshPasswords.SERVICE);
+
+    public static final SshRecorder INSTANCE = new SshRecorder(Path.of("/run/hohenheim-ssh"), new Systemd());
 
     private static final Duration LOOK = Duration.ofMillis(200);
     private static final long STOP_MS = 5_000;
@@ -59,6 +64,11 @@ public final class SshRecorder {
 
         /** @return its opening where sshd opened it, null where something else did; never answers for one it does not know */
         AuditTrail.@Nullable Opened of(long session, @NonNull Instant seen);
+
+        /** @return the sessions that are open now */
+        default @NonNull List<Long> open() {
+            return List.of();
+        }
     }
 
     private final Path folder;
@@ -144,6 +154,12 @@ public final class SshRecorder {
         boolean gone = file != null && !files.contains(file);
         if (!this.learned) {
             this.learned = true;
+            Instant now = Now.instant();
+            for (long session : this.sessions.open()) {
+                if (this.sessions.of(session, now) == null) {
+                    this.others.add(session);
+                }
+            }
             if (file != null && !gone) {
                 this.learn(files.subList(0, files.indexOf(file) + 1), from);
             }
@@ -152,7 +168,6 @@ public final class SshRecorder {
             // The machine started anew, or more was written than is held.
             this.forget();
             this.known.clear();
-            this.others.clear();
             file = files.getFirst();
             from = 0;
         }
@@ -269,10 +284,30 @@ public final class SshRecorder {
     }
 
     /** What systemd says of a session; one it does not know either is somebody's we cannot name. */
+    private static final class Systemd implements Sessions {
+
+        @Override
+        public AuditTrail.@Nullable Opened of(long session, @NonNull Instant seen) {
+            return askedOfSystemd(session, seen);
+        }
+
+        @Override
+        public @NonNull List<Long> open() {
+            try {
+                ProcessOutcome outcome = Subprocess.of(List.of(ServerPrograms.LOGINCTL.command(), "list-sessions", "--no-legend", "--no-pager")).run();
+                return outcome.stdout().text().lines().map(line -> line.trim().split("\\s+")[0])
+                    .filter(id -> id.matches("\\d{1,10}")).map(Long::parseLong).toList();
+            } catch (RuntimeException unasked) {
+                Blast.log("SSH RECORDER: systemd did not say which sessions are open -", unasked.getMessage());
+                return List.of();
+            }
+        }
+    }
+
     private static AuditTrail.@Nullable Opened askedOfSystemd(long session, @NonNull Instant seen) {
         Map<String, String> said = new HashMap<>();
         try {
-            ProcessOutcome outcome = Subprocess.of(List.of("loginctl", "show-session", String.valueOf(session), "-p", "Name",
+            ProcessOutcome outcome = Subprocess.of(List.of(ServerPrograms.LOGINCTL.command(), "show-session", String.valueOf(session), "-p", "Name",
                 "-p", "Service", "-p", "RemoteHost", "-p", "Leader", "-p", "TimestampMonotonic")).run();
             if (outcome.exitCode() == 0) {
                 outcome.stdout().text().lines().forEach(line -> {
@@ -288,7 +323,7 @@ public final class SshRecorder {
         if (said.isEmpty()) {
             return new AuditTrail.Opened(session, seen, 0, "", "");
         }
-        if (!"sshd".equals(said.get("Service"))) {
+        if (!SSHD.contains(said.getOrDefault("Service", ""))) {
             return null;
         }
         Instant since = seen;

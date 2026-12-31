@@ -93,10 +93,26 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             new KernelRecords(folder, Now.instant(), again).follow();
             assertThat(only().get(SshSignInModel.STARTED)).as("step 4").isEqualTo(6);
             //    What nobody signed in for, seen before the restart, is still nobody's after it, however systemd answers.
-            SshRecorder forgetful = new SshRecorder(folder, (session, seen) -> new AuditTrail.Opened(session, seen, 0, "", ""));
-            kernel.write("dit(1.000:1): x\n", kernel.run(11, "/usr/bin/systemctl", "--user", "exit"));
+            //    Nor is a user manager systemd still knew at the start, gone by the time it says its last.
+            SshRecorder forgetful = new SshRecorder(folder, new SshRecorder.Sessions() {
+                private boolean asked;
+
+                @Override
+                public AuditTrail.Opened of(long session, Instant seen) {
+                    boolean manager = session == 61 && !this.asked;
+                    this.asked |= manager;
+                    return manager ? null : new AuditTrail.Opened(session, seen, 0, "", "");
+                }
+
+                @Override
+                public List<Long> open() {
+                    return List.of(61L);
+                }
+            });
+            kernel.write("dit(1.000:1): x\n", kernel.run(11, "/usr/bin/systemctl", "--user", "exit"),
+                kernel.run(61, "/usr/bin/systemctl", "--user", "exit"));
             new KernelRecords(folder, Now.instant(), forgetful).follow();
-            assertThat(only().get(SshSignInModel.STARTED)).as("step 4: cron's").isEqualTo(6);
+            assertThat(only().get(SshSignInModel.STARTED)).as("step 4: nobody's").isEqualTo(6);
 
             // 5. A sign-in from before the recorder, that a multiplexer lives on in, is found; the end of one is kept.
             Files.writeString(folder.resolve("000000001000-000001"), kernel.run(58, "git", "status"));

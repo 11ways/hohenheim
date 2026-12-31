@@ -110,7 +110,7 @@ PROGRAM_PACKAGES="
 base:curl:curl base:gnupg:gpg base:sqlite3:sqlite3 base:unzip:unzip base:nftables:nft base:sudo:sudo
 base:dnsutils:dig base:zstd:zstd base:smartmontools:smartctl base:git:git base:openssh-client:ssh
 base:openssh-client:ssh-keygen base:openssh-client:ssh-keyscan base:iputils-ping:ping base:openssl:openssl
-base:systemd:journalctl base:systemd:systemctl base:e2fsprogs:chattr base:e2fsprogs:lsattr base:systemd:systemd-run
+base:systemd:journalctl base:systemd:loginctl base:systemd:systemctl base:e2fsprogs:chattr base:e2fsprogs:lsattr base:systemd:systemd-run
 base:kmod:modprobe base:pciutils:lspci base:acl:setfacl base:acl:getfacl base:iproute2:ip base:perl-base:perl
 base:systemd:systemd-detect-virt
 docker:docker-ce:dockerd docker:docker-ce-cli:docker

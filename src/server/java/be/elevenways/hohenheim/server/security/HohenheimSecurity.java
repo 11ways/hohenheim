@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.security.BanScope;
+import be.elevenways.hohenheim.server.host.SshRecording;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
@@ -131,6 +132,9 @@ public final class HohenheimSecurity {
             // node that does not enforce them has no reason to read another daemon's log.
             if (HohenheimSettings.isOn(HohenheimSettings.Security.SSH_WATCH_ENABLED)) {
                 SshAuthWatcher.INSTANCE.start();
+                if (SshRecording.wanted()) {
+                    SshRecorder.INSTANCE.start();   // what was written meanwhile, before the first minute asks how it stands
+                }
             }
         } else {
             BanService.INSTANCE.leaveKernel();

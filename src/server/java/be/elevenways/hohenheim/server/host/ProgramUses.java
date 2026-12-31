@@ -90,7 +90,7 @@ public final class ProgramUses {
 
     /** What is started after an SSH sign-in to this server (SshRecording). */
     public static final ProgramUse SSH_RECORDING = onController("ssh_recording", List.of(ServerPrograms.AUDITD,
-        ServerPrograms.AUDITCTL), SshRecording::wanted);
+        ServerPrograms.AUDITCTL, ServerPrograms.LOGINCTL), SshRecording::wanted);
 
     /** Bans and per-app firewall rules, on the controller's machine and every server reached over ssh. */
     public static final ProgramUse FIREWALL = everywhere("firewall", List.of(ServerPrograms.NFT),

@@ -365,6 +365,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `openssl` | `openssl` | base | controller | trusting an Incus server reached over HTTPS |
 | `ping` | `iputils-ping` | base | controller | checks of a machine that answers only a ping |
 | `journalctl` | `systemd` | base | controller | blocking SSH brute force |
+| `loginctl` | `systemd` | base | controller | who an SSH sign-in is that began before its recorder |
 | `sqlite3` | `sqlite3` | base | controller | the installer and your own look at the server |
 | `gpg` | `gnupg` | base | every server | the installer and your own look at the server; a server routing its local network into the VPN |
 | `unzip` | `unzip` | base | controller | the installer and your own look at the server |

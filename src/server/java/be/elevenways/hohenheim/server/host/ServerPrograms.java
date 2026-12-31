@@ -60,6 +60,9 @@ public final class ServerPrograms {
     /** Following sshd's journal for brute force. */
     public static final ServerProgram JOURNALCTL = controller("journalctl", "systemd", InstallerStep.BASE);
 
+    /** Who an SSH sign-in is that began before its recorder did. */
+    public static final ServerProgram LOGINCTL = controller("loginctl", "systemd", InstallerStep.BASE);
+
     /** An operator's look into the control database. */
     public static final ServerProgram SQLITE3 = controller("sqlite3", "sqlite3", InstallerStep.BASE);
 

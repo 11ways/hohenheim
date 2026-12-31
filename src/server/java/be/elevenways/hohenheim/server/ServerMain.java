@@ -37,6 +37,7 @@ import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.quota.QuotaReconciler;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.SshAuthWatcher;
+import be.elevenways.hohenheim.server.security.SshRecorder;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.speed.SpeedRuns;
@@ -249,6 +250,7 @@ public class ServerMain {
             HostStep.always("spamservice", () -> SpamserviceConnection.get().shutdown()),
             // Destroy the journalctl child; a leaked follow survives the JVM.
             HostStep.always("ssh auth watcher", SshAuthWatcher.INSTANCE::stop),
+            HostStep.always("ssh recorder", SshRecorder.INSTANCE::stop),
             // The automatic bans the stopped listeners and watcher queued are written now, not after the close.
             HostStep.always("ban writer", ServerMain::drainBanWriter),
             HostStep.on(HohenheimRoles.Role.STACKS, "stack workers", () -> StackRuntime.get().stopWorkers()),
