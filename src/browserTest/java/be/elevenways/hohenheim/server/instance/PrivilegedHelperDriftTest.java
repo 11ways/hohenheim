@@ -1188,23 +1188,23 @@ class PrivilegedHelperDriftTest {
         assertThat(proves.indexOf(">> \"$SSH_PROOFS\"")).as("step 59: noted before it signs in")
             .isBetween(0, proves.indexOf("ssh_passwords_sign_in"));
 
-        // 59. (2026-12-31) Helper 89: ssh-recording can keep nobody out (a full queue drops, it never waits), looks at no
+        // 60. (2026-12-31) Helper 89: ssh-recording can keep nobody out (a full queue drops, it never waits), looks at no
         //     process without a sign-in, writes nothing raw to a disk, never runs the distribution's own service, and
         //     says how it stands in the words SshRecording reads.
         PrivilegedHelper.Verb recording = PrivilegedHelper.Verb.SSH_RECORDING;
-        assertThat(List.of(recording.since(), recording.optional(), PrivilegedHelper.needed() < 89)).as("step 59")
+        assertThat(List.of(recording.since(), recording.optional(), PrivilegedHelper.needed() < 89)).as("step 60")
             .containsExactly(89, true, true);
         String recorder = body.substring(body.indexOf("\nssh_recording_runs() {\n"), body.indexOf("\n# What ssh-passwords writes"));
-        assertThat(recorder).as("step 59").contains("'--backlog_wait_time 0'", "'-f 1'", "'-a never,task -F auid=unset'",
+        assertThat(recorder).as("step 60").contains("'--backlog_wait_time 0'", "'-f 1'", "'-a never,task -F auid=unset'",
             "'-a never,task -F auid>=65536'", "\nwrite_logs = no\n", "-F auid<65536 -k hohenheim-run", " hohenheim-in\n",
             " hohenheim-starts\n", "args = /run/hohenheim-ssh\n").doesNotContain("systemctl start auditd", "/var/log");
         String recordingArm = body.substring(body.indexOf("    ssh-recording)\n"), body.indexOf("    backups-own)\n"));
         for (SshRecording.Standing standing : List.of(SshRecording.Standing.ON, SshRecording.Standing.OFF,
                 SshRecording.Standing.STOPPED, SshRecording.Standing.NONE, SshRecording.Standing.CONTAINED,
                 SshRecording.Standing.MISSING, SshRecording.Standing.TAKEN)) {
-            assertThat(recordingArm).as("step 59").contains("recording " + standing.token());
+            assertThat(recordingArm).as("step 60").contains("recording " + standing.token());
         }
-        assertThat(script).as("step 59: kept from starting as it is installed")
+        assertThat(script).as("step 60: kept from starting as it is installed")
             .contains("[ \"$PACKAGE_STEP\" = record ] && ! systemctl mask --quiet auditd.service audit-rules.service");
     }
 }
