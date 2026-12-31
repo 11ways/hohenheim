@@ -108,7 +108,8 @@ class SystemSurfacesBrowserTest extends HohenheimTestBase {
                 {ADMIN + "." + CHANNELS + ".operator.channel", "CREATE events"},
                 {ADMIN + "." + CHANNELS + ".operator.channel", "EDIT events"}}) {
             for (String event : List.of("backup_overdue", "backup_on_time", "repository_damaged",
-                    "repository_sound", "way_out_silent", "ssh_sign_in_new", "ssh_recording_silent",
+                    "repository_sound", "way_out_silent", "write_once_differs", "computer_silent", "computer_back",
+                    "computer_place_full", "computer_backups_removed", "ssh_sign_in_new", "ssh_recording_silent",
                     "linked_server_recording_silent")) {
                 stored.addedOption(events[0], events[1], event);
             }
