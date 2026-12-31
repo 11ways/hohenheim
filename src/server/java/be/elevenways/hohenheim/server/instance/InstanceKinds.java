@@ -99,6 +99,17 @@ public final class InstanceKinds {
         return handler == null ? PutOnlineReach.NONE : handler.reachOf(InstanceModel.settingsOf(instance));
     }
 
+    /** @return every kind whose apps show more of themselves in a list of their own ({@link InstanceKindHandler#listFacts}) */
+    public static @NonNull List<InstanceKindHandler> withListFacts() {
+        List<InstanceKindHandler> kinds = new ArrayList<>();
+        for (InstanceKindInfo kind : InstanceKindRegistry.registry()) {
+            if (kind instanceof InstanceKindHandler handler && !handler.listFacts().isEmpty()) {
+                kinds.add(handler);
+            }
+        }
+        return kinds;
+    }
+
     private static @Nullable InstanceKindHandler handlerFor(@Nullable Identifier id) {
         return id != null && InstanceKindRegistry.registry().get(id) instanceof InstanceKindHandler handler
             ? handler : null;

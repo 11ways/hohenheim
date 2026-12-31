@@ -6,6 +6,7 @@ import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.LongField;
@@ -45,6 +46,10 @@ public class BackupPlaceModel extends Model {
     /** What it held on disk after the last connection that could be measured; null while none was. */
     public static final LongField HELD_BYTES = SCHEMA.addField(
         LongField.builder().name("held_bytes").nullable(true).build());
+
+    /** When the last connection ended whose writing Borg closed; null while there was none. */
+    public static final DateTimeField LAST_BACKUP_AT = SCHEMA.addField(
+        DateTimeField.builder().name("last_backup_at").nullable(true).build());
 
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());
 

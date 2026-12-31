@@ -38,7 +38,6 @@ import be.elevenways.zenit.auth.server.SshKeys;
 import be.elevenways.zenit.common.orm.RecordRef;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
-import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.sftp.server.SftpHostKeys;
@@ -48,6 +47,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -224,11 +225,17 @@ public final class ComputerBackups {
         if (after != null) {
             place.set(BackupPlaceModel.HELD_BYTES, after);
         }
+        // A Borg that was killed ends its ssh in order all the same: only its own commit says that it was done.
+        Outcome outcome = !received.whole() || received.wrote() == BorgPlaceServe.Wrote.UNFINISHED ? Outcome.CUT_OFF
+            : received.wrote() == BorgPlaceServe.Wrote.NOTHING ? Outcome.LOOKED : Outcome.SERVED;
+        if (outcome == Outcome.SERVED && received.wrote() == BorgPlaceServe.Wrote.FINISHED) {
+            place.set(BackupPlaceModel.LAST_BACKUP_AT, received.until());
+        }
         Models.get(BackupPlaceModel.class).save(place);
         Long added = after == null ? null : before != null ? Long.valueOf(Math.max(0, after - before))
             : began ? after : null;
-        record(received.instanceId(), received.whole() ? Outcome.SERVED : Outcome.CUT_OFF, address, received.since(), received.until(),
-            received.exitCode(), after, added);
+        record(received.instanceId(), outcome, address, received.since(), received.until(), received.exitCode(), after,
+            added);
     }
 
     /** Records a connection that was turned away. */
@@ -427,8 +434,7 @@ public final class ComputerBackups {
         long limit = ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)) * 1_000_000;
         Row place = placeRow(instanceId);
         Long held = place == null ? null : place.get(BackupPlaceModel.HELD_BYTES);
-        Microcopy used = held == null ? words("size_nothing").withArg("limit", limit)
-            : words("size_used").withArg("used", held).withArg("limit", limit);
+        Microcopy used = sizeOf(held, limit);
         Row server = Models.get(HostModel.class).findById(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
         String serverName = server == null ? "" : HostModel.labelOf(server.get(HostModel.ID));
         StorageAreas.Drive drive = driveOf(instanceId, server);
@@ -437,22 +443,15 @@ public final class ComputerBackups {
             drive == null ? words("safe_one_copy").withArg("server", serverName) : words("safe_one_drive"));
 
         List<ComputerBackupLine> arrived = new ArrayList<>();
-        // What only looked (a list, a check of the computer's) added nothing and is no backup.
         for (Row row : Models.get(BackupConnectionModel.class).find()
                 .where(BackupConnectionModel.INSTANCE_ID.eq(instanceId))
-                .where(Criteria.or(BackupConnectionModel.OUTCOME.ne(Outcome.SERVED.token()),
-                    BackupConnectionModel.ADDED_BYTES.isNull(), BackupConnectionModel.ADDED_BYTES.gt(0L)))
+                .where(BackupConnectionModel.OUTCOME.ne(Outcome.LOOKED.token()))
                 .orderBy(BackupConnectionModel.BEGAN_AT, SortOrder.DESC).limit(SHOWN).all()) {
             arrived.add(line(row));
         }
         Row key = keyOf(instanceId);
         ComputerPresence presence = ComputerBackupsKind.presence(InstanceModel.settingsOf(app));
-        Row last = Models.get(BackupConnectionModel.class).find()
-            .where(BackupConnectionModel.INSTANCE_ID.eq(instanceId))
-            .where(BackupConnectionModel.OUTCOME.eq(Outcome.SERVED.token()))
-            .where(BackupConnectionModel.ADDED_BYTES.gt(0L))
-            .orderBy(BackupConnectionModel.BEGAN_AT, SortOrder.DESC).first();
-        Instant lastAt = last == null ? null : last.get(BackupConnectionModel.ENDED_AT);
+        Instant lastAt = place == null ? null : place.get(BackupPlaceModel.LAST_BACKUP_AT);
         List<WidgetFact> facts = new ArrayList<>();
         if (lastAt != null) {
             facts.add(WidgetFact.of(reader.apply(words("last_backup")),
@@ -488,6 +487,36 @@ public final class ComputerBackups {
             InstanceModel.nameOf(app), held == null ? null : (int) Math.min(100, held * 100 / limit), used, safe,
             arrived, addressOf(), SftpHostKeys.fingerprint(), key == null ? null : key.get(SshKeyModel.FINGERPRINT),
             words(key == null ? "key_none" : "key_opens"));
+    }
+
+    /** @return how full a place is of what it may hold */
+    private static @NonNull Microcopy sizeOf(@Nullable Long held, long limit) {
+        return held == null ? words("size_nothing").withArg("limit", limit)
+            : words("size_used").withArg("used", held).withArg("limit", limit);
+    }
+
+    /** @return per place its last backup and how full it is ({@link ComputerBackupsKind#listFacts}), in two reads */
+    static @NonNull Map<Integer, Map<String, Object>> listValues(@NonNull Collection<Integer> places) {
+        Map<Integer, Row> known = new HashMap<>();
+        for (Row place : Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.in(places))
+                .all()) {
+            known.put(place.get(BackupPlaceModel.INSTANCE_ID), place);
+        }
+        Map<Integer, Map<String, Object>> values = new HashMap<>();
+        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(places)).all()) {
+            if (!ComputerBackupsKind.isPlace(app)) {
+                continue;
+            }
+            Row place = known.get(app.get(InstanceModel.ID));
+            Map<String, Object> said = new HashMap<>();
+            said.put(ComputerBackupsKind.LAST_BACKUP.name(),
+                place == null ? null : place.get(BackupPlaceModel.LAST_BACKUP_AT));
+            said.put(ComputerBackupsKind.SIZE.name(), sizeOf(place == null ? null
+                : place.get(BackupPlaceModel.HELD_BYTES),
+                ComputerBackupsKind.limitMb(InstanceModel.settingsOf(app)) * 1_000_000));
+            values.put(app.get(InstanceModel.ID), said);
+        }
+        return values;
     }
 
     /** @return the address Borg on a computer is given */

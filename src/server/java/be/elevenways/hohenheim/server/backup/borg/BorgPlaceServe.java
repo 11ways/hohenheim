@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -187,6 +188,29 @@ public final class BorgPlaceServe implements SshProgram {
         endLeft(BorgHelper.dockerOf(serverName), instanceId);
     }
 
+    /** What became of what a computer sent over one connection, as the place itself shows it (images/borg/hohenheim-borg). */
+    public enum Wrote {
+
+        /** The place is as it was: the computer only looked, or began it and put nothing in it yet. */
+        NOTHING,
+
+        /** Borg closed what it wrote with its own commit. */
+        FINISHED,
+
+        /** Borg was gone before its commit, however its connection ended: what it sent is no backup. */
+        UNFINISHED;
+
+        /** @return the member the script named, null for a word that is none */
+        static @Nullable Wrote ofWord(@NonNull String word) {
+            for (Wrote each : values()) {
+                if (each.name().toLowerCase(Locale.ROOT).equals(word)) {
+                    return each;
+                }
+            }
+            return null;
+        }
+    }
+
     /**
      * What Hohenheim itself saw of one connection.
      *
@@ -194,9 +218,11 @@ public final class BorgPlaceServe implements SshProgram {
      * @param exitCode     Borg's, null when the daemon named none
      * @param repositoryId the Borg id the place holds now, null when it holds none or it could not be read
      * @param bytes        what the place holds on disk, null when it could not be read: unknown, never zero
+     * @param wrote        what became of what it sent, null when it could not be read
      */
     public record Received(int instanceId, @NonNull Instant since, @NonNull Instant until, boolean whole,
-                           @Nullable Integer exitCode, @Nullable String repositoryId, @Nullable Long bytes) {
+                           @Nullable Integer exitCode, @Nullable String repositoryId, @Nullable Long bytes,
+                           @Nullable Wrote wrote) {
     }
 
     @Override
@@ -366,18 +392,20 @@ public final class BorgPlaceServe implements SshProgram {
                                        boolean whole, @Nullable Integer exit) {
         String id = null;
         Long bytes = null;
+        Wrote wrote = null;
         try {
             String[] said = new String(docker.getArchiveFile(name, RECEIVED, 1024), StandardCharsets.UTF_8)
                 .strip().split(" ");
-            if (said.length == 2) {
+            if (said.length == 3) {
                 id = said[0];
                 bytes = Long.valueOf(said[1]);
+                wrote = Wrote.ofWord(said[2]);
             }
         } catch (IOException | NumberFormatException unread) {
             Blast.log("BORG: what the place of app", this.place.instanceId(), "holds could not be read -",
                 unread.getMessage());
         }
-        return new Received(this.place.instanceId(), since, Now.instant(), whole, exit, id, bytes);
+        return new Received(this.place.instanceId(), since, Now.instant(), whole, exit, id, bytes, wrote);
     }
 
     private @NonNull Map<String, Object> spec(@NonNull String image) {

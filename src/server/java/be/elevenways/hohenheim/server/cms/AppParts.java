@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.instance.InstanceFigures;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
+import be.elevenways.hohenheim.server.instance.KindListFact;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.cms.common.render.CmsTemplateIds;
 import be.elevenways.zenit.cms.common.schema.GroupedListSpec;
@@ -51,6 +52,7 @@ import be.elevenways.zenit.cms.common.schema.FilterSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.cms.common.schema.TableView;
 import be.elevenways.zenit.common.data.RecordPage;
+import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -247,8 +249,16 @@ public final class AppParts {
         StorePages<Listed> pages = new StorePages<>() {
             @Override
             public @NonNull List<Field<?, ?>> fields() {
-                return held != null ? List.of(NAME, ADDRESS_TEXT, MADE_FROM, MADE_FROM_NOTE, HOST, held.field(), STATE)
-                    : List.of(NAME, ADDRESS_TEXT, MADE_FROM, MADE_FROM_NOTE, STATE);
+                List<Field<?, ?>> fields = new ArrayList<>(List.of(NAME, ADDRESS_TEXT, MADE_FROM, MADE_FROM_NOTE,
+                    STATE));
+                if (held != null) {
+                    fields.add(HOST);
+                    fields.add(held.field());
+                }
+                for (InstanceKindHandler kind : InstanceKinds.withListFacts()) {
+                    kind.listFacts().stream().map(KindListFact::field).filter(Objects::nonNull).forEach(fields::add);
+                }
+                return fields;
             }
 
             @Override
@@ -263,10 +273,12 @@ public final class AppParts {
                 // This server's own apps: the list's held merge sets the linked servers' beside them.
                 List<Listed> apps = own(panelSlug, access);
                 Map<Integer, UsageReads.AppNow> kept = keptOf(apps);
+                Map<Integer, Map<String, Object>> facts = kindFacts(narrowedTo(access), apps);
                 // Each row's values are built once for the page, however many columns, filters and sorts read them.
                 Map<Listed, Map<String, Object>> rows = new IdentityHashMap<>();
                 return this.inMemory(applied, apps,
-                    (app, column) -> rows.computeIfAbsent(app, row -> values(row, kept)).get(column.name()), access);
+                    (app, column) -> rows.computeIfAbsent(app, row -> values(row, kept, facts)).get(column.name()),
+                    access);
             }
         };
         ResourceList.Builder<Listed> list = ResourceList.store(table(held), pages, APPS_FEED)
@@ -315,16 +327,47 @@ public final class AppParts {
             // Every app opens its record's own page, so the list has no page of its own: no key loads one.
             .reads(ResourceReads.<Listed>typed(app -> app.cells().key())
                 .load((key, access) -> null)
-                .values(app -> values(app, keptOf(List.of(app))))
+                .values(app -> values(app, keptOf(List.of(app)), Map.of()))
                 .build()
+                // What each reads of a store of its own is read for the page's rows at once.
+                .pageBatch((apps, access) -> {
+                    Map<Integer, UsageReads.AppNow> kept = keptOf(apps);
+                    Map<Integer, Map<String, Object>> facts = kindFacts(narrowedTo(access), apps);
+                    Map<Listed, Map<String, Object>> rows = new IdentityHashMap<>();
+                    return (app, column) -> rows.computeIfAbsent(app, row -> values(row, kept, facts))
+                        .get(column.name());
+                })
                 .title(app -> Microcopy.literalOrNull(app.cells().name())));
     }
 
     /**
-     * @return a linked server's app's record page: a workload's opens on this panel's Instances page under its
-     *         server's key and its own (a website's or a stack's, told by a server of an older build, on the Sites or
-     *         Stacks page); one this build cannot read opens nothing
+     * The kind this list is narrowed to by its own Made from filter, asked for in the words the list shows; its apps'
+     * own facts are then columns of the list ({@link InstanceKindHandler#listFacts}).
+     *
+     * @return null while it is narrowed to no kind that has any
      */
+    private static @Nullable InstanceKindHandler narrowedTo(@NonNull AccessContext access) {
+        String asked = access.conduit() == null ? null
+            : access.conduit().getQueryParam(FilterSpec.paramName(MADE_FROM.getName()));
+        if (asked == null || asked.isBlank()) {
+            return null;
+        }
+        for (InstanceKindHandler kind : InstanceKinds.withListFacts()) {
+            if (asked.strip().equalsIgnoreCase(access.text(kind.madeFrom(Map.of())))) {
+                return kind;
+            }
+        }
+        return null;
+    }
+
+    /** @return the kind's facts of this server's own apps, one read for all of them; a linked server tells none */
+    private static @NonNull Map<Integer, Map<String, Object>> kindFacts(@Nullable InstanceKindHandler kind,
+                                                                        @NonNull List<Listed> apps) {
+        return kind == null ? Map.of() : kind.listValues(apps.stream()
+            .filter(app -> app instanceof App && app.cells().source() == Source.WORKLOAD)
+            .map(app -> app.cells().id()).toList());
+    }
+
     /**
      * @return the Apps list narrowed to what one kind made on one server, by the list's own two filters: what an app
      *         is made from reads in the reader's language there, so it is asked for in it
@@ -342,6 +385,11 @@ public final class AppParts {
             .stringResolver(value -> value).build();
     }
 
+    /**
+     * @return a linked server's app's record page: a workload's opens on this panel's Instances page under its
+     *         server's key and its own (a website's or a stack's, told by a server of an older build, on the Sites or
+     *         Stacks page); one this build cannot read opens nothing
+     */
     private static @Nullable RouteTarget heldTarget(@NonNull HeldApp app, @NonNull String panelSlug) {
         Source source = app.cells().source();
         String key = app.held().key() + "-" + app.cells().id();
@@ -366,7 +414,7 @@ public final class AppParts {
                     .map(app -> (Listed) app).toList(),
                 app -> app instanceof HeldApp linked ? linked.held() : null, app -> app.cells().key(), "held_band",
                 "list_app_count", "hohenheim_column", "list_hohenheim_count")
-            .cells((app, column) -> values(app, Map.of()).get(column.name()))
+            .cells((app, column) -> values(app, Map.of(), Map.of()).get(column.name()))
             .health(app -> app.cells().health())
             .order(Comparator.comparing((Listed app) -> app.cells().name().toLowerCase(Locale.ROOT))
                 .thenComparing(app -> app.cells().key()))
@@ -376,7 +424,8 @@ public final class AppParts {
 
     /**
      * The table as board FO137 draws it: state glyph, app, address, what it is made from, the server it runs on
-     * (operator only) and, while one is linked, the Hohenheim it lives on; then the framework's fix cell. The main
+     * (operator only) and, while one is linked, the Hohenheim it lives on, then what the one kind it is narrowed to
+     * says of its apps; then the framework's fix cell. The main
      * address's HTTPS and the filter columns stay hidden, HTTPS in the column picker.
      *
      * @param held the operator's declaration of every linked server's apps, null on the /manage twin
@@ -388,7 +437,10 @@ public final class AppParts {
             .column(ColumnSpec.virtual(USED_FOR_COLUMN, HohenheimMicrocopy.SPAMSERVICE.of("app_used_for")).hidden()
                 .build())
             .column(ColumnSpec.virtual(ADDRESS_COLUMN, HohenheimMicrocopy.APP_LIST.of("address"))
-                .renderer(HohenheimTemplateIds.CELL_SITE_HOSTNAMES).build())
+                .renderer(HohenheimTemplateIds.CELL_SITE_HOSTNAMES)
+                // What runs nothing is reached at no address of its own.
+                .shownWhen(access -> !(narrowedTo(access) instanceof InstanceKindHandler kind && kind.runsNothing()))
+                .build())
             .column(ColumnSpec.fromField(ADDRESS_TEXT).hidden().build())
             .column(ColumnSpec.fromField(MADE_FROM).sortable().subtext(MADE_FROM_NOTE.getName()).build())
             .column(ColumnSpec.fromField(MADE_FROM_NOTE).hidden().build());
@@ -396,6 +448,17 @@ public final class AppParts {
             // An app whose server is not named (a told one that named none): a dash, never the framework's "None".
             table.column(ColumnSpec.fromField(HOST).sortable().absent(HohenheimMicrocopy.APP_LIST.of("host_none"))
                 .build());
+        }
+        for (InstanceKindHandler kind : InstanceKinds.withListFacts()) {
+            for (KindListFact fact : kind.listFacts()) {
+                ColumnSpec.Builder column = fact.field() == null
+                    ? ColumnSpec.virtual(fact.name(), Objects.requireNonNull(fact.label(), "a worded fact's label"))
+                    : ColumnSpec.fromField(fact.field()).sortable();
+                if (fact.field() instanceof DateTimeField) {
+                    column.dateStyle(ColumnSpec.DateStyle.RECENT_AT);
+                }
+                table.column(column.shownWhen(access -> narrowedTo(access) == kind).build());
+            }
         }
         // The main address's HTTPS in the Addresses list's words and cell, never the app's overall verdict, offered in
         // the column picker; then the framework's fix cell ("Get a certificate"), as the app's record's band offers it.
@@ -430,10 +493,12 @@ public final class AppParts {
 
     /**
      * @param kept what the apps used in their last kept minute ({@link #keptOf}); a linked server's app finds none
+     * @param facts what the one kind the list is narrowed to says of its apps ({@link #kindFacts}), none else
      * @return every column's value of one app, keyed by the column it fills; its server is the list's own
      */
     private static @NonNull Map<String, Object> values(@NonNull Listed app,
-                                                       @NonNull Map<Integer, UsageReads.AppNow> kept) {
+                                                       @NonNull Map<Integer, UsageReads.AppNow> kept,
+                                                       @NonNull Map<Integer, Map<String, Object>> facts) {
         Cells cells = app.cells();
         Map<String, Object> values = new HashMap<>();
         values.put(NAME.getName(), cells.name());
@@ -448,6 +513,9 @@ public final class AppParts {
         Integer spamApp = SpamserviceConnection.get().ownAppInUse();
         values.put(USED_FOR_COLUMN, cells.source() == Source.WORKLOAD && spamApp != null && spamApp == cells.id()
             ? HohenheimMicrocopy.SPAMSERVICE.of("app_used_for") : null);
+        if (app instanceof App && cells.source() == Source.WORKLOAD) {
+            values.putAll(facts.getOrDefault(cells.id(), Map.of()));
+        }
         if (cells.source() == Source.WORKLOAD && cells.started() != null) {
             figuresInto(values, cells.id(), kept.get(cells.id()));
         }

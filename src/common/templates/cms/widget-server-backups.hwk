@@ -20,6 +20,7 @@
         {% if data.on %}
             <p>{{ data.area }} <a href={% data.change %}>{{ t("change") }}</a></p>
             <p>{{ data.reach }}</p>
+            {% if data.borg != null %}<p data-server-backups-borg>{{ data.borg }}</p>{% /if %}
             {% if data.holds != null %}<p>{{ data.holds }} <a href={% data.list %} data-server-backups-list>{{ t("show_them") }}</a></p>{% /if %}
         {% else %}
         <p class="text-muted">{{ t("server_off_note") }}</p>

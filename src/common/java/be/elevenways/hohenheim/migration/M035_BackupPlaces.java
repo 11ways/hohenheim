@@ -38,6 +38,7 @@ public final class M035_BackupPlaces extends HohenheimMigration {
             table.addColumn("instance_id", ColumnType.INTEGER, column -> column.nullable(false));
             table.addColumn("repository_id", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
             table.addColumn("held_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("last_backup_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.unique("backup_places_instance_unique", List.of("instance_id"));
         });
         builder.createTable("backup_place_keys", table -> {

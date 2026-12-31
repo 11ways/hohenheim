@@ -38,8 +38,14 @@ fi
 # hohenheim-receive QUOTA_MB ID|new: answers one connection of a computer that backs up into the place bound at /place
 # (BorgPlaceServe), adding only. ID is the Borg id the place must hold; "new" says none is known yet. Anything else in
 # the place is refused before Borg starts, so a missing or emptied one is never begun again: exit 70, whose words are
-# BorgPlaceServe's. What it held when the connection ended, "ID BYTES", is left in the marks folder; the lines go
+# BorgPlaceServe's. What it held when the connection ended, "ID BYTES WROTE", is left in the marks folder; the lines go
 # nowhere else, as standard output is Borg's.
+#
+# WROTE says what became of what it sent, which its Borg's silence does not: Borg ends every transaction (a backup, a
+# removal) with a commit of its own, the last thing in its newest segment, and only then has it taken place. So
+# "finished" is a newest segment that ends in it, "unfinished" one that does not (a Borg killed or interrupted, its ssh
+# ended in order or not), "nothing" the segment that was there before, or the two "borg init" makes. Measured
+# 2026-12-31 with Borg 1.4.5; the mark is Borg 1's LoggedIO.COMMIT, of every 1.x.
 #
 # AIDEV-NOTE: the lock of the place IS broken here, unlike a repository elsewhere (the note above): Hohenheim alone
 # opens a place, one helper at a time (BorgPlaceServe holds it), so a lock found now is a killed connection's.
@@ -49,6 +55,10 @@ if [ "${1:-}" = "hohenheim-receive" ]; then
     place=/place/backups
     mkdir -p "$marks"
     holds() { sed -n 's/^id = //p' "$place/config" 2>/dev/null | head -n 1; }
+    # The number, what tells it from another of the same number (a backup begun again writes over an unfinished one).
+    newest() {
+        find "$place/data" -type f -name '[0-9]*' -printf '%f %T@ %s %p\n' 2>/dev/null | sort -n | tail -n 1
+    }
     found="$(holds)"
     if [ "$expected" != new ] && [ "$found" != "$expected" ]; then
         exit 70
@@ -56,10 +66,19 @@ if [ "${1:-}" = "hohenheim-receive" ]; then
     if [ -e "$place/lock.exclusive" ] || [ -e "$place/lock.roster" ]; then
         /usr/local/bin/borg break-lock "$place" </dev/null >/dev/null 2>&1 || true
     fi
+    had="$(newest)"
     set +e
     /usr/local/bin/borg serve --append-only --restrict-to-repository "$place" --storage-quota "${quota}M" --umask 077
     code=$?
-    printf '%s %s\n' "$(holds)" "$(du -sb "$place" 2>/dev/null | cut -f1)" > "$marks/received"
+    last="$(newest)"
+    if [ "$last" = "$had" ] || { [ -z "$had" ] && [ "${last%% *}" -le 1 ]; }; then
+        wrote=nothing
+    elif [ "$(tail -c 9 "${last##* }" | od -An -tx1 | tr -d ' \n')" = 40f43c250900000002 ]; then
+        wrote=finished
+    else
+        wrote=unfinished
+    fi
+    printf '%s %s %s\n' "$(holds)" "$(du -sb "$place" 2>/dev/null | cut -f1)" "$wrote" > "$marks/received"
     exit "$code"
 fi
 

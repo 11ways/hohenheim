@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.backup.borg.BorgAhead;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgImage;
@@ -176,6 +177,9 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
         // or cut off is said as always, only the verdict the stop killed is dropped (sweep's note).
         if (ctx.stopAtCheckpoint()) return;
         report(sweep(() -> IsolationFindings.draining(ctx))).publish(ctx);
+        // The sweep takes a former Hohenheim's Borg away (sweepHelpers); this puts the present one where computers back
+        // up, at the boot after an update first, before one of them would wait for it.
+        BorgAhead.everywhere();
     }
 
     /**

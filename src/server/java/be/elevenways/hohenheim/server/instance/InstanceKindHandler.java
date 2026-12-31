@@ -36,6 +36,7 @@ import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -207,6 +208,23 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     /** @return the quiet word beside what an app of this kind is made from ("Docker"), null for none */
     default @Nullable Microcopy madeFromNote() {
         return null;
+    }
+
+    /**
+     * What a list of apps of this kind alone shows of each beside what every app has (a computer's last backup), in
+     * order; every other list draws none of it.
+     */
+    default @NonNull List<KindListFact> listFacts() {
+        return List.of();
+    }
+
+    /**
+     * The values of the {@link #listFacts} of a whole list, read at once however many apps it has.
+     *
+     * @return per app of this kind its values by the fact's name; one it does not know is left out, never zero
+     */
+    default @NonNull Map<Integer, Map<String, Object>> listValues(@NonNull Collection<Integer> apps) {
+        return Map.of();
     }
 
     /**

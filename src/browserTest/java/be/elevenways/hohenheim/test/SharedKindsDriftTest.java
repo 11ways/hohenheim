@@ -4,6 +4,10 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.ProjectInvitationModel;
 import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
+import be.elevenways.hohenheim.model.BackupConnectionModel;
+import be.elevenways.hohenheim.model.BackupPlaceKeyModel;
+import be.elevenways.hohenheim.model.BackupPlaceModel;
+import be.elevenways.hohenheim.model.KeptServerNameModel;
 import be.elevenways.hohenheim.model.BanModel;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.CertificateHandOverModel;
@@ -109,6 +113,12 @@ class SharedKindsDriftTest {
     private static final Map<Class<? extends Model>, String> NOT_SHARED = Map.ofEntries(
         entry(ArtifactOperationModel.class, "produced: a build's artifact steps"),
         entry(ArtifactSourceModel.class, "produced: where a build's artifact came from"),
+        entry(BackupConnectionModel.class, "produced: each connection of a computer that backs up here, as this server saw"
+            + " it"),
+        entry(BackupPlaceKeyModel.class, "produced: the keys the places for backups here ever had, by their fingerprint"),
+        entry(BackupPlaceModel.class, "produced: what this server measured of the place a computer backs up into"),
+        entry(KeptServerNameModel.class, "the install itself: names of removed servers it withholds, which crossing to"
+            + " another server would tell"),
         entry(BanModel.class, "produced: the automatic blocking of addresses"),
         entry(KnownAddressModel.class, "the install itself: the addresses people signed in to it from lately"),
         entry(BuildOperationModel.class, "produced: the build history"),

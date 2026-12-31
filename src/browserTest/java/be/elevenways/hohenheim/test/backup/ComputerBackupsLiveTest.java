@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.live.LiveLane;
+import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -35,6 +36,7 @@ import be.elevenways.zenit.sftp.server.SshService;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -48,6 +50,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -96,6 +99,7 @@ class ComputerBackupsLiveTest {
         HostFixtures.admitLocal();
         FakeHostVolumes.install();
         Row server = HohenheimSftp.localServer();
+        Integer other = null;
         try {
             // 1. A server takes no backups until somebody switches it on; that alone opens the port, and no files.
             assertThatThrownBy(() -> new ComputerBackupsKind().requirePlaceableOn(HostModel.LOCAL_HOST_NAME, Map.of(),
@@ -122,10 +126,14 @@ class ComputerBackupsLiveTest {
             // 2. A key nobody gave the place opens nothing; connected, it does.
             this.on("ssh-keygen -q -t ed25519 -N '' -f ~/key && ssh-keygen -q -t ed25519 -N '' -f ~/other"
                 + " && mkdir ~/files && head -c 12000000 /dev/urandom > ~/files/photos", 0);
-            assertThat(this.on("borg init -e repokey $R").code()).as("step 2: a stranger's key").isNotZero();
+            assertThat(this.on("ssh $SSH -p $P backup@127.0.0.1 borg </dev/null").code()).as("step 2: a stranger's key")
+                .isEqualTo(255);
             ComputerBackups.connect(app, owner, this.on("cat ~/key.pub", 0).said());
             this.on("borg init -e repokey $R && borg create $R::one ~/files", 0);
             this.settled(2);
+            // Its beginning put nothing in it yet, so it is no backup; the one after it is.
+            assertThat(this.outcomes()).as("step 2").containsExactly("looked", "served");
+            assertThat(this.page(app).arrived()).as("step 2: what its page lists").hasSize(1);
             long first = this.held();
             assertThat(first).as("step 2: what arrived").isBetween(12 * 1_000_000L, 14 * 1_000_000L);
 
@@ -151,46 +159,80 @@ class ComputerBackupsLiveTest {
                 narrow.stop();
             }
 
-            // 5. A computer that vanishes in its backup is recorded as gone, what arrived with it, and leaves no lock:
-            //    the next one goes through.
-            this.on("setsid borg create --upload-ratelimit 10000 $R::video ~/files"
-                + " >/dev/null 2>&1 & held=$(du -sk /seen | cut -f1);"
-                + " while [ $(du -sk /seen | cut -f1) -lt $((held + 4000)) ]; do sleep 0.05; done; kill -9 -$!", 0);
+            // 5. A computer that vanishes in its backup is recorded as gone, what arrived with it, and leaves no lock.
+            Instant last = this.lastBackup();
+            assertThat(last).as("step 3: the last backup is known").isNotNull();
+            this.slow("video");
+            this.on("kill -9 -$(cat /tmp/pid)", 0);
             this.settled(6);
             Row vanished = this.connections().getLast();
-            assertThat(vanished.get(BackupConnectionModel.OUTCOME)).as("step 5: it was not whole")
-                .isEqualTo(BackupConnectionModel.Outcome.CUT_OFF.token());
+            assertThat(vanished.get(BackupConnectionModel.OUTCOME)).as("step 5: it was not whole").isEqualTo("cut_off");
             assertThat(vanished.get(BackupConnectionModel.ADDED_BYTES)).as("step 5: what arrived of it")
-                .isGreaterThan(3 * 1_000_000L);
+                .isGreaterThan(500_000L);
             assertThat(this.helpers()).as("step 5: its helper is gone").isBlank();
-            // The killed Borg's OWN lock on its cache, which is the computer's to clear, never Hohenheim's.
-            this.on("rm -rf ~/.cache/borg/*/lock.*", 0);
-            this.on("borg create --lock-wait 5 $R::video ~/files", 0);
+
+            // 5b. A Borg that is killed alone lets its ssh end in order, which says nothing: it was never finished, so
+            //     it is no backup either. Then one goes through.
+            this.slow("video");
+            this.on("kill -9 $(cat /tmp/pid)", 0);
             this.settled(7);
-            assertThat(this.connections().getLast().get(BackupConnectionModel.EXIT_CODE)).as("step 5: it ended well")
-                .isZero();
+            assertThat(this.outcomes().getLast()).as("step 5b: not taken for a backup").isEqualTo("cut_off");
+            assertThat(this.lastBackup()).as("step 5b: the last one is the one before").isEqualTo(last);
+            this.on("rm -rf ~/.cache/borg/*/lock.* && borg create --lock-wait 5 $R::video ~/files", 0);
+            this.settled(8);
+            Row good = this.connections().getLast();
+            assertThat(good.get(BackupConnectionModel.OUTCOME)).as("step 5b: finished").isEqualTo("served");
+            assertThat(good.get(BackupConnectionModel.EXIT_CODE)).as("step 5b: it ended well").isZero();
+            assertThat(this.lastBackup()).as("step 5b: now the last one").isAfter(last);
 
             // 6. Asked for anything else than Borg's own talk, it is Borg that answers, on this place alone.
             assertThat(this.on("ssh $SSH -p $P backup@127.0.0.1 'cat /etc/passwd' </dev/null").said())
                 .as("step 6: no command of the computer's runs").doesNotContain("root:");
-            this.settled(8);
+            this.settled(9);
+            assertThat(this.outcomes().getLast()).as("step 6: it only looked").isEqualTo("looked");
 
-            // 7. Stopped, it refuses in words and changes nothing; started, it goes on.
+            // 7. While a backup arrives another connection of the computer is told so, and a second server that starts
+            //    taking backups cuts nothing. Stopped, the place lets go of it first, then refuses in words; started,
+            //    it goes on.
+            this.on("head -c 40000000 /dev/urandom > ~/files/more", 0);
+            this.slow("more");
+            assertThat(this.on("ssh $SSH -p $P backup@127.0.0.1 borg </dev/null").said()).as("step 7: busy")
+                .contains("Another backup of this computer is still running");
+            other = HostFixtures.admittedDockerHost("attic-" + COMPUTER, 4096);
+            Row second = Models.get(HostModel.class).findById(other);
+            second.set(HostModel.TAKES_BACKUPS, true);
+            Models.get(HostModel.class).save(second);
+            assertThat(this.helpers()).as("step 7: it goes on").isNotBlank();
+            int known = this.connections().size();
             new InstanceService().stop(this.place);
-            assertThat(this.on("borg create $R::stopped ~/files").said()).as("step 7: why")
+            assertThat(this.helpers()).as("step 7: nothing writes there any more").isBlank();
+            this.settled(known + 1);
+            assertThat(this.outcomes().getLast()).as("step 7: cut short").isEqualTo("cut_off");
+            this.on("while kill -0 $(cat /tmp/pid) 2>/dev/null; do sleep 0.05; done", 0);
+            assertThat(this.on("ssh $SSH -p $P backup@127.0.0.1 borg </dev/null").said()).as("step 7: why")
                 .contains("This place is stopped in Hohenheim");
             new InstanceService().deploy(this.place);
 
             // 8. An emptied place is refused, for a new beginning too, and stays as it is.
-            run(List.of("docker", "run", "--rm", "--network", "none", "-v", folder + ":/place", "--entrypoint", "mv",
-                image, "/place/backups", "/place/away"));
+            this.inPlace(image, folder, "mv /place/backups /place/away");
             Ran again = this.on("borg init -e repokey $R");
             assertThat(again.code()).as("step 8: not begun again").isNotZero();
             assertThat(again.said()).as("step 8: why").contains("not where they were");
             assertThat(folder.resolve("backups")).as("step 8: nothing was made").doesNotExist();
+            this.inPlace(image, folder, "mv /place/away /place/backups");
 
-            // 9. Lost or stolen: its key is told so at once, and the page shows that it tried.
+            // 9. The account of whoever connected it closed: told so. Lost or stolen: the backup that arrives now is cut,
+            //    the next is told, and the page shows that it tried.
+            this.enabled(owner, false);
+            assertThat(this.on("ssh $SSH -p $P backup@127.0.0.1 borg </dev/null").said()).as("step 9: the account")
+                .contains("connected this computer is closed");
+            this.enabled(owner, true);
+            this.slow("more");
+            known = this.connections().size();
             ComputerBackups.disconnect(this.place);
+            this.settled(known + 1);
+            assertThat(this.outcomes().getLast()).as("step 9: cut short").isEqualTo("cut_off");
+            this.on("while kill -0 $(cat /tmp/pid) 2>/dev/null; do sleep 0.05; done", 0);
             assertThat(this.on("borg list $R").said()).as("step 9: why").contains("key was ended in Hohenheim");
             assertThat(this.page(app).arrived().getFirst().served()).as("step 9: seen").isFalse();
             assertThat(this.page(app).key()).as("step 9: no key opens it").isNull();
@@ -198,6 +240,9 @@ class ComputerBackupsLiveTest {
         } finally {
             run(List.of("docker", "rm", "-f", COMPUTER));
             FakeHostVolumes.uninstall();
+            if (other != null) {
+                HostFixtures.remove(other);
+            }
             server.set(HostModel.TAKES_BACKUPS, false);
             Models.get(HostModel.class).save(server);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, root);
@@ -249,6 +294,35 @@ class ComputerBackupsLiveTest {
             .get(BackupPlaceModel.HELD_BYTES);
     }
 
+    /** @return when the last finished backup arrived, null for none */
+    private @Nullable Instant lastBackup() {
+        return Models.get(BackupPlaceModel.class).find().where(BackupPlaceModel.INSTANCE_ID.eq(this.place)).first()
+            .get(BackupPlaceModel.LAST_BACKUP_AT);
+    }
+
+    /** @return what became of each connection, oldest first */
+    private @NonNull List<String> outcomes() {
+        return this.connections().stream().map(row -> row.get(BackupConnectionModel.OUTCOME)).toList();
+    }
+
+    /** Starts a backup of the computer that takes seconds (its process id in /tmp/pid), and waits until some arrived. */
+    private void slow(@NonNull String name) throws Exception {
+        this.on("rm -rf ~/.cache/borg/*/lock.*; held=$(du -sk /seen | cut -f1);"
+            + " setsid borg create --lock-wait 5 --upload-ratelimit 10000 $R::" + name + " ~/files >/tmp/said 2>&1 &"
+            + " echo $! > /tmp/pid; while [ $(du -sk /seen | cut -f1) -lt $((held + 1000)) ]; do sleep 0.05; done", 0);
+    }
+
+    private void enabled(@NonNull UUID account, boolean enabled) {
+        Models.get(UserModel.class).find().where(UserModel.ID.eq(account)).assign(UserModel.ENABLED, enabled)
+            .updateAll();
+    }
+
+    /** Moves something in the place itself, as the root its helpers are. */
+    private void inPlace(@NonNull String image, @NonNull Path folder, @NonNull String command) throws Exception {
+        assertThat(run(List.of("docker", "run", "--rm", "--network", "none", "-v", folder + ":/place", "--entrypoint",
+            "sh", image, "-c", command)).code()).as(command).isZero();
+    }
+
     /** @return the helper containers that serve the place now */
     private @NonNull String helpers() {
         try {
@@ -290,7 +364,10 @@ class ComputerBackupsLiveTest {
     }
 
     private @NonNull Ran on(@NonNull String script) throws Exception {
-        return run(List.of("docker", "exec", COMPUTER, "/bin/sh", "-c", script));
+        long began = System.nanoTime();
+        Ran ran = run(List.of("docker", "exec", COMPUTER, "/bin/sh", "-c", script));
+        System.out.println((System.nanoTime() - began) / 1_000_000 + " ms: " + script);
+        return ran;
     }
 
     private @NonNull Ran on(@NonNull String script, int code) throws Exception {

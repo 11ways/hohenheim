@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.backup.borg.BorgAhead;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.instance.ServerBackupsView;
@@ -138,7 +139,7 @@ public final class HostOverviewState {
             CmsRoutes.detail(panelSlug, HohenheimSlugs.HOSTS, serverId).toUrl(),
             on ? HohenheimMicrocopy.COMPUTER_BACKUPS.of("server_reach").withArg("address",
                 HohenheimSftp.doorAddress()) : null,
-            on ? ComputerBackups.heldOn(server) : null,
+            on ? BorgAhead.words(server) : null, on ? ComputerBackups.heldOn(server) : null,
             AppParts.madeFromOn(panelSlug, ComputerBackupsKind.ID, serverId, access).toUrl());
     }
 

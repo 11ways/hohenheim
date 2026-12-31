@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.backup.computers;
 
+import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.hohenheim.instance.ComputerPresence;
 import be.elevenways.hohenheim.HohenheimIds;
@@ -16,6 +17,7 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.KindListFact;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NothingRuntime;
@@ -34,6 +36,8 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -72,6 +76,11 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("presence"))
             .build());
 
+    /** What the list of computers shows of each beside what every app has (board FO304). */
+    static final KindListFact LAST_BACKUP = KindListFact.of(DateTimeField.builder().name("last_backup")
+        .label(HohenheimMicrocopy.COMPUTER_BACKUPS.of("last_backup")).build());
+    static final KindListFact SIZE = KindListFact.worded("backups_size", HohenheimMicrocopy.COMPUTER_BACKUPS.of("size"));
+
     /** @return how often the computer of these settings is on; one nobody answered it for is taken for a laptop */
     static @NonNull ComputerPresence presence(@NonNull Map<String, Object> settings) {
         ComputerPresence given = ComputerPresence.ofToken(RawValues.trimmed(settings.get(PRESENCE.getName())));
@@ -107,6 +116,12 @@ public final class ComputerBackupsKind implements InstanceKindHandler {
 
     @Override public @Nullable Microcopy leadNote(@NonNull Row place) {
         return ComputerBackups.notConnected(place.get(InstanceModel.ID));
+    }
+
+    @Override public @NonNull List<KindListFact> listFacts() { return List.of(LAST_BACKUP, SIZE); }
+
+    @Override public @NonNull Map<Integer, Map<String, Object>> listValues(@NonNull Collection<Integer> places) {
+        return ComputerBackups.listValues(places);
     }
 
     @Override public int defaultFootprintMb(@NonNull Map<String, Object> settings) { return 0; }

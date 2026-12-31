@@ -13,6 +13,7 @@ import be.elevenways.zenit.sftp.server.SftpSessionInfo;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.hohenheim.server.backup.borg.BorgAhead;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupDoor;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -92,6 +93,10 @@ public final class HohenheimSftp {
         installed = true;
         HostModel.SCHEMA.addBeforeValidateHook(HohenheimSftp::beforeServerWrite);
         HostModel.SCHEMA.addAfterSaveHook(context -> {
+            Row server = context.getRow();
+            if (context.getAttribute(BACKUPS_TOGGLED) != null && server != null && ComputerBackups.taken(server)) {
+                ServedFolders.afterCommit(() -> BorgAhead.on(server));
+            }
             if (context.getAttribute(TOGGLED) != null) {
                 ServedFolders.afterCommit(HohenheimSftp::follow);
             } else if (context.getAttribute(BACKUPS_TOGGLED) != null) {

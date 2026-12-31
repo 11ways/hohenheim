@@ -3,8 +3,11 @@ package be.elevenways.hohenheim.test.backup;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.BackupConnectionModel;
+import be.elevenways.hohenheim.model.BackupPlaceModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.backup.borg.BorgAhead;
+import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackups;
 import be.elevenways.hohenheim.server.backup.computers.ComputerBackupsKind;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
@@ -12,6 +15,7 @@ import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.Zenit;
@@ -52,7 +56,8 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, "127.0.0.1");
         HostFixtures.admitLocal();
         FakeHostVolumes.install();
-        try {
+        // An image of this process alone that no server has, so the switch has something to prepare.
+        try (BorgImage.Replacement absent = BorgImage.replaceReferenceForTesting("hohenheim-borg-pages:none")) {
             // 1. No server takes them: the form says so. The server's card is off, and one choice turns it on.
             this.open(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.PUT_ONLINE).toUrl()
                 + "?workload=" + ComputerBackupsKind.ID);
@@ -66,6 +71,14 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             card.getByRole(AriaRole.RADIO).first().click();
             page.locator("[data-server-backups='on']").waitFor();
             assertThat(HohenheimSftp.enabledPort()).as("step 1: the port is open").isNotNull();
+            // Borg is made ready there at once, not when the first computer comes. No build is let run here, so the card
+            // says that it could not be; ComputerBackupsLiveTest has a server where it is there.
+            Row taking = HohenheimSftp.localServer();
+            Poll.until("the first try to make Borg ready", Duration.ofSeconds(10), () -> BorgAhead.words(taking) != null
+                && BorgAhead.words(taking).toString().contains("server_not_prepared"));
+            this.open(serverPage);
+            assertThat(page.locator("[data-server-backups-borg]").textContent()).as("step 1: what the card says of it")
+                .contains("Borg could not be made ready here", "tries again in a few hours");
             this.shoot("server", page.locator("[data-server-backups]"));
 
             // 2. The form: the computer, how often it is on, how much, where it is kept, who sees it, the passphrase.
@@ -103,16 +116,21 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
 
             // 4. What arrived; nine days without another, and the page says so.
             int placeId = place.get(InstanceModel.ID);
-            Row arrived = Models.get(BackupConnectionModel.class).createEmptyRow();
-            arrived.set(BackupConnectionModel.INSTANCE_ID, placeId);
-            arrived.set(BackupConnectionModel.OUTCOME, BackupConnectionModel.Outcome.SERVED.token());
-            arrived.set(BackupConnectionModel.ADDRESS, "81.82.10.44");
-            arrived.set(BackupConnectionModel.BEGAN_AT, Now.instant().minus(Duration.ofDays(9).plusMinutes(26)));
-            arrived.set(BackupConnectionModel.ENDED_AT, Now.instant().minus(Duration.ofDays(9)));
-            arrived.set(BackupConnectionModel.EXIT_CODE, 0);
-            arrived.set(BackupConnectionModel.HELD_BYTES, 61_300_000_000L);
-            arrived.set(BackupConnectionModel.ADDED_BYTES, 61_300_000_000L);
-            Models.get(BackupConnectionModel.class).save(arrived);
+            Row arrived = Models.get(BackupPlaceModel.class).createEmptyRow();
+            arrived.set(BackupPlaceModel.INSTANCE_ID, placeId);
+            arrived.set(BackupPlaceModel.HELD_BYTES, 61_300_000_000L);
+            arrived.set(BackupPlaceModel.LAST_BACKUP_AT, Now.instant().minus(Duration.ofDays(9)));
+            Models.get(BackupPlaceModel.class).save(arrived);
+            Row connection = Models.get(BackupConnectionModel.class).createEmptyRow();
+            connection.set(BackupConnectionModel.INSTANCE_ID, placeId);
+            connection.set(BackupConnectionModel.OUTCOME, BackupConnectionModel.Outcome.SERVED.token());
+            connection.set(BackupConnectionModel.ADDRESS, "81.82.10.44");
+            connection.set(BackupConnectionModel.BEGAN_AT, Now.instant().minus(Duration.ofDays(9).plusMinutes(26)));
+            connection.set(BackupConnectionModel.ENDED_AT, Now.instant().minus(Duration.ofDays(9)));
+            connection.set(BackupConnectionModel.EXIT_CODE, 0);
+            connection.set(BackupConnectionModel.HELD_BYTES, 61_300_000_000L);
+            connection.set(BackupConnectionModel.ADDED_BYTES, 61_300_000_000L);
+            Models.get(BackupConnectionModel.class).save(connection);
             String placePage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, placeId,
                 RecordOverview.SLUG).toUrl();
             this.open(placePage);
@@ -131,7 +149,15 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("main a[href*='/admin/instances/']").allTextContents())
                 .as("step 4b: the computers, no other app").isNotEmpty()
                 .allSatisfy(name -> assertThat(name).contains("Jelle's ThinkPad"));
+            // What the kind says of each is a column there, and nowhere else; it has no address of its own to show.
+            assertThat(page.locator("main pl-table-header").textContent()).as("step 4b: its columns")
+                .contains("Last backup", "Size").doesNotContain("Address");
+            assertThat(page.locator("main pl-table-body").textContent()).as("step 4b: what they say")
+                .contains("61.3 GB of 250 GB").contains(Now.instant().minus(Duration.ofDays(9)).toString().substring(0, 8));
             this.shoot("list", null);
+            this.open(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.APPS).toUrl());
+            assertThat(page.locator("main pl-table-header").textContent()).as("step 4b: every app, its own columns alone")
+                .contains("Address").doesNotContain("Last backup");
 
             // 4c. The same pages for a Dutch reader.
             page.setExtraHTTPHeaders(Map.of("Accept-Language", "nl"));

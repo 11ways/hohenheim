@@ -21,7 +21,7 @@ import java.util.Map;
  * One connection of a computer that backs up here, as Hohenheim saw it: when, from where, what arrived.
  *
  * AIDEV-NOTE: what could not be measured stays null, never zero, and Borg's own exit code says only that its side ended
- * well: whether the computer finished its backup is the computer's to say.
+ * well. What was served is what Borg closed; whether the computer backed up all it meant to is the computer's to say.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -68,10 +68,13 @@ public class BackupConnectionModel extends Model {
     /** What came of a connection. */
     public enum Outcome {
 
-        /** Borg answered it. */
+        /** Borg answered it, and what the computer wrote was closed by Borg itself, or could not be read. */
         SERVED("served"),
 
-        /** Borg answered it, and the computer was gone, or was cut short, before it had said everything. */
+        /** Borg answered it and the place is as it was: a list, a check of the computer's, its first beginning. */
+        LOOKED("looked"),
+
+        /** Borg answered it, and what the computer sent was never finished: it was gone, killed or cut short. */
         CUT_OFF("cut_off"),
 
         /** It was turned away in words, the place unchanged. */

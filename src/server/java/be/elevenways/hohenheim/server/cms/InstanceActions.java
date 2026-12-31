@@ -421,6 +421,7 @@ final class InstanceActions {
                 (request, done) -> CmsActionResult.refreshWithToast(
                     HohenheimMicrocopy.COMPUTER_BACKUPS.of("disconnected_toast")))
             // On its page the place's own cards hold it (board FO304).
+            .style(ActionStyle.OUTLINE)
             .inlineOnRecord(false)
             .inlineInRow(false)
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.COMPUTER_BACKUPS.of("lost_or_stolen"),

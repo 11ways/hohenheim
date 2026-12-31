@@ -124,7 +124,7 @@ public final class BorgImage {
 
     /**
      * @return whether the server's Docker holds the image now
-     * @throws IOException when the server runs no Docker Hohenheim reaches
+     * @throws IOException when the server runs no Docker Hohenheim reaches now: whether it is there is not known
      */
     public static boolean present(@NonNull String serverName) throws IOException {
         return present(BorgHelper.dockerOf(serverName), reference());
@@ -242,12 +242,15 @@ public final class BorgImage {
         }
     }
 
-    private static boolean present(@NonNull DockerClient docker, @NonNull String reference) {
+    private static boolean present(@NonNull DockerClient docker, @NonNull String reference) throws IOException {
         try {
             docker.inspectImage(reference);
             return true;
-        } catch (IOException absent) {
-            return false;
+        } catch (DockerClient.ApiException answered) {
+            if (answered.isNotFound()) {
+                return false;
+            }
+            throw answered;
         }
     }
 }

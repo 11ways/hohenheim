@@ -29288,6 +29288,8 @@
   "server_drive": {"text": "Nieuwe plaatsen komen op {$area}, elk volledig op één schijf: {$free :bytes base=decimal} vrij op die met de meeste plaats.", "scope": "computer_backups"},
   "server_area_unknown": {"text": "Nieuwe plaatsen komen op de opslagruimte {$area}. Hoeveel er vrij is, kon niet worden gemeten.", "scope": "computer_backups"},
   "server_reach": {"text": "Computers bereiken hem op {$address}.", "scope": "computer_backups"},
+  "server_preparing": {"text": "Borg wordt hier klaargemaakt; dat duurt ongeveer {$minutes} minuten. Een computer die eerder verbindt, wacht erop.", "scope": "computer_backups"},
+  "server_not_prepared": {"text": "Borg kon hier niet worden klaargemaakt: {$reason} Hohenheim probeert het over enkele uren opnieuw, en wanneer een computer verbindt.", "scope": "computer_backups"},
   "server_holds": {"text": ".match {$count :integer}\none {{1 computer, {$bytes :bytes base=decimal}.}}\n* {{{$count :integer} computers, {$bytes :bytes base=decimal}.}}", "scope": "computer_backups"},
   "change": {"text": "Wijzigen", "scope": "computer_backups"},
   "show_them": {"text": "Tonen", "scope": "computer_backups"},

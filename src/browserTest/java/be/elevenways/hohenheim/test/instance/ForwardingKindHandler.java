@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.instance.GitSourceLane;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.KindListFact;
 import be.elevenways.hohenheim.server.instance.SnapshotPause;
 import be.elevenways.hohenheim.server.instance.HostPreparation;
 import be.elevenways.hohenheim.server.instance.ImportedSettings;
@@ -27,6 +28,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -79,6 +81,15 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     @Override public boolean tenantAuthored() { return this.real.tenantAuthored(); }
     @Override public @NonNull WorkloadIsolation isolation() { return this.real.isolation(); }
     @Override public boolean releaseManaged() { return this.real.releaseManaged(); }
+    @Override public boolean runsNothing() { return this.real.runsNothing(); }
+    @Override public @Nullable Microcopy leadNote(@NonNull Row instance) { return this.real.leadNote(instance); }
+    @Override public @NonNull List<KindListFact> listFacts() { return this.real.listFacts(); }
+
+    @Override
+    public @NonNull Map<Integer, Map<String, Object>> listValues(@NonNull Collection<Integer> apps) {
+        return this.real.listValues(apps);
+    }
+
     @Override public @NonNull GitSourceLane gitSourceLane() { return this.real.gitSourceLane(); }
     @Override public @NonNull Map<String, Object> releaseSettings() { return this.real.releaseSettings(); }
     @Override public boolean deploysSource(@NonNull Row instance) { return this.real.deploysSource(instance); }

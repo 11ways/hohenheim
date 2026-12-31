@@ -29288,6 +29288,8 @@
   "server_drive": {"text": "New places go to {$area}, each whole on one drive: {$free :bytes base=decimal} free on the one with the most room.", "scope": "computer_backups"},
   "server_area_unknown": {"text": "New places go to its area {$area}. How much is free could not be measured.", "scope": "computer_backups"},
   "server_reach": {"text": "Computers reach it at {$address}.", "scope": "computer_backups"},
+  "server_preparing": {"text": "Borg is being made ready here, which takes about {$minutes} minutes. A computer that connects before that waits for it.", "scope": "computer_backups"},
+  "server_not_prepared": {"text": "Borg could not be made ready here: {$reason} Hohenheim tries again in a few hours, and when a computer connects.", "scope": "computer_backups"},
   "server_holds": {"text": ".match {$count :integer}\none {{1 computer, {$bytes :bytes base=decimal}.}}\n* {{{$count :integer} computers, {$bytes :bytes base=decimal}.}}", "scope": "computer_backups"},
   "change": {"text": "Change", "scope": "computer_backups"},
   "show_them": {"text": "Show them", "scope": "computer_backups"},

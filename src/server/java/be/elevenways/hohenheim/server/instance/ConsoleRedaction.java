@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.server.database.DatabaseEnvInjection;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
@@ -371,6 +372,9 @@ public final class ConsoleRedaction {
             }
         } else if (RuntimeImageModel.MODEL_ID.equals(model)) {
             required(Models.get(RuntimeImageModel.class), model, ownerId);
+        } else if (HostModel.MODEL_ID.equals(model)) {
+            // An image of Hohenheim's own, built on a server for the server itself (BorgImage).
+            collectFields(into, refused, required(Models.get(HostModel.class), model, ownerId), HostModel.SCHEMA);
         } else if (StackModel.MODEL_ID.equals(model)) {
             collectFields(into, refused, required(Models.get(StackModel.class), model, ownerId), StackModel.SCHEMA);
             for (Row service : Models.get(StackServiceModel.class).findByStackId(ownerId)) {
