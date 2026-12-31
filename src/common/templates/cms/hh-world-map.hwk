@@ -621,7 +621,7 @@
             }
 
             .hh-map-country {
-                grid-template-columns: minmax(0, 7.8em) minmax(0, 1fr) 3em;
+                grid-template-columns: minmax(0, 9em) minmax(0, 1fr) 3em;
                 font-size: 1.18em;
             }
 

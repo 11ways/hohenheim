@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.hohenheim.server.DataDirectory;
+import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.net.IpRangeSet;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -24,7 +25,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -59,7 +59,7 @@ public final class VisitorCountries {
     }, () -> DataDirectory.resolve("countries").resolve("every-country.txt"));
 
     private final Source source;
-    private final AtomicBoolean reading = new AtomicBoolean();
+    private final JobRunner lane = JobRunner.createDaemonSerial("visitor-countries");
     private volatile @Nullable CountryTable table;
     private volatile @Nullable Instant readAt;
     private final Supplier<Path> file;
@@ -85,21 +85,29 @@ public final class VisitorCountries {
         return this.table != null;
     }
 
-    /** Reads the countries in the background when they are a day old or not here; one reading at a time. */
+    /** Reads the countries in the background when they are a day old or not here; one reading after another. */
     public void refresh() {
-        if (!this.isDue() || !this.reading.compareAndSet(false, true)) {
-            return;
-        }
-        JobRunner.createDaemonSerial("visitor-countries").runAsync(() -> {
-            try {
+        if (this.isDue()) {
+            this.lane.runAsync(() -> {
                 this.readKept();
                 if (this.isDue()) {
                     this.read();
                 }
-            } finally {
-                this.reading.set(false);
-            }
-        });
+            });
+        }
+    }
+
+    /**
+     * Reads what no round could read before the spam service answered: these countries and those of {@link CountryGate}.
+     *
+     * AIDEV-NOTE: the round of the start (SecuritySweep) runs before the connection stands and the next one is up to
+     * an hour away, so the connection asks for it itself, each time it is made.
+     */
+    public static void serviceAnswers() {
+        if (HohenheimRoles.enabled(HohenheimRoles.Role.FIREWALL)) {
+            INSTANCE.refresh();
+            CountryGate.INSTANCE.readMissing();
+        }
     }
 
     private boolean isDue() {

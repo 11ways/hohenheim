@@ -229,6 +229,10 @@ class WorldMapJourneyTest extends HohenheimTestBase {
                 .as("step 6: the country's code").contains("US").contains("/.env");
             assertThat(page.locator("[data-hh-map-attacks] [data-country=PK]").textContent())
                 .as("step 6: a page opened later knows the ten minutes before it").contains("1 banned");
+            Object cut = page.locator("[data-hh-map-attacks] .hh-map-name").first().evaluate("name => {"
+                + " const was = name.textContent; name.textContent = 'Unknown country';"
+                + " const cut = name.scrollWidth > name.clientWidth; name.textContent = was; return cut; }");
+            assertThat(cut).as("step 6: a long name has room").isEqualTo(false);
             assertThat(page.content()).as("step 6: never an address").doesNotContain(VISITOR).doesNotContain(SCANNER);
             page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/world-map-tv.png")));
 

@@ -674,7 +674,8 @@ starts kept to whoever adds it. `ServerSight` is the one decision, `ServerPeople
 Anyone else finds nothing of a kept server on the master, administrators included:
 
 - no row, count, filter, move target, alert, run or history line has it, and its page, codes and tools answer as for a
-  server that does not exist. A saved list that picks it lists nothing;
+  server that does not exist. A saved list that picks it lists nothing. Nor is anything that was sent about it, to
+  whomever, in the log of deliveries (`ServerSight.keepHistory`, which zenit-delivery's lists follow);
 - where words must mention it, they say "another server", to a person and to another linked server alike, also after it
   is removed. A linked server is told the name of no other one, nor where a kept one answers: only bare addresses never
   to ban (`spared` in the minute's status), without a word of whose they are;
@@ -695,6 +696,9 @@ What it does not hide:
 - the one refusal about an account ("... or by somebody who may see as much as they do") hints that something is kept.
   Accepted;
 - an app that moves from or to a kept server takes its address with it, and an address says which machine answers;
+- the access log and the traffic report of the panel's own address: they count the calls of every link by address and
+  path, one of `/api/cluster/status` a minute, without a word of whose they are. The report keeps totals alone, so one
+  visitor cannot be taken out of them for one reader;
 - what a server itself reports to a spam service it shares with others: it stands there under its own name, for whoever
   may open that spam service, until `security.reports_name_this_server` is off on that server. Keeping it changes no
   setting of it.

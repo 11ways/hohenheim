@@ -74,7 +74,7 @@ public enum NotificationEvents {
      * An app moved to another server of the cluster, and a person must still change where some of its addresses
      * point: their zone is on no name server of the cluster, or their alias names a server the master has no name of.
      */
-    APP_MOVE_ADDRESSES("app_move_addresses"),
+    APP_MOVE_ADDRESSES("app_move_addresses", true),
     /**
      * The control-plane database holds rows that violate its declared foreign keys
      * (HohenheimDatabase's boot check); writes touching them fail until repaired.
@@ -85,13 +85,13 @@ public enum NotificationEvents {
     /** SiteOutages raises this when an alerted app's site answered two sweeps in a row again. */
     SITE_RECOVERED("site_recovered"),
     /** LinkedServers raises this ONCE per run of failed calls, when a linked server stops answering. */
-    LINKED_SERVER_DOWN("linked_server_down"),
+    LINKED_SERVER_DOWN("linked_server_down", true),
     /** LinkedServers raises this when a linked server that stopped answering answers again. */
-    LINKED_SERVER_RECOVERED("linked_server_recovered"),
+    LINKED_SERVER_RECOVERED("linked_server_recovered", true),
     /** ClusterRecords raises this ONCE per link, when a managed server's database was restored to an earlier state. */
-    LINKED_SERVER_RESTORED("linked_server_restored"),
+    LINKED_SERVER_RESTORED("linked_server_restored", true),
     /** ServerPeople tells everybody who saw or sees a linked server that who sees it changed; no channel hears it. */
-    LINKED_SERVER_PEOPLE("linked_server_people"),
+    LINKED_SERVER_PEOPLE("linked_server_people", true),
     /** SiteFiles raises this when a site deleted for good could not have all its files removed from its storage. */
     SITE_FILES_LEFTOVER("site_files_leftover"),
     /** HostStorage raises this ONCE when a host's pool, array or filesystem becomes degraded or faulted. */
@@ -203,12 +203,30 @@ public enum NotificationEvents {
 
     private final String token;
 
+    private final boolean aboutLinkedServers;
+
     /** The operations of a schedule step whose failing alert a channel taking this event hears too. */
     private final List<Identifier> stepOperations;
 
     NotificationEvents(String token, Identifier... stepOperations) {
         this.token = token;
+        this.aboutLinkedServers = false;
         this.stepOperations = List.of(stepOperations);
+    }
+
+    NotificationEvents(String token, boolean aboutLinkedServers) {
+        this.token = token;
+        this.aboutLinkedServers = aboutLinkedServers;
+        this.stepOperations = List.of();
+    }
+
+    /**
+     * @return whether the event itself tells that there is a linked server, so what is left of its alert once its
+     *         words are gone is still not for a reader some linked server is kept from (ServerSight); every event sent
+     *         through {@code Alerts.trySendOf} is one
+     */
+    public boolean aboutLinkedServers() {
+        return this.aboutLinkedServers;
     }
 
     /** The stored subscription token, and the key the alert notification is identified by. */

@@ -1299,6 +1299,13 @@ public class InstanceModel extends Model {
     private static final List<Field<?, ?>> ALERT_STAMPS = List.of(BACKUP_OVERDUE_AT);
 
     /**
+     * What a move between servers of the cluster stamps, as {@link #MIGRATE_TARGET_ID} for a host migration: its run
+     * tells it. Recorded, {@link #MOVE_TO_NAME} would name a server kept to chosen people to every reader of the app.
+     */
+    private static final List<Field<?, ?>> MOVE_STAMPS = List.of(MOVE_TO, MOVE_TO_NAME, MOVE_RESTART, MOVE_FROM,
+        MOVED_FROM);
+
+    /**
      * Values are captured, an app's configuration changes included, and {@link #RECORDED_OPERATION_STATE} with them;
      * a cause or correction is recorded as its own fact.
      *
@@ -1312,8 +1319,8 @@ public class InstanceModel extends Model {
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().values()
         // The other operation-owned stamps were never recorded: the old code wrote them only through
         // InstanceOperationGuard's hook-free fenced updateAll.
-        .except(Stream.concat(Stream.concat(Stream.concat(DISK_OBSERVATIONS.stream(), RESERVATION_STAMPS.stream()),
-                ALERT_STAMPS.stream()),
+        .except(Stream.concat(Stream.concat(Stream.concat(Stream.concat(DISK_OBSERVATIONS.stream(),
+                RESERVATION_STAMPS.stream()), ALERT_STAMPS.stream()), MOVE_STAMPS.stream()),
                 OPERATION_OWNED.stream().filter(field -> !RECORDED_OPERATION_STATE.contains(field)))
             .toArray(Field<?, ?>[]::new))
         .foldingSessionsWithin(SESSION_QUIET));

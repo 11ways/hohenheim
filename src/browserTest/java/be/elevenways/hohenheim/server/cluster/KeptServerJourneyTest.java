@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.server.auth.ProteusSignIn;
+import be.elevenways.hohenheim.server.cms.HohenheimPanel;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -50,6 +51,7 @@ import be.elevenways.zenit.auth.server.remote.RemoteAccountPolicy;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelEntry;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
@@ -58,6 +60,8 @@ import be.elevenways.zenit.cms.common.schema.FilterState;
 import be.elevenways.zenit.cms.common.schema.TableView;
 import be.elevenways.zenit.cms.server.view.TableViews;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.data.RecordSource;
+import be.elevenways.zenit.common.data.RecordSourceRegistry;
 import be.elevenways.zenit.common.data.view.SavedView;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationRunModel;
@@ -70,6 +74,7 @@ import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
 import be.elevenways.zenit.common.orm.history.ActionModel;
 import be.elevenways.zenit.common.orm.history.ChangeModel;
 import be.elevenways.zenit.common.orm.history.History;
+import be.elevenways.zenit.common.orm.history.HistoryEntry;
 import be.elevenways.zenit.common.orm.history.HistoryText;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -82,6 +87,7 @@ import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.CredentialPresets;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.delivery.server.DeliveryModel;
 import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.notifications.server.NotificationInboxOwners;
 import be.elevenways.zenit.server.merge.AccountReferences;
@@ -335,13 +341,19 @@ class KeptServerJourneyTest {
         int appId = FixtureRows.application(this.cleanUp, "ledger");
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
             .assign(InstanceModel.MOVE_TO, setBy.getFirst()).assign(InstanceModel.MOVE_TO_NAME, NAME)
-            .bypassBehaviours().updateAll();
+            .updateAll();
         Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(appId));
         as(this.first, () -> assertThat(said(MoveWork.refusal(app))).as("step 9: refused").contains(NAME));
         as(this.second, () -> assertThat(said(MoveWork.refusal(app))).as("step 9: refused, no name")
             .contains("another server").doesNotContain(NAME));
         assertThat(tab(this.otherId, HohenheimSlugs.INSTANCES, appId, RecordOverview.SLUG).body())
             .as("step 9: its page").contains("ledger").doesNotContain(NAME);
+        // What its move stamps on it is not in its history, for nobody.
+        List<HistoryEntry> ofApp = History.ofRecord(Models.get(InstanceModel.class), appId, this.first, null, 20)
+            .entries();
+        assertThat(ofApp).as("step 9: its history").isNotEmpty();
+        assertThat(ofApp.toString()).as("step 9: its history names no server").doesNotContain(NAME)
+            .doesNotContain(setBy.getFirst());
         long run = movedThere(appId);
         for (AccessContext reader : List.of(this.first, this.second)) {
             String words = wordsOf(run, reader);
@@ -444,6 +456,84 @@ class KeptServerJourneyTest {
         assertThat(names(ServerSight.shown(this.second))).as("step 10b: gone again").doesNotContain(NAME);
         assertThat(inboxOf(this.otherId)).as("step 10b: the alert taken back, both changes told")
             .isEqualTo(inbox + 2);
+
+        // 10c. The log of what was sent: a delivery about the server, or naming it in a copy to a channel, is in no
+        //      list, count, page, code or history of the other's, whoever it went to; any other delivery is.
+        List<Integer> before10c = deliveriesNaming(id);
+        assertThat(before10c).as("step 10c: to both").hasSizeGreaterThan(4);
+        Alerts.send(NotificationEvents.SITE_DOWN, Alerts.INSTALLATION, Microcopy.literal("A site is down, says "
+            + NAME), null);
+        List<Integer> about = deliveriesNaming(id);
+        assertThat(about).as("step 10c: by name alone").hasSizeGreaterThan(before10c.size());
+        Alerts.send(NotificationEvents.DISK_FULL, Alerts.INSTALLATION, Microcopy.literal("A full disk"), null);
+        // One whose content is no longer kept still says that there is a linked server.
+        assertThat(Models.get(DeliveryModel.class).find().where(DeliveryModel.ID.in(before10c))
+            .and(DeliveryModel.NOTIFICATION_KEY.eq("hohenheim:linked_server_down"))
+            .assign(DeliveryModel.PAYLOAD, "{}").assign(DeliveryModel.CONTENT_REMOVED_AT, Now.instant()).updateAll())
+            .as("step 10c: content removed").isPositive();
+        AccessContext firstNow = AccessContext.detached(new UserPrincipal(this.keeper, "Test Admin"));
+        AccessContext secondNow = AccessContext.detached(new UserPrincipal(this.otherId, "Other administrator"));
+        List<RecordSource<?>> logs = RecordSourceRegistry.INSTANCE.all().stream()
+            .filter(source -> source.modelId().equals(DeliveryModel.MODEL_ID)).toList();
+        assertThat(logs).as("step 10c: the sources of deliveries").isNotEmpty();
+        for (RecordSource<?> log : logs) {
+            assertThat(log.existingIds(about, firstNow)).as("step 10c: %s, to its person", log.id())
+                .containsExactlyInAnyOrderElementsOf(about);
+            assertThat(log.existingIds(about, secondNow)).as("step 10c: %s, to the other", log.id()).isEmpty();
+        }
+        int lists = 0;
+        for (Panel panel : PanelRegistry.all()) {
+            for (PanelEntry log : panel.entries()) {
+                if (!DeliveryModel.MODEL_ID.equals(log.id())) {
+                    continue;
+                }
+                lists++;
+                assertThat(read(this.keeper, "/" + log.slug())).as("step 10c: its person's list")
+                    .contains("linked_server_down").contains("disk_full");
+                assertThat(read(this.otherId, "/" + log.slug())).as("step 10c: the other's list")
+                    .contains("disk_full").doesNotContain("linked_server").doesNotContain(NAME);
+                int nobodys = tab(this.otherId, log.slug(), 99_999_999, RecordOverview.SLUG).statusCode();
+                for (int delivery : about) {
+                    assertThat(tab(this.keeper, log.slug(), delivery, RecordOverview.SLUG).statusCode())
+                        .as("step 10c: its page").isEqualTo(200);
+                    for (String tab : List.of(RecordOverview.SLUG, "history")) {
+                        assertThat(tab(this.otherId, log.slug(), delivery, tab).statusCode())
+                            .as("step 10c: no page, %s", tab).isEqualTo(nobodys).isNotEqualTo(200);
+                    }
+                }
+                String retry = CmsRoutes.invoke(panel.slug(), log.slug(),
+                    HohenheimPanel.deliveryAdmin().retryDelivery().id()).toUrl() + "?ids=";
+                assertThat(ClusterJourneys.pressed(this.otherId, APP.port(), retry + about.getFirst()).statusCode())
+                    .as("step 10c: nothing to send again").isEqualTo(ClusterJourneys.pressed(this.otherId, APP.port(),
+                        retry + 99_999_999).statusCode()).isNotEqualTo(200);
+            }
+        }
+        assertThat(lists).as("step 10c: the lists of deliveries").isPositive();
+        assertThat(mine.call("list", Map.of("kind", "delivery")).text()).as("step 10c: a tool, to its person")
+            .contains("linked_server_people").contains("disk_full");
+        assertThat(theirs.call("list", Map.of("kind", "delivery")).text()).as("step 10c: a tool, to the other")
+            .contains("disk_full").doesNotContain("linked_server");
+        String nd = RecordCodes.codeUnjudged(DeliveryModel.MODEL_ID, String.valueOf(about.getFirst()));
+        for (String tool : List.of("read", "history", "delivery_retry")) {
+            assertThat(theirs.call(tool, Map.of("code", nd)).text().replace(nd, "ND99999999"))
+                .as("step 10c: %s, as an unknown code", tool)
+                .isEqualTo(theirs.call(tool, Map.of("code", "ND99999999")).text());
+        }
+        // Nor does the installation-wide log tell of them, or of the inbox items they became.
+        List<String> items = Models.get(NotificationInboxModel.class).find()
+            .where(NotificationInboxModel.TITLE.contains(NAME)).all().stream()
+            .map(item -> String.valueOf((Object) item.get(NotificationInboxModel.ID))).toList();
+        for (Map.Entry<Identifier, List<String>> sent : Map.of(DeliveryModel.MODEL_ID,
+                about.stream().map(String::valueOf).toList(), NotificationInboxModel.MODEL_ID, items).entrySet()) {
+            Criteria sending = Criteria.and(ChangeModel.MODEL.eq(sent.getKey().toString()),
+                ChangeModel.RECORD_ID.in(sent.getValue()));
+            assertThat(changes(sending)).as("step 10c: %s is on record", sent.getKey()).isPositive();
+            List<String> acts = Models.get(ChangeModel.class).find().where(sending).all().stream()
+                .map(change -> change.get(ChangeModel.ACTION_ID)).distinct().toList();
+            assertThat(Models.get(ActionModel.class).find().where(ActionModel.ID.in(acts))
+                .and(Objects.requireNonNull(History.notWithheld(secondNow))).count())
+                .as("step 10c: %s is told to nobody else", sent.getKey()).isZero();
+        }
 
         // 11. Another server this one manages is never told its name, which this server itself still knows: not when
         //     it asks for a Git connection of it, nor when an app moves from there to it.
@@ -742,6 +832,13 @@ class KeptServerJourneyTest {
     private static long inboxOf(UUID account) {
         return Models.get(NotificationInboxModel.class).find()
             .where(NotificationInboxModel.RECIPIENT.contains(account.toString())).count();
+    }
+
+    /** @return the ids of the deliveries that hold the server's id or its name, whoever they went to */
+    private static List<Integer> deliveriesNaming(UUID server) {
+        return Models.get(DeliveryModel.class).find().noCache().where(Criteria.or(
+                DeliveryModel.PAYLOAD.icontains(server.toString()), DeliveryModel.PAYLOAD.icontains(NAME))).all()
+            .stream().map(delivery -> delivery.get(DeliveryModel.ID)).toList();
     }
 
     private static String said(Microcopy words) {

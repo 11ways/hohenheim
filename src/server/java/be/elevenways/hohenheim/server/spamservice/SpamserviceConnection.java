@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.hohenheim.model.SpamserviceUse;
 import be.elevenways.hohenheim.server.security.SecurityReportEnv;
 import be.elevenways.hohenheim.server.security.SharedReports;
+import be.elevenways.hohenheim.server.security.VisitorCountries;
 import be.elevenways.protoblast.common.http.HttpMethod;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.common.thread.JobRunner;
@@ -506,6 +507,7 @@ public final class SpamserviceConnection {
             }
         }
         SecurityReportEnv.reconcilePersistedReporters();
+        VisitorCountries.serviceAnswers();
     }
 
     /**

@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.KeptServerNameModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
@@ -14,17 +15,24 @@ import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.server.GrantableModel;
 import be.elevenways.zenit.auth.server.OwnedGrants;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.history.HistoryAudiences;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
+import be.elevenways.zenit.common.orm.query.criteria.IContainsCriteria;
+import be.elevenways.zenit.common.orm.query.criteria.StartsWithCriteria;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.StandIn;
+import be.elevenways.zenit.delivery.server.DeliveryModel;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -68,12 +76,94 @@ public final class ServerSight {
     public static final Identifier ROW = HohenheimIds.id("linked_server_row");
 
     /**
-     * Declares who is told what happened to a linked server: whom it is shown, the installation-wide log included.
+     * What stands before a name in a stored message, its first word aside. What follows the name is not asked, so a
+     * longer word that begins like it is kept back too; a colon is left out, since every alert's key holds "hohenheim:".
+     */
+    private static final List<String> BEFORE_A_NAME = List.of(" ", "(", "[", "'", "“", "„", "\"", "\n", "\\n");
+
+    /**
+     * Declares who is told what happened to a linked server and what was sent about one: whom it is shown, the
+     * installation-wide log and the log of deliveries included.
      *
      * AIDEV-NOTE: once a server is removed nobody is told its history: whom it was kept to went with it.
      */
     public static void keepHistory() {
         HistoryAudiences.register(LinkedServerModel.MODEL_ID, ServerSight::told, ROW);
+        // Every list, page and code of deliveries follows this one too (zenit-delivery's DeliverySources.TOLD).
+        HistoryAudiences.register(DeliveryModel.MODEL_ID, ServerSight::deliveriesTold);
+        // Each reader's own inbox is theirs (Alerts.takeBackOf); this is what the log says of everybody's.
+        HistoryAudiences.register(NotificationInboxModel.MODEL_ID, ServerSight::itemsTold);
+    }
+
+    /**
+     * AIDEV-NOTE: a delivery names no record in a column, so its content is searched, as DeliveryRetention.forget
+     * does: for the id every alert about a server carries in its repeat key, and for the name, which a copy to a
+     * channel and an alert beside a server hold alone. Once its content is removed only its event is left, so one
+     * that is about linked servers is then told to nobody some server is kept from (unknown is closed).
+     */
+    private static @NonNull Criteria deliveriesTold(@NonNull AccessContext reader) {
+        Hidden hidden = hiddenFrom(reader);
+        if (hidden.isNothing()) {
+            return HistoryAudiences.EVERY_RECORD;
+        }
+        List<Criteria> kept = new ArrayList<>();
+        for (String id : hidden.ids()) {
+            kept.add(DeliveryModel.PAYLOAD.icontains(id));
+        }
+        for (String name : hidden.names()) {
+            String quoted = Zenit.DRY.toJson(name);
+            for (String before : BEFORE_A_NAME) {
+                kept.add(DeliveryModel.PAYLOAD.icontains(before + quoted.substring(1, quoted.length() - 1)));
+            }
+        }
+        kept.add(Criteria.and(DeliveryModel.CONTENT_REMOVED_AT.isNotNull(), DeliveryModel.NOTIFICATION_KEY.in(
+            Arrays.stream(NotificationEvents.values()).filter(NotificationEvents::aboutLinkedServers)
+                .map(event -> HohenheimIds.id(event.token()).toString()).toList())));
+        return Criteria.not(Criteria.anyOf(kept));
+    }
+
+    /** {@link #deliveriesTold} for the inbox items those deliveries became. */
+    private static @NonNull Criteria itemsTold(@NonNull AccessContext reader) {
+        Hidden hidden = hiddenFrom(reader);
+        if (hidden.isNothing()) {
+            return HistoryAudiences.EVERY_RECORD;
+        }
+        List<Criteria> kept = new ArrayList<>();
+        for (String id : hidden.ids()) {
+            kept.add(NotificationInboxModel.REPEAT_KEY.icontains(id));
+        }
+        for (String name : hidden.names()) {
+            for (Field<String, String> words : List.<Field<String, String>>of(NotificationInboxModel.TITLE,
+                    NotificationInboxModel.BODY)) {
+                kept.add(new StartsWithCriteria<>(words, name));
+                BEFORE_A_NAME.forEach(before -> kept.add(new IContainsCriteria<>(words, before + name)));
+            }
+        }
+        return Criteria.not(Criteria.anyOf(kept));
+    }
+
+    /** What stored words may hold of the servers a reader is not shown: their ids, and names no shown server has. */
+    private record Hidden(@NonNull List<String> ids, @NonNull Set<String> names) {
+
+        boolean isNothing() {
+            return this.ids.isEmpty() && this.names.isEmpty();
+        }
+    }
+
+    private static @NonNull Hidden hiddenFrom(@NonNull AccessContext reader) {
+        List<Row> shown = shown(reader);
+        Set<UUID> known = new HashSet<>();
+        shown.forEach(server -> known.add(server.get(LinkedServerModel.ID)));
+        return new Hidden(LinkedServers.all().stream().map(server -> server.get(LinkedServerModel.ID))
+            .filter(id -> !known.contains(id)).map(UUID::toString).toList(), hiddenNames(shown));
+    }
+
+    /** @return every name kept from a reader shown these servers: those of the others, and of kept ones since removed */
+    private static @NonNull Set<String> hiddenNames(@NonNull List<Row> shown) {
+        Set<String> hidden = removedNames();
+        shown.forEach(server -> hidden.remove(server.get(LinkedServerModel.NAME)));
+        hidden.addAll(namesBut(shown));
+        return hidden;
     }
 
     private static @NonNull Criteria told(@NonNull AccessContext reader) {
@@ -227,11 +317,8 @@ public final class ServerSight {
      * server's name as plain text. A name the reader is shown on a server linked now is never withheld.
      */
     public static @NonNull UnaryOperator<Microcopy> wordsTold(@NonNull AccessContext reader) {
-        Set<String> hidden = removedNames();
+        Set<String> hidden = hiddenNames(shown(reader));
         hidden.add(UNNAMED);
-        List<Row> shown = shown(reader);
-        shown.forEach(server -> hidden.remove(server.get(LinkedServerModel.NAME)));
-        hidden.addAll(namesBut(shown));
         return naming(hidden);
     }
 

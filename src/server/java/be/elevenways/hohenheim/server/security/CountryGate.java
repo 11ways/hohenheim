@@ -368,10 +368,7 @@ public final class CountryGate {
     public synchronized void refresh() {
         try {
             this.readKept();
-            Set<String> codes = new TreeSet<>(this.forSites);
-            for (CountryRules.Rule rule : CountryRules.Rule.values()) {
-                codes.addAll(namedBy(rule));
-            }
+            Set<String> codes = this.needed();
             if (!codes.isEmpty() && (this.lacks(codes) || this.isDayOld())) {
                 this.fetch(codes);
             }
@@ -379,6 +376,30 @@ public final class CountryGate {
             this.count();
         } catch (RuntimeException failure) {
             Blast.log("COUNTRIES: the round failed -", failure.getMessage());
+        }
+    }
+
+    /** @return the countries a rule or a website refuses, or lets in alone */
+    private @NonNull Set<String> needed() {
+        Set<String> codes = new TreeSet<>(this.forSites);
+        for (CountryRules.Rule rule : CountryRules.Rule.values()) {
+            codes.addAll(namedBy(rule));
+        }
+        return codes;
+    }
+
+    /** Has a round of {@link #refresh} in the background where a country that is needed was never read. */
+    void readMissing() {
+        if (!this.needed().isEmpty()) {
+            BanService.inBackground("country-networks", this::refreshWhereMissing,
+                "COUNTRIES: they could not be read once the spam service answered -");
+        }
+    }
+
+    private synchronized void refreshWhereMissing() {
+        this.readKept();
+        if (this.lacks(this.needed())) {
+            this.refresh();
         }
     }
 

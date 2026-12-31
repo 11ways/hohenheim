@@ -1,13 +1,17 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -15,11 +19,13 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Who reads every linked server, or what this server keeps of one, without asking who is looking.
+ * Who reads every linked server, or what this server keeps of one or sent about one, without asking who is looking.
  *
  * AIDEV-NOTE: a red here means a new such read. One that draws, counts or names a server for a person asks
- * {@code ServerSight} (or {@code ClusterLists.servers()}, or core's {@code HeldRows}) instead; only the link's own
- * machinery, or a read whose rows are then judged by one of those, is added below with its count and its reason.
+ * {@code ServerSight} (or {@code ClusterLists.servers()}, or core's {@code HeldRows}) instead, and one that lists what
+ * was sent reads zenit-delivery's sources or carries {@code DeliverySources.TOLD}, which ServerSight answers; only the
+ * link's own machinery, or a read whose rows are then judged by one of those, is added below with its count and its
+ * reason.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -31,7 +37,13 @@ class ServerSightGuardTest {
     private static final Pattern READ = Pattern.compile(
         "LinkedServers\\.(?:all|byId)\\(|PeerRecords\\.[a-z][A-Za-z]*\\("
         // The name of the server a record moved to, as kept: a reader is told it by ServerSight.told alone.
-        + "|\\.MOVE_TO_NAME\\b|movedToName\\(");
+        + "|\\.MOVE_TO_NAME\\b|movedToName\\("
+        // What was sent: alerts say a server's name in their words.
+        + "|(?:Models\\.get|RecordSource\\.of)\\((?:DeliveryModel|DeliveryAttemptModel|NotificationInboxModel)\\.");
+
+    /** An alert about linked servers and the event it is sent as. */
+    private static final Pattern SENT_OF_SERVERS = Pattern.compile(
+        "Alerts\\.trySendOf\\([^;]*?NotificationEvents\\.([A-Z_]+)");
 
     /** Per file, how many unjudged reads it holds. */
     private static final Map<String, Integer> KNOWN = Map.ofEntries(
@@ -48,11 +60,13 @@ class ServerSightGuardTest {
         Map.entry("cluster/SiblingServers.java", 1),
         Map.entry("cluster/MoveSubject.java", 6),
         Map.entry("cluster/ServerPeople.java", 2),
-        Map.entry("cluster/ServerSight.java", 6),
+        Map.entry("cluster/ServerSight.java", 7),
         Map.entry("outside/CheckRounds.java", 1),
         Map.entry("outside/CheckTargets.java", 1),
         Map.entry("security/LinkedServerHostnames.java", 2),
         Map.entry("vpn/VpnDeviceNames.java", 1),
+        // Takes a reader's own items back.
+        Map.entry("notification/Alerts.java", 1),
         // Kept entries joined to the servers ServerSight shows, or of one server whose row was loaded through it.
         Map.entry("cms/AppStates.java", 3),
         Map.entry("cms/ClusterLists.java", 2),
@@ -68,11 +82,7 @@ class ServerSightGuardTest {
     @Test
     void everyReaderOfAllLinksIsKnown() throws IOException {
         Map<String, Integer> found = new TreeMap<>();
-        List<Path> sources;
-        try (Stream<Path> files = Files.walk(SERVER)) {
-            sources = files.filter(file -> file.toString().endsWith(".java")).toList();
-        }
-        for (Path source : sources) {
+        for (Path source : sources()) {
             int reads = 0;
             for (String line : Files.readAllLines(source)) {
                 String code = line.strip();
@@ -90,5 +100,26 @@ class ServerSightGuardTest {
         }
         assertThat(found).as("unjudged reads of linked servers and of what is kept of them, by file")
             .isEqualTo(new TreeMap<>(KNOWN));
+    }
+
+    /** What is left of an alert whose words are gone is still kept from who may not know of the server: its event says so. */
+    @Test
+    void everyEventSentOfAServerSaysItIsAboutOne() throws IOException {
+        Set<String> sent = new TreeSet<>();
+        for (Path source : sources()) {
+            Matcher matcher = SENT_OF_SERVERS.matcher(Files.readString(source));
+            while (matcher.find()) {
+                sent.add(matcher.group(1));
+            }
+        }
+        sent.add(NotificationEvents.LINKED_SERVER_PEOPLE.name());
+        assertThat(Arrays.stream(NotificationEvents.values()).filter(NotificationEvents::aboutLinkedServers)
+            .map(Enum::name)).containsExactlyInAnyOrderElementsOf(sent);
+    }
+
+    private static List<Path> sources() throws IOException {
+        try (Stream<Path> files = Files.walk(SERVER)) {
+            return files.filter(file -> file.toString().endsWith(".java")).toList();
+        }
     }
 }

@@ -33,6 +33,12 @@ public final class KnownCountries {
         VisitorCountries.INSTANCE.readKept();
     }
 
+    /** No country is known and none is kept, as on a server that never read them. */
+    public static void nothing() throws IOException {
+        Files.deleteIfExists(DataDirectory.resolve("countries").resolve("every-country.txt"));
+        forget();
+    }
+
     public static void forget() {
         VisitorCountries.INSTANCE.forget();
     }

@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
+import be.elevenways.hohenheim.server.security.KnownCountries;
 import be.elevenways.hohenheim.server.security.KnownPeople;
 import be.elevenways.hohenheim.server.security.SharedReports;
 import be.elevenways.hohenheim.server.security.ThreatScorer;
@@ -186,7 +187,11 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
         assertThat(admin.call("settings_read", Map.of("section", "spam")).text())
             .as("step 1: the read opens with the state").contains("No spam service is set");
 
-        try (FakeSpamservice remote = FakeSpamservice.serving(Map.of())) {
+        KnownCountries.nothing();
+        try (FakeSpamservice remote = FakeSpamservice.serving(Map.of("/v1/countries", exchange -> {
+            exchange.sendResponseHeaders(503, -1);
+            exchange.close();
+        }))) {
             String host = URI.create(remote.address()).getHost();
 
             // 2. At an address with a key it refuses: Save is refused in its words and nothing is stored, by the
@@ -221,7 +226,7 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
             //    line; Abuse protection is a tab again and its front door links every spam page; the settings page
             //    draws the spam service's own settings under their heading, read from it; a read of the section
             //    opens with the state, before the build line; a key it refuses later is said with when it last
-            //    accepted it.
+            //    accepted it. The countries of visitors, which no round could read before, are asked for at once.
             McpHttpSession.Answer set = admin.call("spam_service_set", Map.of("use", "address",
                 "address", remote.address(), "key", FakeSpamservice.KEY));
             assertThat(set.error()).as("step 3: " + set.text()).isFalse();
@@ -234,6 +239,8 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
                 .isNotNull();
             SpamserviceConnection.get().reconnect().join();
             assertThat(SpamserviceConnection.get().client()).as("step 3: connected").isNotNull();
+            Poll.until("the countries are asked for", Duration.ofSeconds(5), Duration.ofMillis(10),
+                () -> remote.received().stream().anyMatch(sent -> sent.contains("/v1/countries")));
             assertThat(admin.call("spam_service_test", Map.of()).text()).as("step 3: the test's answer")
                 .contains(host + " answers and accepts the key.");
             String read = admin.call("settings_read", Map.of("section", "spam")).text();

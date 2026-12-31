@@ -1235,7 +1235,7 @@ public final class WorldMapDriver implements SurfaceDriver {
         }
     }
 
-    /** What was stopped at a server in the last minute: refused, at the door, in the kernel; only what is counted. */
+    /** What was stopped at a server in the last minute: refused, at the door, in the kernel; nothing where nothing was. */
     private void paintStopped(@NonNull Deck deck, float pad) {
         float s = this.scale;
         float size = Math.round(10.5f * s);
@@ -1261,7 +1261,7 @@ public final class WorldMapDriver implements SurfaceDriver {
             x += size * 1.1f + this.text.width(deck.at + ".door", count, style) + 7f * s;
         }
         Long kernel = deck.plate.packets();
-        if (kernel != null && deck.x + deck.width - x > size * 4.2f) {
+        if (kernel != null && kernel > 0 && deck.x + deck.width - x > size * 4.2f) {
             String count = this.number(deck.at + ".kernel", kernel);
             this.marks.line(1f).mark(MarkShape.HATCHED_SQUARE, x + size * 0.4f, baseline - size * 0.38f, size * 0.4f,
                 this.ink.muted);
