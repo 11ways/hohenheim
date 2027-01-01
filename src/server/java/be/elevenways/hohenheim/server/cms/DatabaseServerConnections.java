@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.database.EngineConnections.Reading;
 import be.elevenways.hohenheim.server.database.EngineConnections.State;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -37,6 +38,9 @@ final class DatabaseServerConnections {
 
     /** The name of the connections line in a database server's read. */
     static final String LINE = "connections";
+
+    /** The name of the line of the memory it keeps its data in. */
+    static final String CACHE_LINE = "memory for data";
 
     private DatabaseServerConnections() {
     }
@@ -71,6 +75,16 @@ final class DatabaseServerConnections {
         Microcopy beyond = state.beyondMemory();
         if (beyond != null) {
             facts.add(fact("connections_memory", beyond, conduit));
+        }
+        if (state.cacheMb() != null) {
+            facts.add(fact("cache", cache(state), conduit));
+            if (state.cacheWaitsForRestart()) {
+                facts.add(fact("cache_waits", cacheWaits(state), conduit));
+            }
+            Microcopy large = state.cacheBeyondMemory();
+            if (large != null) {
+                facts.add(fact("cache_memory", large, conduit));
+            }
         }
         if (state.reading() != null) {
             for (Held held : EngineConnections.holdersOf(engine, state.reading())) {
@@ -107,6 +121,18 @@ final class DatabaseServerConnections {
         return HohenheimMicrocopy.DATABASE_ENGINE.of("connections_waits_value").withArg("declared", state.declared());
     }
 
+    /** @return the memory the running server keeps its data in, as it answered, unknown while it did not */
+    private static @NonNull Microcopy cache(@NonNull State state) {
+        Integer runs = state.reading() == null ? null : state.reading().cacheMb();
+        return runs == null ? HohenheimMicrocopy.DATABASE_ENGINE.of("connections_unknown")
+            : HohenheimMicrocopy.DATABASE_ENGINE.of("cache_value").withArg("cache", ByteUnit.MEGABYTE.bytes(runs));
+    }
+
+    private static @NonNull Microcopy cacheWaits(@NonNull State state) {
+        return HohenheimMicrocopy.DATABASE_ENGINE.of("cache_waits_value")
+            .withArg("cache", ByteUnit.MEGABYTE.bytes(state.cacheMb()));
+    }
+
     /** @return a read's lines about a server's connections; none for an engine without them or another reader */
     static @NonNull List<RecordReadLines.Line> lines(@NonNull Row engine, @NonNull AccessContext access) {
         State state = HohenheimAccess.isAdmin(access) ? EngineConnections.stateOf(engine) : null;
@@ -131,6 +157,16 @@ final class DatabaseServerConnections {
         if (beyond != null) {
             lines.add(new RecordReadLines.Line(LINE + " and memory", access.text(beyond)));
         }
+        if (state.cacheMb() != null) {
+            lines.add(new RecordReadLines.Line(CACHE_LINE, access.text(cache(state))));
+            if (state.cacheWaitsForRestart()) {
+                lines.add(new RecordReadLines.Line(CACHE_LINE + " set", access.text(cacheWaits(state))));
+            }
+            Microcopy large = state.cacheBeyondMemory();
+            if (large != null) {
+                lines.add(new RecordReadLines.Line(CACHE_LINE + " and memory", access.text(large)));
+            }
+        }
         return lines;
     }
 
@@ -142,6 +178,14 @@ final class DatabaseServerConnections {
 
     /** @return what a change of the number or of the memory is told: that it waits, that the memory carries less */
     static @Nullable Microcopy saidOnChange(@NonNull Row engine, @NonNull Set<String> changed) {
+        if (changed.contains(DatabaseContainerKind.CACHE_MB.getInputName())
+                && !changed.contains(DatabaseContainerKind.CONNECTION_LIMIT.getInputName())
+                && !changed.contains(DatabaseEngineModel.MEMORY_LIMIT_MB.getInputName())) {
+            State state = EngineConnections.stateOf(engine);
+            Microcopy large = state == null ? null : state.cacheBeyondMemory();
+            return large == null ? HohenheimMicrocopy.DATABASE_ENGINE.of("connections_saved")
+                : HohenheimMicrocopy.DATABASE_ENGINE.of("connections_saved_beyond").withArg("beyond", large);
+        }
         boolean number = changed.contains(DatabaseContainerKind.CONNECTION_LIMIT.getInputName());
         boolean memory = changed.contains(DatabaseEngineModel.MEMORY_LIMIT_MB.getInputName());
         State state = number || memory ? EngineConnections.stateOf(engine) : null;

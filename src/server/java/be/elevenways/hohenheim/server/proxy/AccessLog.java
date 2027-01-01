@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
@@ -14,6 +15,7 @@ import io.undertow.util.AttachmentKey;
 import io.undertow.util.Headers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -130,6 +132,34 @@ public final class AccessLog {
             HohenheimSettings.Logging.ACCESS_PATH), ""));
     }
 
+    /**
+     * Hides the keys the kept files still hold from before the log hid them, once per log and in the background
+     * ({@link KeptLogKeys}); the live file's lines are put aside first, so no line is written to a file being read.
+     */
+    public static void hideKeptKeys() {
+        Path live = livePath();
+        if (live.toString().isEmpty()) {
+            return;
+        }
+        if (!RotatedLogs.betweenTidies(() -> hideKeptKeys(live))) {
+            Blast.log("The keys in the kept access logs were not hidden, as the logs are being tidied; tried again at the "
+                + "next start");
+        }
+    }
+
+    /** {@link #hideKeptKeys()} on the caller's thread. */
+    static void hideKeptKeys(@NonNull Path live) {
+        try {
+            if (!KeptLogKeys.isDone(live)) {
+                FILE.putAside(live);
+                KeptLogKeys.hide(live);
+            }
+        } catch (IOException failed) {
+            Blast.log("The access log could not be put aside to hide the keys in it; tried again at the next start:",
+                failed.getClass().getName());
+        }
+    }
+
     /** One access-log line of a sent response, up to its user agent. */
     static String line(HttpServerExchange ex, String hostname, String clientIp, String path) {
         String query = ex.getQueryString();
@@ -143,8 +173,10 @@ public final class AccessLog {
      * The original's line up to its user agent; every client-controlled field is escaped so no field can end early or
      * forge a line.
      *
-     * AIDEV-NOTE: a signed token in the target or the referer (a door's sign-in code, a shared link) is a bearer
-     * credential until it expires, so it reads {@link SignedPathTokens#REDACTED} here, as in every log of core's.
+     * AIDEV-NOTE: a credential in the target or the referer (a door's sign-in code, a shared link, the key a program
+     * sends in its address) reads {@link SignedPathTokens#REDACTED} here: the address is any program's, so the usual
+     * names of keys hide theirs beside what was declared. Its name stays, and the live log, the site's tab and the
+     * tools read these lines, so this is the one place it is hidden.
      *
      * @param target the path the client sent, with its query
      */
@@ -152,9 +184,9 @@ public final class AccessLog {
                                 String protocol, int status, long bytes, String referer, String userAgent) {
         return LogFile.escape(hostname) + ": " + LogFile.escape(clientIp) + " - - ["
             + TIMESTAMP.format(at.atZone(OfficeZone.office())) + "] \""
-            + LogFile.escape(method) + " " + LogFile.escape(SignedPathTokens.redactPath(target)) + " "
+            + LogFile.escape(method) + " " + LogFile.escape(SignedPathTokens.redactAnyPath(target)) + " "
             + LogFile.escape(protocol) + "\" " + status + " " + bytes + " \""
-            + LogFile.quote(referer == null ? null : SignedPathTokens.redactPath(referer)) + "\"" + " \""
+            + LogFile.quote(referer == null ? null : SignedPathTokens.redactAnyPath(referer)) + "\"" + " \""
             + LogFile.quote(userAgent) + "\"";
     }
 }

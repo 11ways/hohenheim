@@ -341,7 +341,7 @@ public class SiteDispatcher implements HttpHandler {
         TrustedProxies.vouch(exchange, clientIp);
         if (isBanned(clientIp)) {
             StoppedVisitors.atDoor(clientIp, exchange.getRequestMethod().toString(),
-                SignedPathTokens.redactPath(RequestPath.askedOf(exchange)));
+                SignedPathTokens.redactAnyPath(RequestPath.askedOf(exchange)));
             exchange.setStatusCode(403);
             exchange.endExchange();
             return;

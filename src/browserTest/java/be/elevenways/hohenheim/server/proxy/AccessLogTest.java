@@ -37,6 +37,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
@@ -191,6 +192,52 @@ class AccessLogTest {
             .as("step 4: the request is answered").contains("logged");
         assertThat(awaitLines(logFile, 3).get(2)).as("step 4: its line hides the value whole")
             .contains("\"GET /app/nested?a=<token> ");
+
+        // Step 5: what a program sends in its address under a usual name for a key keeps its name and loses its value,
+        //         in the target and the referer; the rest of the query stays to read.
+        ProxyTestSupport.rawRequest(port, "log.access.test", "/app/api?t=search&apikey=s3cretkey&limit=5",
+            "Referer: https://from.example/api?X-Api-Key=s3cretkey");
+        assertThat(awaitLines(logFile, 4).get(3)).as("step 5: the key reads as its place")
+            .contains("\"GET /app/api?t=search&apikey=<token>&limit=5 ")
+            .contains("\"https://from.example/api?X-Api-Key=<token>\"").doesNotContain("s3cretkey");
+    }
+
+    @Test
+    @Timeout(60)
+    void theKeysInTheKeptFilesAreHiddenOnce() throws Exception {
+        Path directory = Files.createTempDirectory("hh-access-keys");
+        Path live = directory.resolve("access.log");
+        LocalDate today = RotatedLogs.today();
+        // Lines as the log wrote them before it hid the usual names, and one of another program.
+        String clean = written(at(today, 0, 10), "seven.test", "203.0.113.5", "/c?x=1", 200, 7);
+        String keyed = clean.replace("/c?x=1", "/api?mode=\\\"q\\\"&apikey=s3cretkey&x=1");
+        String shown = clean.replace("/c?x=1", "/api?mode=\\\"q\\\"&apikey=<token>&x=1");
+        Path dayBefore = directory.resolve("access.log." + today.minusDays(2) + ".gz");
+        Path untouched = directory.resolve("access.log." + today.minusDays(1));
+        Path outside = directory.resolve("access.log.1");
+        gzip(dayBefore, List.of(clean, keyed));
+        Files.write(untouched, List.of(clean));
+        Files.write(outside, List.of("torn /api?token=s3cretkey", "torn /api?token=s3cretkey\\", keyed));
+        Files.write(live, List.of(keyed, clean));
+        Object untouchedKey = Files.readAttributes(untouched, BasicFileAttributes.class).fileKey();
+
+        // Step 1: every kept file hides them, compressed, plain, another rotation's and what the live one held, which
+        //         stands aside as a rotated file of its day; a file without a key is not rewritten.
+        AccessLog.hideKeptKeys(live);
+        assertThat(gunzipped(dayBefore)).as("step 1: a compressed day").containsExactly(clean, shown);
+        assertThat(Files.readAllLines(outside)).as("step 1: another rotation's copy, a torn line in it")
+            .containsExactly("torn /api?token=<token>", "torn /api?token=<token>", shown);
+        assertThat(live).as("step 1: the live file's lines went aside").doesNotExist();
+        Path aside = directory.resolve("access.log." + today);
+        assertThat(Files.readAllLines(aside)).as("step 1: and are hidden there").containsExactly(shown, clean);
+        assertThat(Files.readAttributes(untouched, BasicFileAttributes.class).fileKey())
+            .as("step 1: a file without a key is the same file").isEqualTo(untouchedKey);
+
+        // Step 2: done once: the next start reads nothing again and leaves the live file where it is.
+        Files.write(live, List.of(clean));
+        AccessLog.hideKeptKeys(live);
+        assertThat(live).as("step 2: the live file stays").exists();
+        assertThat(Files.readAllLines(aside)).as("step 2").containsExactly(shown, clean);
     }
 
     @Test

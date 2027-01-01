@@ -782,6 +782,31 @@ public class ManagedDatabase {
         }
 
         /**
+         * Whether Hohenheim sets how much memory a shared server of this engine keeps its data in.
+         *
+         * AIDEV-NOTE: PostgreSQL alone. It takes 128 MB whatever its memory. MySQL takes 128 MB too, yet at its usual
+         * 1 GiB its base and 151 working connections were measured at 985 MB ({@link #connectionRules}), so a quarter
+         * of that memory does not fit beside them and the same rule would stop such a server.
+         */
+        public boolean takesCache() {
+            return switch (this) {
+                case POSTGRES -> true;
+                case MYSQL, MONGO, REDIS -> false;
+            };
+        }
+
+        /** The arguments the image's entrypoint hands its server, so it keeps this much (MB) of its data in memory. */
+        @NonNull List<String> cacheCommand(int cacheMb, int memoryMb) {
+            return switch (this) {
+                // What it may expect to find cached, its own and the machine's together: three quarters, the usual
+                // share beside a quarter of its own. It reserves nothing, it only weighs reading by an index.
+                case POSTGRES -> List.of("-c", "shared_buffers=" + cacheMb + "MB", "-c",
+                    "effective_cache_size=" + Math.max(cacheMb, memoryMb * 3L / 4) + "MB");
+                case MYSQL, MONGO, REDIS -> throw new UnsupportedOperationException(this + " is told no cache");
+            };
+        }
+
+        /**
          * The tool + args that dump this engine to stdout as text (SQL).
          *
          * AIDEV-NOTE: pg_dump runs with --no-owner --no-acl. A managed database's objects
@@ -2190,11 +2215,12 @@ public class ManagedDatabase {
         /** Lower case; "too many connections" that is not PostgreSQL's "for role" or "for database". */
         private static final Pattern MYSQL_NONE_FREE = Pattern.compile("too many connections(?! for (role|database))");
 
-        /** sh -c body; $1 root user. The limit and what is kept for administrators, then each user's connections. */
+        /** sh -c body; $1 root user. The limit, what is kept for administrators and the cache in MB, then each user's. */
         static final String POSTGRES_CONNECTIONS_SCRIPT = "exec psql -v ON_ERROR_STOP=1 -U \"$1\" -d postgres -tA"
             + " -F ' ' -c \"SELECT current_setting('max_connections')::int,"
             + " current_setting('superuser_reserved_connections')::int"
-            + " + COALESCE(current_setting('reserved_connections', true), '0')::int\""
+            + " + COALESCE(current_setting('reserved_connections', true), '0')::int,"
+            + " pg_size_bytes(current_setting('shared_buffers')) / 1048576\""
             + " -c \"SELECT usename, COUNT(*) FROM pg_stat_activity WHERE backend_type = 'client backend'"
             + " AND pid <> pg_backend_pid() GROUP BY usename ORDER BY 2 DESC, 1\"";
 

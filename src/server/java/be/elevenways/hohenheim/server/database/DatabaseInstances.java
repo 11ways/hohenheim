@@ -37,6 +37,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.validation.Violations;
@@ -695,14 +696,19 @@ public final class DatabaseInstances {
         return OwnedInstances.inScope(SOURCE, host.ownerModel(), host.ownerId(), () -> {
             Row instance = ownedOn(host);
             Object kept = null;
-            Object connections = null;
+            Map<String, Object> numbers = new LinkedHashMap<>();
             if (instance == null) {
                 instance = Models.get(InstanceModel.class).createEmptyRow();
                 kept = carriesNamedVolume && !host.ephemeral() ? host.dataVolume() : null;
             } else {
                 Map<String, Object> stored = InstanceModel.settingsOf(instance);
                 kept = stored.get(DatabaseContainerKind.LEGACY_DATA_VOLUME);
-                connections = stored.get(DatabaseContainerKind.CONNECTION_LIMIT.getName());
+                for (IntegerField number : DatabaseContainerKind.OWN_NUMBERS) {
+                    Object set = stored.get(number.getName());
+                    if (set != null) {
+                        numbers.put(number.getName(), set);
+                    }
+                }
             }
             instance.set(InstanceModel.NAME, host.instanceName());
             instance.set(InstanceModel.KIND, DatabaseContainerKind.ID.toString());
@@ -716,10 +722,8 @@ public final class DatabaseInstances {
             if (unmoved) {
                 settings.put(DatabaseContainerKind.LEGACY_DATA_VOLUME, kept);
             }
-            // Set on the server alone (storeConnectionLimit), so no owner's record brings it back.
-            if (connections != null) {
-                settings.put(DatabaseContainerKind.CONNECTION_LIMIT.getName(), connections);
-            }
+            // Set on the server alone (storeNumber), so no owner's record brings them back.
+            settings.putAll(numbers);
             Integer stored = instance.get(InstanceModel.ID);
             boolean declaresFolder = !host.ephemeral() && !unmoved && (stored == null
                 || !InstanceVolumes.declaredPaths(stored).containsKey(DatabaseContainerKind.DATA_FOLDER));
@@ -744,14 +748,14 @@ public final class DatabaseInstances {
     }
 
     /**
-     * Stores how many connections a shared server takes ({@link DatabaseContainerKind#CONNECTION_LIMIT}): used from
-     * its next restart, nothing that runs is touched. Storing what stands already writes nothing.
+     * Stores a number a person sets on a shared server ({@link DatabaseContainerKind#OWN_NUMBERS}): used from its next
+     * restart, nothing that runs is touched. Storing what stands already writes nothing.
      *
      * @param limit the number, null for the one worked out from its memory
      * @throws Violations {@code connection_limit_no_server} when the record owns no engine instance to hold it
      */
-    static void storeConnectionLimit(@NonNull EngineHost host, @Nullable Integer limit) {
-        String name = DatabaseContainerKind.CONNECTION_LIMIT.getName();
+    static void storeNumber(@NonNull EngineHost host, @NonNull IntegerField number, @Nullable Integer limit) {
+        String name = number.getName();
         Row instance = ownedBy(host);
         if (instance == null) {
             throw Violations.ofField(name, limit, HohenheimMicrocopy.VIOLATIONS.of("connection_limit_no_server"));

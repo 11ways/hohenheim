@@ -70,9 +70,11 @@ class ShutdownStepTest {
             .as("step 1: the steps after the boot stages")
             .containsExactly("shutdown registration", "machine start", "docker probe", "stack recovery",
                 "database adoption",
-                "instance recovery", "move holds", "build recovery", "database dump recovery", "release recovery",
+                "instance recovery", "move holds", "build recovery", "database dump recovery",
+                "file backup recovery", "release recovery",
                 "spamservice",
-                "proxy listeners", "dns", "inside names", "local network names", "master told", "sftp server",
+                "proxy listeners", "keys in kept logs", "dns", "inside names", "local network names", "master told",
+                "sftp server",
                 "first heartbeat");
 
         // 2. Stop: the ingress first, so no viewer subscribes to the stats streams after it; what it counted is written
@@ -82,7 +84,7 @@ class ShutdownStepTest {
         assertThat(ServerMain.stopSteps()).extracting(HostStep::name)
             .as("step 2: the steps of the stop")
             .containsExactly("proxy listeners", "dns listeners", "traffic totals", "instance stats streams",
-                "secondary zone replication", "sftp server", "spamservice", "ssh auth watcher", "ban writer",
-                "stack workers", "maintenance windows", "speed measurements", "host leases");
+                "secondary zone replication", "sftp server", "spamservice", "ssh auth watcher", "ssh recorder",
+                "ban writer", "stack workers", "maintenance windows", "speed measurements", "host leases");
     }
 }

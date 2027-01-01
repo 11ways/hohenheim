@@ -237,9 +237,16 @@ class LinkedRightsJourneyTest {
         try {
             offers.forEach((path, press) -> assertThat(page(null, path).body())
                 .as("step 5a: THE ASSERTION -- none that is refused, %s", path).doesNotContain(press));
+            // Nor its move, whose every press would be refused, nor to somebody without an account there the ways in.
+            assertThat(page(null, moveOf(itsApp)).statusCode()).as("step 5a: no Move tab").isEqualTo(404);
+            MasterReach.heard(server("Merlina"), Map.of(MasterReach.KEY, true));
+            assertThat(page(ben, instances + merlinaPeer + "-" + bens.key() + "/page/overview").body())
+                .as("step 5a: THE ASSERTION -- no way into Ben's app").doesNotContain("Files and commands on Merlina");
         } finally {
             MasterReach.heard(kuifjeLink, Map.of());
+            MasterReach.heard(server("Merlina"), Map.of());
         }
+        assertThat(page(null, moveOf(itsApp)).statusCode()).as("step 5a: its Move tab is back").isEqualTo(200);
 
         // 5b. At the project's own address its apps stand in groups, Merlina's among them, saying where it is.
         OperationPipeline.invoke(OperationRequest.of(ProjectAddressParts.ADD, ZenitPlacementSurface.HTTP_API)
@@ -488,5 +495,10 @@ class LinkedRightsJourneyTest {
             : value);
         assertThat(session.call(tool, arguments).text().replace(code, unknown)).as("%s of %s, as unknown", tool, code)
             .isEqualTo(session.call(tool, other).text());
+    }
+
+    /** @return the Move tab beside an app's overview */
+    private static String moveOf(String overview) {
+        return overview.replace("/overview", "/" + HohenheimSlugs.Tab.MIGRATE);
     }
 }

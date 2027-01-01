@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.MasterReach;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
@@ -194,6 +195,10 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
      */
     @Override
     public boolean visibleFor(@NonNull Row record, @NonNull AccessContext accessContext) {
+        // A server that lets this one only look refuses the move whoever asks it.
+        if (record instanceof HeldRow held && MasterReach.onlyLooksAt(held)) {
+            return false;
+        }
         // An address that cannot move (one serving an app, a folder of the host) is offered it all the same, as an app
         // that cannot is: its move refuses in words naming what to do.
         return HohenheimAccess.isAdmin(accessContext) && switch (this.placement) {

@@ -36,6 +36,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -123,6 +124,28 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("connection_limit"))
             .help(HohenheimMicrocopy.HELP.of("connection_limit")).build());
 
+    /** How much memory (MB) a server that is told nothing keeps its data in. */
+    static final int OWN_CACHE_MB = 128;
+
+    /** The cache (MB) the connections an engine carries in 1 GiB were reckoned beside: a quarter of it. */
+    private static final int RECKONED_CACHE_MB = 256;
+
+    /** The most (MB) a server is told to keep its data in: 1 TiB, far under what the engine takes. */
+    static final int MOST_CACHE_MB = 1024 * 1024;
+
+    /**
+     * How much memory (MB) a SHARED server keeps its data in ({@link ManagedDatabase.Engine#takesCache}); null is a
+     * quarter of its memory, never under the engine's own. Used from the server's next restart, as
+     * {@link #CONNECTION_LIMIT} is.
+     */
+    public static final IntegerField CACHE_MB = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("cache_mb")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("cache_mb"))
+            .help(HohenheimMicrocopy.HELP.of("cache_mb")).build());
+
+    /** The numbers a person sets on the server itself, which no owner's record carries. */
+    static final List<IntegerField> OWN_NUMBERS = List.of(CONNECTION_LIMIT, CACHE_MB);
+
     /** Size cap for an ephemeral (tmpfs) data mount: 1 GiB -- generous for tests and small
      *  preview databases, while bounding RAM use (tmpfs only consumes RAM for live data). */
     public static final long EPHEMERAL_DATA_SIZE_BYTES = ByteUnit.GIGABYTE.factor();
@@ -132,7 +155,7 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME,
             HohenheimFormSections.limitsNote(),
-            List.of(SHARED.getName(), COMMAND.getName(), CONNECTION_LIMIT.getName(),
+            List.of(SHARED.getName(), COMMAND.getName(), CONNECTION_LIMIT.getName(), CACHE_MB.getName(),
                 ENVIRONMENT_VARIABLES.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
     }
 
@@ -205,7 +228,7 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         // spell its password into the container's Cmd), so a restart of such an instance already runs without it.
         List<String> command = engine.containerCommand();
         if (command == null) {
-            command = connectionLimitCommand(settings);
+            command = numbersCommand(settings);
         }
         if (command != null) {
             spec.command(command);
@@ -213,15 +236,20 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         return spec.build();
     }
 
-    /** @return the start command giving a server its number; null where the engine keeps its own by itself */
-    private static @Nullable List<String> connectionLimitCommand(@NonNull Map<String, Object> settings) {
-        Integer declared = connections(settings);
+    /** @return the start command giving a server its numbers; null where the engine keeps its own by itself */
+    private static @Nullable List<String> numbersCommand(@NonNull Map<String, Object> settings) {
+        List<String> command = new ArrayList<>();
+        Integer connections = connections(settings);
         ManagedDatabase.ConnectionRules rules = connectionRules(settings);
-        if (declared == null || rules == null
-                || declared == rules.own() && settings.get(CONNECTION_LIMIT.getName()) == null) {
-            return null;
+        if (connections != null && rules != null
+                && (connections != rules.own() || settings.get(CONNECTION_LIMIT.getName()) != null)) {
+            command.addAll(engineOf(settings).connectionLimitCommand(connections));
         }
-        return engineOf(settings).connectionLimitCommand(declared);
+        Integer cache = cacheMb(settings);
+        if (cache != null && (cache != OWN_CACHE_MB || settings.get(CACHE_MB.getName()) != null)) {
+            command.addAll(engineOf(settings).cacheCommand(cache, memoryMb(settings)));
+        }
+        return command.isEmpty() ? null : command;
     }
 
     /** @return what a shared server of these settings takes as its number, null where Hohenheim sets none */
@@ -235,7 +263,22 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
     static @Nullable Integer connections(@NonNull Map<String, Object> settings) {
         Integer set = RawValues.parsedInt(settings.get(CONNECTION_LIMIT.getName()));
         ManagedDatabase.ConnectionRules rules = connectionRules(settings);
-        return rules == null ? null : set != null ? set : Integer.valueOf(rules.workedOut(memoryMb(settings)));
+        return rules == null ? null : set != null ? set : Integer.valueOf(workedOut(rules, settings));
+    }
+
+    /** @return the number of connections worked out from the memory of these settings that its cache leaves */
+    static int workedOut(ManagedDatabase.@NonNull ConnectionRules rules, @NonNull Map<String, Object> settings) {
+        Integer cache = cacheMb(settings);
+        return rules.workedOut(memoryMb(settings) - Math.max(0, (cache == null ? 0 : cache) - RECKONED_CACHE_MB));
+    }
+
+    /** @return the memory (MB) a server of these settings starts keeping its data in; null where Hohenheim sets none */
+    static @Nullable Integer cacheMb(@NonNull Map<String, Object> settings) {
+        if (!RawValues.isOn(settings, SHARED) || !engineOf(settings).takesCache()) {
+            return null;
+        }
+        Integer set = RawValues.parsedInt(settings.get(CACHE_MB.getName()));
+        return set != null ? set : Integer.valueOf(Math.max(OWN_CACHE_MB, memoryMb(settings) / 4));
     }
 
     /** @return the memory (MB) a server of these settings may use */

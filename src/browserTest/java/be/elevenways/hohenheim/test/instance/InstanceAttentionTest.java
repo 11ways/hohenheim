@@ -24,8 +24,10 @@ import be.elevenways.hohenheim.server.task.CheckBackupsDue;
 import be.elevenways.hohenheim.server.task.CleanOldInstanceLogs;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.task.ScheduleKind;
 import be.elevenways.zenit.common.task.TaskStatus;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
+import be.elevenways.zenit.common.task.orm.SystemTaskModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
@@ -431,6 +433,24 @@ class InstanceAttentionTest {
             taskRun(nightly, "FUTURE_OUTCOME", Now.instant());
             assertThat(raisedKeys(AttentionCollector::failedTasks)).singleElement().asString()
                 .startsWith("task_unknown warning /admin/task-runs/");
+
+            // 6. A run a restart cut off is news until the task ran again with nothing to do, which leaves no row.
+            taskRun(nightly, TaskStatus.FAILED, Now.instant());
+            assertThat(raisedKeys(AttentionCollector::failedTasks)).as("step 6: cut off").singleElement().asString()
+                .startsWith("task_failed warning /admin/task-runs/");
+            SystemTaskModel schedules = Models.get(SystemTaskModel.class);
+            Row schedule = schedules.createEmptyRow();
+            schedule.set(SystemTaskModel.TYPE, nightly);
+            schedule.set(SystemTaskModel.FREQUENCY, "*/5 * * * *");
+            schedule.set(SystemTaskModel.SCHEDULE_TYPE, ScheduleKind.FALLBACK.storageKey());
+            schedule.set(SystemTaskModel.LAST_IDLE_AT, Now.instant().plusSeconds(1));
+            schedules.save(schedule);
+            try {
+                assertThat(raisedKeys(AttentionCollector::failedTasks)).as("step 6: THE ASSERTION, fine since")
+                    .isEmpty();
+            } finally {
+                schedules.find().where(SystemTaskModel.ID.eq(schedule.get(SystemTaskModel.ID))).delete();
+            }
 
             Zenit.SETTINGS_VALUES.setValue(
                 HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, "");

@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
@@ -113,7 +114,9 @@ public class BackupControlPlane extends ScheduledTask {
      * one was made (AttentionCollector.controlPlaneBackupFreshness) knows of it.
      */
     public static void madeByHand(@NonNull Instant started) {
-        SystemTaskHistoryModel runs = Models.get(SystemTaskHistoryModel.class);
+        // An offline command has no task system, whose boot registers this model: it writes on its own one.
+        SystemTaskHistoryModel runs = Models.get(SystemTaskHistoryModel.MODEL_ID) == null
+            ? new SystemTaskHistoryModel(Datasources.getDefault()) : Models.get(SystemTaskHistoryModel.class);
         Row run = runs.createEmptyRow();
         run.set(SystemTaskHistoryModel.TASK_TYPE, ID.toString());
         run.set(SystemTaskHistoryModel.STATUS, TaskStatus.COMPLETED.name());

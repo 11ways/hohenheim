@@ -113,6 +113,7 @@ import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -299,10 +300,13 @@ public final class DatabaseParts {
         .add(DatabaseEngineModel.IMAGE)
         .add(DatabaseEngineModel.MEMORY_LIMIT_MB)
         .add(DatabaseEngineModel.CPU_LIMIT)
-        // Not a column: the server's own setting, used from its next restart (EngineConnections).
+        // Not columns: the server's own settings, used from its next restart (EngineConnections).
         .add(DatabaseContainerKind.CONNECTION_LIMIT)
         .showWhen(DatabaseContainerKind.CONNECTION_LIMIT.getName(), DatabaseEngineModel.ENGINE.getName(),
             DatabaseModel.ENGINE_POSTGRES, DatabaseModel.ENGINE_MYSQL)
+        .add(DatabaseContainerKind.CACHE_MB)
+        .showWhen(DatabaseContainerKind.CACHE_MB.getName(), DatabaseEngineModel.ENGINE.getName(),
+            DatabaseModel.ENGINE_POSTGRES)
         // See InstanceParts: a host is enrolled deliberately, never inline.
         .add(RelationPick.of(DatabaseEngineModel.HOST_ID, HostModel.MODEL_ID).creatable(false).build())
         .add(DatabaseEngineModel.STATUS)
@@ -312,7 +316,7 @@ public final class DatabaseParts {
             DatabaseEngineModel.IMAGE.getName(),
             DatabaseEngineModel.MEMORY_LIMIT_MB.getName(),
             DatabaseEngineModel.CPU_LIMIT.getName(),
-            DatabaseContainerKind.CONNECTION_LIMIT.getName()))
+            DatabaseContainerKind.CONNECTION_LIMIT.getName(), DatabaseContainerKind.CACHE_MB.getName()))
         .build();
 
     /**
@@ -1808,11 +1812,15 @@ public final class DatabaseParts {
                 Function<Row, DatabaseVerdict> verdicts = DatabaseVerdict.ofEngines(engines);
                 return (engine, column) -> STATE_COLUMN.equals(column.name()) ? verdicts.apply(engine).cell() : null;
             }).mapValues(Set.of(DatabaseRecordWrites.ONLY_FOR.getName(),
-                    DatabaseContainerKind.CONNECTION_LIMIT.getName()), (engine, values) -> {
+                    DatabaseContainerKind.CONNECTION_LIMIT.getName(), DatabaseContainerKind.CACHE_MB.getName()),
+                    (engine, values) -> {
                 Map<String, Object> mapped = new LinkedHashMap<>(values);
                 Row owner = ProjectAllowances.ownersOf(List.of(engine)).get(engine.get(DatabaseEngineModel.ID));
                 mapped.put(DatabaseRecordWrites.ONLY_FOR.getName(), owner == null ? null : owner.get(ProjectModel.ID));
-                mapped.put(DatabaseContainerKind.CONNECTION_LIMIT.getName(), EngineConnections.setOn(engine));
+                for (IntegerField number : List.of(DatabaseContainerKind.CONNECTION_LIMIT,
+                        DatabaseContainerKind.CACHE_MB)) {
+                    mapped.put(number.getName(), EngineConnections.setOn(engine, number));
+                }
                 worded(mapped, DatabaseEngineModel.FAILURE_REASON);
                 if (mapped.containsKey(DatabaseEngineModel.IMAGE.getName())) {
                     // The image it runs, also where its row names none (Engine#imageOf).

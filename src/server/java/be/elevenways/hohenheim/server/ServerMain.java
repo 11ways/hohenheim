@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.network.LocalNetworkListener;
+import be.elevenways.hohenheim.server.proxy.AccessLog;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.quota.QuotaReconciler;
@@ -188,6 +189,9 @@ public class ServerMain {
                 SpamserviceApp::boot),
             HostStep.on(HohenheimRoles.Role.PROXY, "proxy listeners", "proxy listeners not started",
                 ServerMain::startProxy),
+            // Once, in the background: the keys programs sent in an address, in the log files kept from before the
+            // access log hid them.
+            HostStep.on(HohenheimRoles.Role.PROXY, "keys in kept logs", AccessLog::hideKeptKeys),
             HostStep.on(HohenheimRoles.Role.DNS, "dns", "zone store, federation and DNS listeners not started",
                 ServerMain::startDns),
             // The names on networks of one's own: their forwarders ask the inside listener wherever networks are kept

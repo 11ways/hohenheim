@@ -90,6 +90,17 @@ final class LogFile {
         }
     }
 
+    /** Moves what the file at the path holds aside as a rotated day's, so its lines stand in a file nobody writes. */
+    void putAside(@NonNull Path path) throws IOException {
+        synchronized (this.lock) {
+            LocalDate day = RotatedLogs.modifiedDay(path);
+            if (day != null && Files.size(path) > 0) {
+                this.closeWriter();
+                RotatedLogs.rotate(path, day);
+            }
+        }
+    }
+
     /**
      * Backslash, double-quote and every control character escaped; null becomes "-".
      *

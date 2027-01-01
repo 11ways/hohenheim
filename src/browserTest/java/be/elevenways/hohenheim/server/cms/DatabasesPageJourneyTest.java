@@ -1314,7 +1314,8 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
             assertThat(ManagedDatabase.Engine.MONGO.connectionRules("mongo:8.0")).as("step 1: MongoDB takes none")
                 .isNull();
 
-            // 2. A running server of 1 GiB starts with no number of its own; not asked yet, all of it is unknown.
+            // 2. A running server of 1 GiB starts with no number of its own, and with a quarter of its memory for its
+            //    data; not asked yet, all of it is unknown.
             Row server = row(cleanup, Models.get(DatabaseEngineModel.class), Map.of(
                 DatabaseEngineModel.NAME.getName(), PREFIX + "conn-server", DatabaseEngineModel.ENGINE.getName(),
                 DatabaseModel.ENGINE_POSTGRES, DatabaseEngineModel.ROOT_USER.getName(), "postgres",
@@ -1339,20 +1340,26 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
             Row shopApp = app(cleanup, PREFIX + "conn-shop-app", shop);
             String serverCode = McpCalls.code(DatabaseEngineModel.MODEL_ID, serverId, TenantConduits.operator());
             String page = "/admin/" + HohenheimSlugs.DATABASE_ENGINES + "/" + serverId + "/page/overview";
-            assertThat(startCommand(engineInstance)).as("step 2: the engine keeps its own number").isNull();
+            List<String> quarter = List.of("-c", "shared_buffers=256MB", "-c", "effective_cache_size=768MB");
+            assertThat(startCommand(engineInstance)).as("step 2: the engine keeps its own number of connections")
+                .isEqualTo(quarter);
             assertThat(admin.call("read", Map.of("codes", List.of(serverCode))).text())
                 .as("step 2: unknown is said to be unknown").contains("unknown how many are in use");
             assertThat(adminGet(page).body()).as("step 2: on its page too").contains("Unknown: the server has not");
 
             // 3. The minute's look: the running server's own answer, and the app that holds them by its name.
             List<String> asked = ManagedDatabase.Engine.POSTGRES.connectionsCommand("postgres");
-            daemon.answerCommand(handle, asked, 0, "100 3\nconnshop 10\npostgres 1\n", "");
+            daemon.answerCommand(handle, asked, 0, "100 3 128\nconnshop 10\npostgres 1\n", "");
             EngineConnections.sweep();
-            assertThat(admin.call("read", Map.of("codes", List.of(serverCode))).text()).as("step 3: THE ASSERTION")
+            String looked = admin.call("read", Map.of("codes", List.of(serverCode))).text();
+            assertThat(looked).as("step 3: THE ASSERTION")
                 .contains("in use: 11 of the 97 apps may hold; the running server takes 100, of which 3 are kept for"
-                    + " administrators").contains(PREFIX + "conn-shop-app (10)").doesNotContain("used once the server");
+                    + " administrators").contains(PREFIX + "conn-shop-app (10)");
+            assertThat(looked).as("step 3: what it keeps its data in now, and what its next restart gives it")
+                .contains("128 MB of memory").contains("It is set to 256 MB, used once the server is restarted");
             assertThat(adminGet(page).body()).as("step 3: its page").contains("11 of the 97 apps may hold")
-                .contains(PREFIX + "conn-shop-app").contains("10 in use");
+                .contains(PREFIX + "conn-shop-app").contains("10 in use").contains("128 MB of memory")
+                .contains("It is set to 256 MB");
 
             // 4. A person sets 200: stored, told to wait and to be more than its memory carries; nothing is started,
             //    stopped or made anew (no operation claimed the server). A number it cannot start with is refused.
@@ -1368,7 +1375,7 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
                 .as("step 4: THE ASSERTION, nothing that runs was touched")
                 .containsExactly(fence, InstanceModel.STATUS_RUNNING, DatabaseModel.STATUS_ACTIVE);
             assertThat(startCommand(engineInstance)).as("step 4: its next start").containsExactly("-c",
-                "max_connections=200");
+                "max_connections=200", "-c", "shared_buffers=256MB", "-c", "effective_cache_size=768MB");
             assertThat(adminGet(page).body()).as("step 4: its page says it waits")
                 .contains("It is set to 200, used once the server is restarted").contains("Waits for a restart");
             McpHttpSession.Answer low = admin.call("database_server_set", Map.of("code", serverCode,
@@ -1380,20 +1387,36 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
             assertThat(admin.call("power", Map.of("code", serverCode, "action", "restart")).error()).isFalse();
             assertThat(admin.call("read", Map.of("codes", List.of(serverCode))).text()).as("step 5: unknown again")
                 .contains("unknown how many are in use");
-            daemon.answerCommand(handle, asked, 0, "200 3\nconnshop 10\n", "");
+            daemon.answerCommand(handle, asked, 0, "200 3 256\nconnshop 10\n", "");
             EngineConnections.sweep();
             assertThat(admin.call("read", Map.of("codes", List.of(serverCode))).text()).as("step 5: it waits no more")
                 .contains("the running server takes 200").doesNotContain("used once the server is restarted");
 
             // 6. A new memory limit keeps the number a person set; taken off, it is worked out from that memory.
             DatabaseEngines.reserveRow(server, ResourceLimits.of(2048, null));
-            assertThat(startCommand(engineInstance)).as("step 6: kept").containsExactly("-c", "max_connections=200");
+            assertThat(startCommand(engineInstance)).as("step 6: kept, and a quarter of the new memory")
+                .containsExactly("-c", "max_connections=200", "-c", "shared_buffers=512MB", "-c",
+                    "effective_cache_size=1536MB");
             Map<String, Object> off = new LinkedHashMap<>(Map.of("code", serverCode));
             off.put("connection_limit", null);
             McpHttpSession.Answer cleared = admin.call("database_server_set", off);
             assertThat(cleared.error()).as("step 6: " + cleared.text()).isFalse();
-            assertThat(startCommand(engineInstance)).as("step 6: worked out").containsExactly("-c",
-                "max_connections=270");
+            assertThat(startCommand(engineInstance)).as("step 6: worked out of what the cache leaves").containsExactly(
+                "-c", "max_connections=228", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1536MB");
+            // 6b. A person overrules the quarter: stored, used from the next restart, and told when it is a lot; an
+            //     amount no server starts with is refused.
+            McpHttpSession.Answer large = admin.call("database_server_set", Map.of("code", serverCode, "cache_mb",
+                1536));
+            assertThat(large.error()).as("step 6b: " + large.text()).isFalse();
+            assertThat(large.text()).as("step 6b: what it says").contains("used once the server is restarted")
+                .contains("1.5 GB is more than half of its 2 GB of memory");
+            assertThat(startCommand(engineInstance)).as("step 6b: THE ASSERTION").contains("shared_buffers=1536MB");
+            assertThat(admin.call("database_server_set", Map.of("code", serverCode, "cache_mb", 0)).text())
+                .as("step 6b: refused in words").contains("keeps 1 to 1");
+            Map<String, Object> blank = new LinkedHashMap<>(Map.of("code", serverCode));
+            blank.put("cache_mb", null);
+            assertThat(admin.call("database_server_set", blank).error()).isFalse();
+            assertThat(startCommand(engineInstance)).as("step 6b: a quarter again").contains("shared_buffers=512MB");
 
             // 7. Short for four looks and roomy again, as in a deploy: nothing is told. Short for five, the last one
             //    a server that refuses even its administrator: told once, and on the dashboard until it has room.

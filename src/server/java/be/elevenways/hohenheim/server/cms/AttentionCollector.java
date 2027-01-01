@@ -53,6 +53,7 @@ import be.elevenways.zenit.common.task.TaskDescriptor;
 import be.elevenways.zenit.common.task.TaskStatus;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
 import be.elevenways.zenit.server.http.Doors;
+import be.elevenways.zenit.server.task.TaskLastRuns;
 import be.elevenways.zenit.server.task.TaskRunErrors;
 import be.elevenways.hohenheim.HohenheimViolations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -545,7 +546,7 @@ public final class AttentionCollector {
             }
             Row run = latest.get(0);
             TaskStatus status = TaskStatus.fromStored(run.get(SystemTaskHistoryModel.STATUS));
-            if (needsAttention(status)) {
+            if (needsAttention(status) && !ranIdleSince(descriptor.typePath(), run)) {
                 boolean unknown = !reportedFailure(status);
                 boolean partial = status == TaskStatus.PARTIAL;
                 Microcopy reason = unknown ? null : failureOf(run.get(SystemTaskHistoryModel.ERROR));
@@ -559,6 +560,17 @@ public final class AttentionCollector {
                     .causedBy(unknown ? null : rootOfFailed(descriptor.typePath())));
             }
         }
+    }
+
+    /**
+     * Whether the task ran again after this run with nothing to do: such a run leaves no row, so a run a restart cut
+     * off stayed the newest one of a task that had been fine every five minutes since.
+     */
+    private static boolean ranIdleSince(@NonNull String typePath, @NonNull Row run) {
+        Instant last = TaskLastRuns.lastEnded(typePath);
+        Instant ended = run.get(SystemTaskHistoryModel.ENDED_AT);
+        Instant known = ended != null ? ended : run.get(SystemTaskHistoryModel.STARTED_AT);
+        return last != null && known != null && last.isAfter(known);
     }
 
     private static boolean needsAttention(@Nullable TaskStatus status) {

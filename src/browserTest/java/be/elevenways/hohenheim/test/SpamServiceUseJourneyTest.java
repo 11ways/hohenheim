@@ -207,6 +207,8 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
             page.locator("[data-hh-spam-choice] pl-choice-card[data-value='address'] button").click();
             waitForReactiveIdle();
             page.locator("[data-hh-spam-address] input").fill(remote.address());
+            assertThat(page.locator("[data-hh-spam-key] input").getAttribute("type"))
+                .as("step 1: no password control, which a browser fills with Hohenheim's own").isNotEqualTo("password");
             page.locator("[data-hh-spam-key] input").fill("wrong-spam-key");
             page.locator("[data-hh-spam-save]").click();
             page.locator("[data-hh-spam-refusal]").waitFor();

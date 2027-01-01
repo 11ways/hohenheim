@@ -94,7 +94,8 @@
                     <pl-button type="button" variant="secondary" size="sm" event:click={% () => replacing = true %}>{{ t("replace_key") }}</pl-button>
                 </span>
                 {% else %}
-                <pl-input type="password" name="key" form={% part.saveForm %} autocomplete="off"
+                {# No password control: a browser offers this Hohenheim's own password in one. #}
+                <pl-input type="secret" name="key" form={% part.saveForm %} autocomplete="off"
                           placeholder={% replacing{:} ? t("key_new_placeholder") : t("key_placeholder") %}
                           data-hh-spam-key></pl-input>
                 {% if replacing{:} %}<pl-field-description>{{ t("key_replacing") }}</pl-field-description>{% /if %}

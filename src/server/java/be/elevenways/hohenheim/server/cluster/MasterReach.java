@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.cluster.CarriedCallRefusal;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.routing.Endpoint;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -59,6 +60,11 @@ public final class MasterReach {
     /** @return whether a server this one manages lets it only look, as it last said */
     public static boolean onlyLooksAt(@NonNull Row server) {
         return ONLY_LOOKED_AT.contains(server.get(LinkedServerModel.ID));
+    }
+
+    /** @return whether the server holding a record lets this one only look, as it last said, whoever reads the record */
+    public static boolean onlyLooksAt(@NonNull HeldRow record) {
+        return ONLY_LOOKED_AT.stream().anyMatch(id -> id.toString().equals(record.peer()));
     }
 
     /** Takes what a server this one manages says of it in its status answer; a build from before this says nothing. */

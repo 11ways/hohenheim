@@ -643,7 +643,8 @@ final class AppOverview {
         LocaleChain locales = access.conduit().getLocales();
         MessageResolver resolver = access.conduit().getMessageResolver();
         boolean workload = source == Source.WORKLOAD;
-        Row link = ServerSight.byId(UUID.fromString(server.key()), access);
+        // Judged of the server, never of what this reader is shown of it: a delegate is shown no linked server at all.
+        Row link = LinkedServers.byId(UUID.fromString(server.key()));
         boolean onlyLooks = link != null && MasterReach.onlyLooksAt(link);
         // Its gauges ask that server for a live view, which it refuses a server that may only look.
         List<WidgetInstance> resources = workload && !onlyLooks

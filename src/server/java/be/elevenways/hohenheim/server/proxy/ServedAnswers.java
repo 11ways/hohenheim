@@ -128,7 +128,7 @@ final class ServedAnswers {
         exchange.putAttachment(ATTACK, Boolean.TRUE);
         Map<String, String> detail = new LinkedHashMap<>();
         detail.put(ThreatScorer.SITE_DETAIL, hostname);
-        detail.put("path", SignedPathTokens.redactPath(asked.raw()));
+        detail.put("path", SignedPathTokens.redactAnyPath(asked.raw()));
         detail.put("status", String.valueOf(status));
         detail.put(SharedReports.SIGNAL_DETAIL, signal);
         SecurityEvents.report(type, clientIp, detail);

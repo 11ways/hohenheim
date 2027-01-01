@@ -39,6 +39,9 @@ public final class OutsideRotation {
     /** The most of one rule read: a rule naming a log is a few lines. */
     private static final int RULE_BYTES = 64 * 1024;
 
+    /** What follows a log's name in the name of a copy another rotation left. */
+    static final String COPY = "(?:\\.\\d+|-\\d{8})(?:\\.gz)?";
+
     private static final Map<Path, Finding> FOUND = new ConcurrentHashMap<>();
 
     /**
@@ -73,7 +76,7 @@ public final class OutsideRotation {
     /** @return the first copy's name another rotation left beside the live file, null when there is none */
     private static @Nullable String copyOf(@NonNull Path log) {
         TreeSet<String> names = new TreeSet<>();
-        for (Matcher copy : RotatedLogs.beside(log, "(?:\\.\\d+|-\\d{8})(?:\\.gz)?")) {
+        for (Matcher copy : RotatedLogs.beside(log, COPY)) {
             names.add(copy.group());
         }
         return names.isEmpty() ? null : names.first();

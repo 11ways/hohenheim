@@ -47,7 +47,7 @@ public final class OfflineBoot {
             // The offline lane prepares an ACCESS or WIRING command as HOST and installs its access (and wires the
             // host's modules) itself.
             case HOST, ACCESS, WIRING -> {
-                HohenheimDatabase.openDatasource();
+                HohenheimDatabase.openOfflineDatasource();
                 yield HohenheimDatabase::closeDatasource;
             }
         };

@@ -9,6 +9,9 @@ import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimHost;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
+import be.elevenways.hohenheim.server.task.BackupControlPlane;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
 import be.elevenways.hohenheim.server.incus.IncusClient;
@@ -309,6 +312,35 @@ class OfflineCommandLaneTest {
         assertThat(exitStatus[0]).as("step 6b: with exit status 1").isEqualTo(1);
         assertThat(String.join("\n", errors))
             .as("step 6b: and the refusal on stderr").contains("--restore-control-plan");
+
+        // 6c. Beside a server that is starting a command waits a minute for the lock of its file, whatever else the
+        //     address says; a time of the operator's own and another database's address stay as they are.
+        assertThat(List.of(HohenheimDatabase.offlineUrl("jdbc:sqlite:/a.db"),
+                HohenheimDatabase.offlineUrl("jdbc:sqlite:/a.db?foreign_keys=on"),
+                HohenheimDatabase.offlineUrl("jdbc:sqlite:/a.db?busy_timeout=9"),
+                HohenheimDatabase.offlineUrl("jdbc:postgresql://db/hohenheim")))
+            .as("step 6c: the wait for a lock").containsExactly("jdbc:sqlite:/a.db?busy_timeout=60000",
+                "jdbc:sqlite:/a.db?foreign_keys=on&busy_timeout=60000", "jdbc:sqlite:/a.db?busy_timeout=9",
+                "jdbc:postgresql://db/hohenheim");
+
+        // 6d. An archive made by hand is written down without a task system, whose boot registers its model, so the
+        //     dashboard knows of it.
+        Model booted = Models.get(SystemTaskHistoryModel.MODEL_ID);
+        HohenheimDatabase.openOfflineDatasource();
+        SystemTaskHistoryModel runs = new SystemTaskHistoryModel(Datasources.getDefault());
+        long before = runs.find().count();
+        if (booted != null) {
+            Models.unregisterInstance(booted);
+        }
+        try {
+            BackupControlPlane.madeByHand(Now.instant());
+        } finally {
+            if (booted != null) {
+                Models.registerInstance(booted);
+            }
+        }
+        assertThat(runs.find().count()).as("step 6d: THE ASSERTION, the run stands").isEqualTo(before + 1);
+        HohenheimDatabase.closeDatasource();
 
         // 7. The lane reads the chain a boot reads, settings/local.dry under the settings root
         //    included: this is what makes a database.encryption.key_file override there apply

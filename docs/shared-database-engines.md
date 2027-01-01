@@ -217,8 +217,13 @@ runs. A container that comes back by itself after a reboot is the one it was, wi
 
 Left blank it is worked out (`ManagedDatabase.ConnectionRules`): the engine's own number (100, or 151 for MySQL and
 MariaDB) up to 1 GiB of memory, then one more per 6 MB (PostgreSQL), 5 MB (MySQL) or 14 MB (MariaDB) above it, what a
-working connection was measured to take. A person may set any number the engine starts with, and is told when it is
-more than that.
+working connection was measured to take, of the memory the cache below leaves. A person may set any number the engine
+starts with, and is told when it is more than that.
+
+How much memory a PostgreSQL server keeps its data in is set the same way (`cache_mb`): a quarter of its memory when
+left blank, never under PostgreSQL's own 128 MB, given as `shared_buffers` with `effective_cache_size` at three quarters.
+MySQL and MariaDB keep their own 128 MB: at 1 GiB their base and connections leave no room for a quarter
+(`ManagedDatabase.Engine.takesCache`).
 
 `EngineConnections` asks each running server every minute what it takes and who holds it. An alert goes out once when
 fewer connections are free than one busy app opens (24, or a quarter of a small server's) for five minutes in a row:

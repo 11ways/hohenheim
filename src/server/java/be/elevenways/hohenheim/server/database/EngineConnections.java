@@ -22,6 +22,7 @@ import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -92,9 +93,10 @@ public final class EngineConnections {
      *
      * @param limit    the connections it takes
      * @param reserved how many of those it keeps for administrators
+     * @param cacheMb  the memory (MB) it keeps its data in, null for an engine that is not asked
      * @param holders  who holds one now, those that hold most first
      */
-    public record Reading(int limit, int reserved, @NonNull List<Holder> holders) {
+    public record Reading(int limit, int reserved, @Nullable Integer cacheMb, @NonNull List<Holder> holders) {
 
         /** @return how many connections are held now */
         public int used() {
@@ -155,19 +157,35 @@ public final class EngineConnections {
     }
 
     /**
-     * A shared server's number of connections, as set and as it runs.
+     * A shared server's number of connections and the memory it keeps its data in, as set and as it runs.
      *
      * @param set      the number a person set, null for the one worked out from its memory
      * @param declared the number its next restart starts it with
      * @param advised  the number worked out from its memory
      * @param memoryMb the memory it may use
+     * @param cacheMb  the memory (MB) its next restart keeps its data in, null for an engine Hohenheim sets none for
      * @param reading  what the running server answered last, null while that is unknown
      */
-    public record State(@Nullable Integer set, int declared, int advised, int memoryMb, @Nullable Reading reading) {
+    public record State(@Nullable Integer set, int declared, int advised, int memoryMb, @Nullable Integer cacheMb,
+                        @Nullable Reading reading) {
 
         /** @return whether the running server is known to take another number than its next start gives it */
         public boolean waitsForRestart() {
             return this.reading != null && this.reading.limit() != this.declared;
+        }
+
+        /** @return whether the running server is known to keep its data in other memory than its next start gives it */
+        public boolean cacheWaitsForRestart() {
+            return this.cacheMb != null && this.reading != null && this.reading.cacheMb() != null
+                && !this.cacheMb.equals(this.reading.cacheMb());
+        }
+
+        /** @return that the memory for data leaves too little for the work itself, in words; null when it does not */
+        public @Nullable Microcopy cacheBeyondMemory() {
+            return this.cacheMb == null || this.cacheMb <= Math.max(this.memoryMb / 2, DatabaseContainerKind.OWN_CACHE_MB)
+                ? null : HohenheimMicrocopy.DATABASE_ENGINE.of("cache_beyond_memory")
+                    .withArg("cache", ByteUnit.MEGABYTE.bytes(this.cacheMb))
+                    .withArg("memory", ByteUnit.MEGABYTE.bytes(this.memoryMb));
         }
 
         /** @return that the number set is more than the memory carries, in words; null when it is not */
@@ -200,18 +218,34 @@ public final class EngineConnections {
         }
     }
 
-    /** @return the number a person set on a server, null for the one worked out from its memory */
-    static @Nullable Integer setOn(@NonNull EngineHost host) {
-        Row instance = DatabaseInstances.ownedBy(host);
-        return instance == null ? null
-            : RawValues.parsedInt(InstanceModel.settingsOf(instance).get(DatabaseContainerKind.CONNECTION_LIMIT.getName()));
+    /**
+     * Refuses an amount of memory for data a server does not start with, or any for an engine that is told none.
+     *
+     * @throws Violations {@code cache_mb_range} or {@code cache_mb_not_taken} on the entry
+     */
+    static void requireCacheTaken(ManagedDatabase.@NonNull Engine engine, @Nullable Integer cacheMb) {
+        String name = DatabaseContainerKind.CACHE_MB.getName();
+        if (cacheMb != null && !engine.takesCache()) {
+            throw Violations.ofField(name, cacheMb, HohenheimMicrocopy.VIOLATIONS.of("cache_mb_not_taken"));
+        }
+        if (cacheMb != null && (cacheMb < 1 || cacheMb > DatabaseContainerKind.MOST_CACHE_MB)) {
+            throw Violations.ofField(name, cacheMb, HohenheimMicrocopy.VIOLATIONS.of("cache_mb_range")
+                .withArg("most", DatabaseContainerKind.MOST_CACHE_MB));
+        }
     }
 
-    /** {@link #setOn(EngineHost)} of a stored server; null for a row whose engine this build does not know. */
-    public static @Nullable Integer setOn(@NonNull Row engine) {
+    /** @return a number a person set on a server, null for the one worked out from its memory */
+    static @Nullable Integer setOn(@NonNull EngineHost host, @NonNull IntegerField number) {
+        Row instance = DatabaseInstances.ownedBy(host);
+        return instance == null ? null
+            : RawValues.parsedInt(InstanceModel.settingsOf(instance).get(number.getName()));
+    }
+
+    /** {@link #setOn(EngineHost, IntegerField)} of a stored server; null for a row whose engine this build does not know. */
+    public static @Nullable Integer setOn(@NonNull Row engine, @NonNull IntegerField number) {
         return engine.get(DatabaseEngineModel.ID) == null
             || ManagedDatabase.Engine.forToken(engine.get(DatabaseEngineModel.ENGINE)) == null ? null
-            : setOn(EngineHost.ofEngine(engine));
+            : setOn(EngineHost.ofEngine(engine), number);
     }
 
     /** @return a shared server's number of connections; null for an engine that has none, or a server with no engine */
@@ -232,7 +266,8 @@ public final class EngineConnections {
         }
         int memoryMb = DatabaseContainerKind.memoryMb(settings);
         return new State(RawValues.parsedInt(settings.get(DatabaseContainerKind.CONNECTION_LIMIT.getName())), declared,
-            rules.workedOut(memoryMb), memoryMb, InstanceModel.STATUS_RUNNING.equals(instance.get(InstanceModel.STATUS))
+            DatabaseContainerKind.workedOut(rules, settings), memoryMb, DatabaseContainerKind.cacheMb(settings),
+            InstanceModel.STATUS_RUNNING.equals(instance.get(InstanceModel.STATUS))
                 ? lastReading(engine.get(DatabaseEngineModel.ID)) : null);
     }
 
@@ -315,7 +350,7 @@ public final class EngineConnections {
      */
     static @Nullable Reading parse(@NonNull String answer) {
         List<String> lines = answer.lines().map(String::trim).filter(line -> !line.isEmpty()).toList();
-        if (lines.isEmpty() || !lines.getFirst().matches("[0-9]{1,9} [0-9]{1,9}")) {
+        if (lines.isEmpty() || !lines.getFirst().matches("[0-9]{1,9} [0-9]{1,9}( [0-9]{1,9})?")) {
             return null;
         }
         String[] numbers = lines.getFirst().split(" ");
@@ -327,7 +362,8 @@ public final class EngineConnections {
             }
             holders.add(new Holder(line.substring(0, split), Integer.parseInt(line.substring(split + 1))));
         }
-        return new Reading(Integer.parseInt(numbers[0]), Integer.parseInt(numbers[1]), List.copyOf(holders));
+        return new Reading(Integer.parseInt(numbers[0]), Integer.parseInt(numbers[1]),
+            numbers.length > 2 ? Integer.valueOf(numbers[2]) : null, List.copyOf(holders));
     }
 
     // -- the alert ----------------------------------------------------------------------------------------------------

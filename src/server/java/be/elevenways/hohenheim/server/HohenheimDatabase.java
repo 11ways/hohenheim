@@ -67,6 +67,26 @@ public class HohenheimDatabase {
     }
 
     /**
+     * How long an offline command waits for a lock the running server holds: a start writes for longer than the five
+     * seconds a server waits for another program's write.
+     */
+    private static final int OFFLINE_LOCK_WAIT_MILLIS = 60_000;
+
+    /**
+     * {@link #openDatasource()} for an offline command beside a server that may be starting: it waits a minute for the
+     * file's lock, unless the address of the database says another time, and then fails as before.
+     */
+    public static SqlDatasource openOfflineDatasource() {
+        return openDatasource(true);
+    }
+
+    /** @return the address a SQLite file is opened at by an offline command, any other address as it is */
+    public static @NonNull String offlineUrl(@NonNull String url) {
+        return !url.startsWith("jdbc:sqlite:") || url.contains("busy_timeout=") ? url
+            : url + (url.contains("?") ? "&" : "?") + "busy_timeout=" + OFFLINE_LOCK_WAIT_MILLIS;
+    }
+
+    /**
      * Builds the datasource and registers it as the framework default, without
      * migrating: the migration-CLI path supplies it to ServerZenitRuntime, which owns
      * the run and closes it afterwards.
@@ -75,6 +95,10 @@ public class HohenheimDatabase {
      * @throws IllegalStateException when the resolved url is neither SQLite nor PostgreSQL; nothing was built
      */
     public static SqlDatasource openDatasource() {
+        return openDatasource(false);
+    }
+
+    private static SqlDatasource openDatasource(boolean offline) {
         String fallback = fallbackUrl();
         DatasourceFactory.Resolution resolved = resolution(fallback);
         requireProvenEngine(DatabaseEngine.forUrl(resolved.url()), resolved);
@@ -87,7 +111,14 @@ public class HohenheimDatabase {
         if (datasource != null) {
             Datasources.unregister(Datasources.DEFAULT, datasource);
         }
-        datasource = ServerZenitRuntime.registerDefaultDatasource(fallback);
+        String waiting = offline ? offlineUrl(resolved.url()) : resolved.url();
+        if (waiting.equals(resolved.url())) {
+            datasource = ServerZenitRuntime.registerDefaultDatasource(fallback);
+        } else {
+            SqliteDatasource file = new SqliteDatasource(waiting);
+            Datasources.register(Datasources.DEFAULT, file);
+            datasource = file;
+        }
         return datasource;
     }
 

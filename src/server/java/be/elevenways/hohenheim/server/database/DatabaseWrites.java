@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.Secret;
@@ -23,6 +24,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -303,8 +305,10 @@ public final class DatabaseWrites {
         }
         String image = trimmed(values.get(DatabaseEngineModel.IMAGE.getName()));
         engine.requireDataPathKnown(engine.createdImage(image));
-        Integer connections = connectionLimitAmong(values);
-        EngineConnections.requireTaken(engine, engine.createdImage(image), connections);
+        Map<IntegerField, Integer> numbers = numbersAmong(values);
+        EngineConnections.requireTaken(engine, engine.createdImage(image),
+            numbers.get(DatabaseContainerKind.CONNECTION_LIMIT));
+        EngineConnections.requireCacheTaken(engine, numbers.get(DatabaseContainerKind.CACHE_MB));
         // A new server stores its engine's created memory limit when none is given (Engine#createdLimits).
         ResourceLimits limits = engine.createdLimits(ResourceLimits.of(
             values.get(DatabaseEngineModel.MEMORY_LIMIT_MB.getName()) instanceof Integer mb ? mb : null,
@@ -331,9 +335,11 @@ public final class DatabaseWrites {
         // Books the engine against the host budget through the instance write hook, and refuses here (never on a pool
         // thread minutes later) when it does not fit.
         DatabaseEngines.reserveRow(row, limits);
-        if (connections != null) {
-            DatabaseInstances.storeConnectionLimit(EngineHost.ofEngine(row), connections);
-        }
+        numbers.forEach((number, set) -> {
+            if (set != null) {
+                DatabaseInstances.storeNumber(EngineHost.ofEngine(row), number, set);
+            }
+        });
 
         Integer engineId = row.get(DatabaseEngineModel.ID);
         if (engineId != null) {
@@ -345,9 +351,9 @@ public final class DatabaseWrites {
     /**
      * An engine's change: the two ceilings, off the merged record, through the lane shared with the databases (refused
      * in words, naming the move, before anything is written while its engine keeps its data on a named volume), and
-     * its number of connections where the write names one.
+     * its own numbers (the connections it takes, the memory it keeps its data in) where the write names them.
      *
-     * AIDEV-NOTE: a new ceiling makes the container anew, a new number of connections alone touches nothing that runs
+     * AIDEV-NOTE: a new ceiling makes the container anew, a new number alone touches nothing that runs
      * (ProvisionedRecords.resize returns early on unchanged ceilings). Sent together, the number is stored between the
      * reservation and that recreate, so the recreate starts with it.
      *
@@ -357,25 +363,31 @@ public final class DatabaseWrites {
     public static void changeEngine(@NonNull Row existing, @NonNull Map<String, Object> values,
                                     OperationInput.@NonNull Values merged) {
         EngineHost host = EngineHost.ofEngine(existing);
-        Integer asked = connectionLimitAmong(values);
-        EngineConnections.requireTaken(host.engine(), host.resolvedImage(), asked);
-        // A form sends the entry empty for an engine that takes none: nothing to store there.
-        Runnable connections = values.containsKey(DatabaseContainerKind.CONNECTION_LIMIT.getName())
-                && host.engine().connectionRules(host.resolvedImage()) != null
-                && !Objects.equals(asked, EngineConnections.setOn(host))
-            ? () -> DatabaseInstances.storeConnectionLimit(host, asked) : () -> { };
+        Map<IntegerField, Integer> numbers = numbersAmong(values);
+        EngineConnections.requireTaken(host.engine(), host.resolvedImage(),
+            numbers.get(DatabaseContainerKind.CONNECTION_LIMIT));
+        EngineConnections.requireCacheTaken(host.engine(), numbers.get(DatabaseContainerKind.CACHE_MB));
+        // A form sends an entry empty for an engine that takes none: nothing to store there.
+        numbers.entrySet().removeIf(each -> Objects.equals(each.getValue(), EngineConnections.setOn(host, each.getKey())));
+        Runnable store = () -> numbers.forEach((number, set) -> DatabaseInstances.storeNumber(host, number, set));
         ProvisionedRecords.resize(Models.get(DatabaseEngineModel.class), existing, merged, ENGINE_CEILINGS,
             (row, limits) -> {
                 ContainerVolumeMoves.requireOwnedMoved(DatabaseEngineModel.MODEL_ID, row.get(DatabaseEngineModel.ID));
                 DatabaseEngines.reserveRow(row, limits);
-                connections.run();
+                store.run();
             }, DatabaseEngines::redeployInBackground);
-        connections.run();
+        store.run();
     }
 
-    /** @return the number of connections these values name, null for none */
-    private static @Nullable Integer connectionLimitAmong(@NonNull Map<String, Object> values) {
-        return RawValues.parsedInt(values.get(DatabaseContainerKind.CONNECTION_LIMIT.getName()));
+    /** @return the server's own numbers these values name, null for one sent empty */
+    private static @NonNull Map<IntegerField, Integer> numbersAmong(@NonNull Map<String, Object> values) {
+        Map<IntegerField, Integer> numbers = new LinkedHashMap<>();
+        for (IntegerField number : DatabaseContainerKind.OWN_NUMBERS) {
+            if (values.containsKey(number.getName())) {
+                numbers.put(number, RawValues.parsedInt(values.get(number.getName())));
+            }
+        }
+        return numbers;
     }
 
     /**

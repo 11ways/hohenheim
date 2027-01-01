@@ -151,6 +151,15 @@ final class RotatedLogs {
     }
 
     /**
+     * Runs other work on the kept files between two tidies, off the caller's thread.
+     *
+     * @return false when it was not taken on, as a tidy runs and others wait
+     */
+    static boolean betweenTidies(@NonNull Runnable work) {
+        return TIDY.tryRunAsync(work) != null;
+    }
+
+    /**
      * Deletes every rotated day older than the keeping period, splits a rotated file holding earlier days into its
      * days, compresses every other day not compressed yet, and notes an outside rotation of the same file
      * ({@link OutsideRotation}), on the caller's thread.
