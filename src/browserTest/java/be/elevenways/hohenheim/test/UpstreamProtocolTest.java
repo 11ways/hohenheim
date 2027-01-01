@@ -17,6 +17,7 @@ import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.test.support.OutboundFixture;
+import be.elevenways.zenit.test.support.RawHttp;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsExchange;
 import com.sun.net.httpserver.HttpsServer;
@@ -1691,6 +1692,46 @@ class UpstreamProtocolTest {
             "Content-Type: application/grpc");
         assertThat(grpc.toLowerCase()).doesNotContain("content-encoding: gzip");
         assertThat(grpc).contains("200");
+    }
+
+    /** A browser holding a file's earlier version asks for the difference (RFC 9842): the app alone answers that. */
+    @Test
+    void aFileSentAsTheDifferenceFromTheBrowsersCopyPassesUntouched() throws Exception {
+        APP.renewDatabase();
+        String dictionary = ":0FJgTNexXd6z7q/gLPvNl5ntCT8WAwsok23XxH8WlLg=:";
+        String codings = "gzip, deflate, br, zstd, dcb, dcz";
+        // The coding's own first bytes, then enough repetition that a compressing proxy would make it smaller.
+        String difference = "\u005e\u002a\u004d\u0018\u0020\0\0\0" + "difference ".repeat(200);
+        Map<String, String> asked = new ConcurrentHashMap<>();
+        plainUpstream = com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        plainUpstream.createContext("/", ex -> {
+            asked.put("Available-Dictionary", String.valueOf(ex.getRequestHeaders().getFirst("Available-Dictionary")));
+            asked.put("Accept-Encoding", String.valueOf(ex.getRequestHeaders().getFirst("Accept-Encoding")));
+            ex.getResponseHeaders().set("Content-Type", "text/javascript");
+            ex.getResponseHeaders().set("Content-Encoding", "dcz");
+            ex.getResponseHeaders().set("Use-As-Dictionary", "match=\"/cms.app.js\"");
+            ex.getResponseHeaders().set("Vary", "Accept-Encoding, Available-Dictionary");
+            byte[] body = difference.getBytes(StandardCharsets.US_ASCII);
+            ex.sendResponseHeaders(200, body.length);
+            ex.getResponseBody().write(body);
+            ex.close();
+        });
+        plainUpstream.start();
+        setupSiteWithDomain("hohenheim:address", "difference.test", "exact",
+            Map.of("forward_host", "127.0.0.1", "forward_port", plainUpstream.getAddress().getPort()));
+        proxy = startProxy();
+
+        RawHttp.Answer answer = RawHttp.send(httpPort(proxy), "GET", "difference.test", "/cms.app.js?v=2",
+            Map.of("Accept-Encoding", codings, "Available-Dictionary", dictionary), null);
+
+        // 1. The app reads what the browser holds and takes.
+        assertThat(asked).isEqualTo(Map.of("Available-Dictionary", dictionary, "Accept-Encoding", codings));
+        // 2. The browser gets the app's own bytes, and every word they need.
+        assertThat(answer.status()).isEqualTo(200);
+        assertThat(answer.header("Content-Encoding")).isEqualTo("dcz");
+        assertThat(answer.header("Use-As-Dictionary")).isEqualTo("match=\"/cms.app.js\"");
+        assertThat(answer.header("Vary")).isEqualTo("Accept-Encoding, Available-Dictionary");
+        assertThat(answer.body()).isEqualTo(difference);
     }
 
     // -------------------------------------------------------------------
