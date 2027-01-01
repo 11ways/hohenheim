@@ -572,7 +572,7 @@ into, beside their memory and CPU:
 
 An application's releases, previews and pre-deploy command get a change at the next deploy; a running
 `docker_container` or workspace on Docker is made anew when it is saved. A static site, a stack service and a managed
-database have neither. A build keeps its own cap (`hohenheim.builds.pids_limit`), which only ever lowers the
+database have neither; a shared database server of more connections than that cap holds gets a higher one by itself. A build keeps its own cap (`hohenheim.builds.pids_limit`), which only ever lowers the
 installation's.
 
 ### A background worker beside an app ("Image from app")
@@ -900,7 +900,8 @@ ban. This installation's own visitors (`ProtectedVisitors`, below) have no limit
 **An address where nothing counts for a while.** For an event with many people behind one
 connection an address may hold a moment, `uncounted_until` among its settings. Until then nothing
 asked there counts against whoever asks it: no look-up, no points, no report and no limit, as for
-this installation's own visitors. Who is banned already stays out, a country the address refuses
+this installation's own visitors. Passwords are still tried at most 60 times a minute where the
+address asks for a sign-in, as from those visitors too. Who is banned already stays out, a country the address refuses
 stays refused, and what the same visitor asks at another address counts there. It ends by itself.
 
 **What the spam service knows of a visitor.** The background look-up below also

@@ -76,6 +76,7 @@ import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.stack.StackSpec;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
@@ -1418,6 +1419,15 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
             assertThat(admin.call("database_server_set", blank).error()).isFalse();
             assertThat(startCommand(engineInstance)).as("step 6b: a quarter again").contains("shared_buffers=512MB");
 
+            // 6c. Each connection is a process of the server: more of them than a container may hold by itself give it
+            //     a process limit of its own, and fewer take that away again.
+            assertThat(startSpec(engineInstance).limits().processes()).as("step 6c: 228 fit").isNull();
+            assertThat(admin.call("database_server_set", Map.of("code", serverCode, "connection_limit", 740)).error())
+                .isFalse();
+            assertThat(startSpec(engineInstance).limits().processes()).as("step 6c: THE ASSERTION").isEqualTo(804);
+            assertThat(admin.call("database_server_set", off).error()).isFalse();
+            assertThat(startSpec(engineInstance).limits().processes()).as("step 6c: 228 again").isNull();
+
             // 7. Short for four looks and roomy again, as in a deploy: nothing is told. Short for five, the last one
             //    a server that refuses even its administrator: told once, and on the dashboard until it has room.
             String title = "Database server " + PREFIX + "conn-server is running out of connections";
@@ -1472,8 +1482,12 @@ class DatabasesPageJourneyTest extends HohenheimTestBase {
 
     /** What the stored settings of a database server start its container with, null for its image's own command. */
     private static List<String> startCommand(int instanceId) {
+        return startSpec(instanceId).command();
+    }
+
+    private static InstanceSpec startSpec(int instanceId) {
         return new DatabaseContainerKind().specFor(instanceId, InstanceModel.settingsOf(
-            Models.get(InstanceModel.class).findById(instanceId))).command();
+            Models.get(InstanceModel.class).findById(instanceId)));
     }
 
     /** So many looks in a row at a server that answers so. */

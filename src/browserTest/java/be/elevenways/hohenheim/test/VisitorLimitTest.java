@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.proxy.VisitorLimit;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.upstream.kinds.SiteVisitorLimits;
+import be.elevenways.hohenheim.site.UnknownHostAnswer;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -209,6 +210,7 @@ class VisitorLimitTest extends HohenheimTestBase {
     @Test
     void aVisitorHasSoManyRequestsAtOnceAtOneAddress() throws Exception {
         String visitor = "203.0.113.10";
+        String unknownHosts = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.UNKNOWN_HOSTS);
         List<CompletableFuture<String>> asked = new ArrayList<>();
         try {
             // 1. An address without a limit, as every address was: all 60 at once from one visitor reach its app.
@@ -257,17 +259,27 @@ class VisitorLimitTest extends HohenheimTestBase {
             assertThat(VisitorLimit.visitorsInFlight()).as("step 8: and none is counted").isZero();
             settle(asked);
 
-            // 9. Nor has anybody at an address that counts nothing for now, whose own limit is one; past its moment it
-            //    has again.
+            // 9. Nor has anybody at an address that counts nothing for now, whose own limit is one.
             asked.addAll(together(10, UNCOUNTED, from(visitor)));
             until("step 9: the app holds all ten", () -> app.holds() == 10);
             assertThat(VisitorLimit.visitorsInFlight()).as("step 9: and none is counted").isZero();
             settle(asked);
+
+            // 10. A name nobody serves is not that address's own, though it answers it: its limit of one holds there.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.UNKNOWN_HOSTS_SITE, UNCOUNTED.replace('.', '-'));
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.UNKNOWN_HOSTS, UnknownHostAnswer.SITE.storageKey());
+            asked.addAll(together(2, "nobody.limit.test", from(visitor)));
+            until("step 10: one at once", () -> atTheAppAndWaiting(1, 1));
+            settle(asked);
+
+            // 11. Past its moment the address has its limit again.
             Now.setOffset(Duration.ofHours(2));
             asked.addAll(together(2, UNCOUNTED, from(visitor)));
-            until("step 9: one at once again", () -> atTheAppAndWaiting(1, 1));
+            until("step 11: one at once again", () -> atTheAppAndWaiting(1, 1));
         } finally {
             Now.setOffset(Duration.ZERO);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.UNKNOWN_HOSTS, unknownHosts);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.UNKNOWN_HOSTS_SITE, "");
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 30);
             settle(asked);
         }

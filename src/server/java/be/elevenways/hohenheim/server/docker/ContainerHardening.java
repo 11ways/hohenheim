@@ -620,7 +620,8 @@ public final class ContainerHardening {
      * needs more than 512 (Magpie's rehearsal, 2026-12-24: 535 with four browsers open, and at the cap Java started
      * no thread). Who may set it is judged where it is written, never here: a tenant changes no such setting and makes
      * no app with one above the default but its approved template's own (TenantWrites). Only the app's own container
-     * and its pre-deploy command's are made with it (DockerInstanceRuntime), no other helper beside it. {@code
+     * and its pre-deploy command's are made with it (DockerInstanceRuntime), no other helper beside it, and a shared
+     * database server's with what its connections need (DatabaseContainerKind.withProcesses). {@code
      * PidsLimit} itself stays outside {@link #PERMITTED_KEYS}, so a raw spec sets neither.
      *
      * @param processes the most processes the container may hold

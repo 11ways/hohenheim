@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
 import be.elevenways.hohenheim.server.game.GamePackage;
 import be.elevenways.hohenheim.server.host.StorageNeed;
@@ -143,6 +144,9 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("cache_mb"))
             .help(HohenheimMicrocopy.HELP.of("cache_mb")).build());
 
+    /** The processes a server holds beside one per connection: its own background work and what we run in it. */
+    private static final int PROCESSES_BESIDE = 64;
+
     /** The numbers a person sets on the server itself, which no owner's record carries. */
     static final List<IntegerField> OWN_NUMBERS = List.of(CONNECTION_LIMIT, CACHE_MB);
 
@@ -219,8 +223,8 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         PortPublication publication =
             new PortPublication(engine.port, PortPublication.TCP, false, null, null);
 
-        InstanceSpec.Builder spec = ContainerSettings.spec(instanceId, image, settings, defaultFootprintMb(settings),
-                engine.hardening())
+        InstanceSpec.Builder spec = ContainerSettings.spec(instanceId, image, withProcesses(settings),
+                defaultFootprintMb(settings), engine.hardening())
             .binds(binds)
             .publication(publication)
             .tmpfs(tmpfs);
@@ -234,6 +238,24 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
             spec.command(command);
         }
         return spec.build();
+    }
+
+    /**
+     * The settings with the process limit a server of this many connections needs, where that is more than a container
+     * may hold by itself.
+     *
+     * AIDEV-NOTE: each connection is a process of PostgreSQL's and a thread of MySQL's, and the kernel counts both.
+     * Measured 2027-01-01, pgvector pg19: 740 connections (what 6 GiB gives) under the usual 512 end in "could not fork
+     * new process for connection", under 780 all work; 481 working ones held 492 processes.
+     */
+    private static @NonNull Map<String, Object> withProcesses(@NonNull Map<String, Object> settings) {
+        Integer connections = connections(settings);
+        if (connections == null || connections + PROCESSES_BESIDE <= ContainerHardening.pidsLimit()) {
+            return settings;
+        }
+        Map<String, Object> raised = new LinkedHashMap<>(settings);
+        raised.put(InstanceKindFields.PROCESS_LIMIT, connections + PROCESSES_BESIDE);
+        return raised;
     }
 
     /** @return the start command giving a server its numbers; null where the engine keeps its own by itself */
@@ -266,7 +288,13 @@ public final class DatabaseContainerKind implements InstanceKindHandler {
         return rules == null ? null : set != null ? set : Integer.valueOf(workedOut(rules, settings));
     }
 
-    /** @return the number of connections worked out from the memory of these settings that its cache leaves */
+    /**
+     * The number of connections worked out from the memory of these settings that its cache leaves.
+     *
+     * AIDEV-NOTE: measured 2027-01-01, pgvector pg19 with every connection sorting 40,000 rows at once over more data
+     * than its cache, the kernel's own file cache left out: 97 held 631 MB of 1 GiB, 225 held 1448 MB of 2 GiB, 481
+     * held 2374 MB of 4 GiB. Nothing was killed or refused.
+     */
     static int workedOut(ManagedDatabase.@NonNull ConnectionRules rules, @NonNull Map<String, Object> settings) {
         Integer cache = cacheMb(settings);
         return rules.workedOut(memoryMb(settings) - Math.max(0, (cache == null ? 0 : cache) - RECKONED_CACHE_MB));

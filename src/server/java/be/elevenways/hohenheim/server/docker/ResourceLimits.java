@@ -44,7 +44,8 @@ import java.util.Objects;
  * {@code limits.processes}; a Docker container's is stamped by {@link ContainerHardening} alone ({@link #processCap}),
  * so {@link #applyTo} writes nothing for it and a spec carrying {@code PidsLimit} stays refused. Null is the server's
  * default on Docker ({@link ContainerHardening#pidsLimit()}) and no limit of its own on Incus. A stack service and a
- * managed database have none: their limits are columns, and none holds it.
+ * managed database have none: their limits are columns, and none holds it. A shared database server gets one worked out
+ * of its connections where the default is too few ({@code DatabaseContainerKind.withProcesses}).
  */
 public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, @Nullable Integer reservedMb,
                              @Nullable Integer swapMb, @Nullable Integer processes, @Nullable Integer shmMb) {

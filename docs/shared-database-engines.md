@@ -225,6 +225,10 @@ left blank, never under PostgreSQL's own 128 MB, given as `shared_buffers` with 
 MySQL and MariaDB keep their own 128 MB: at 1 GiB their base and connections leave no room for a quarter
 (`ManagedDatabase.Engine.takesCache`).
 
+Each connection is a process or a thread of the server, so one that takes more than the installation's
+`hohenheim.security.container_pids_limit` (512) holds is made with a process limit of its own: its connections and 64
+beside them (`DatabaseContainerKind.withProcesses`). It changes with them, at the same restart.
+
 `EngineConnections` asks each running server every minute what it takes and who holds it. An alert goes out once when
 fewer connections are free than one busy app opens (24, or a quarter of a small server's) for five minutes in a row:
 a deploy runs its app twice for less than that. An app whose last lines say it was refused one is failed in words
