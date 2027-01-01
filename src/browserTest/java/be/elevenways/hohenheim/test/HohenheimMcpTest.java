@@ -161,7 +161,8 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "hohenheim:scan_host_key", "hohenheim:scan_incus_cert", "hohenheim:set_server_memory_guard",
         "hohenheim:set_server_screen", "hohenheim:set_server_ssh_passwords",
         "hohenheim:site_deploy_from_repository", "hohenheim:spamservice_key_create",
-        "hohenheim:spamservice_key_enable", "hohenheim:spamservice_key_revoke", "hohenheim:start_database_now",
+        "hohenheim:spamservice_key_enable", "hohenheim:spamservice_key_revoke", // An assistant signs in with the keys of the person it works for, and would clear its own work.
+        "hohenheim:ssh_sign_in_fine", "hohenheim:start_database_now",
         "hohenheim:start_database_server_now", "hohenheim:stop_database_now",
         "hohenheim:stop_database_server_now", "hohenheim:stop_forcing_https", "hohenheim:stop_instance_now",
         "hohenheim:try_backup_target", "hohenheim:try_managed_backup_target", "hohenheim:update_game_domain",
@@ -178,9 +179,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "source hohenheim:reconcile_finding@admin",
         "source hohenheim:release_operation", "source hohenheim:release_operation@admin",
         "source hohenheim:release_operation@admin_picker", "source hohenheim:released_claim@admin",
-        "source hohenheim:spamservice_system_users",
-        // AIDEV-TODO: a sign-in over SSH has no code to be named by; its own reading tool comes with the judging of them.
-        "source hohenheim:ssh_program@admin", "source hohenheim:ssh_sign_in@admin"};
+        "source hohenheim:spamservice_system_users"};
 
     @AfterAll
     static void cleanUp() {

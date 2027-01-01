@@ -2,7 +2,7 @@
     live by the instance-stats channel, then the disk sweeper's stored observation. No script tag anywhere. -#}
 {% default t(scope: "instance_stats") %}
 {% declare title: String %}
-{% declare view: UsageView %}
+{% declare view: be.elevenways.hohenheim.traffic.UsageView %}
 {% declare disk: InstanceDiskView %}
 {% declare head: RecordHeadState = null %}
 {% extend "zenitcms:shell" var:title %}

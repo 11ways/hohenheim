@@ -38,6 +38,7 @@ public final class HohenheimSystemPurposes {
     /** What is usual among the SSH sign-ins of this server, and telling of one that is not. */
     public static final @NonNull SystemPurpose SSH_SIGN_INS = declare("ssh_sign_ins");
     public static final @NonNull SystemPurpose SSH_RECORDING = declare("ssh_recording");
+    public static final @NonNull SystemPurpose SSH_CHECKS = declare("ssh_checks");
     public static final @NonNull SystemPurpose NFT_RESYNC = declare("nft_resync");
     public static final @NonNull SystemPurpose DNS_NOTIFY = declare("dns_notify");
     /** What was seen of a computer that backs up here, whose key opens its place and carries no rights. */

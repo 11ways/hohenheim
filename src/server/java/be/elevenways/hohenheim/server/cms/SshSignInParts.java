@@ -1,5 +1,25 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.SshFound;
+import be.elevenways.hohenheim.server.HohenheimAi;
+import be.elevenways.hohenheim.server.security.SshChecks;
+import be.elevenways.hohenheim.server.security.SshWorkKinds;
+import be.elevenways.protoblast.common.value.Money;
+import be.elevenways.zenit.ai.server.usage.AiUsage;
+import java.util.Objects;
+import be.elevenways.zenit.widget.common.WidgetInstance;
+import be.elevenways.zenit.widget.common.builtin.AlertVariant;
+import be.elevenways.zenit.widget.common.builtin.AlertWidget;
+import be.elevenways.zenit.widget.common.data.NoticeData;
+import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.action.CmsActionResult;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationCommand;
+import be.elevenways.zenit.common.operation.OperationGate;
+import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -76,6 +96,41 @@ public final class SshSignInParts {
     private static final String STARTED = "started_line";
     private static final String OFTEN = "often";
     private static final String AT = "at";
+    private static final String CHECK = "check_line";
+    private static final String CHECK_MORE = "check_more";
+
+    /** The sign-ins, and what was started in them, of the servers their reader is shown. */
+    static final RowScope SIGN_INS = RowScope.within(HohenheimIds.id("shown_ssh_sign_ins"), SshSignInParts::shownSignIns);
+    static final RowScope PROGRAMS = RowScope.within(HohenheimIds.id("shown_ssh_programs"), SshSignInParts::shownPrograms);
+
+    private static final SubjectType<Row> SUBJECT = SubjectType.record(SshSignInModel.REF);
+
+    /**
+     * A person says that what a model found in a sign-in is fine.
+     *
+     * AIDEV-NOTE: a person's alone, never an assistant's: an assistant signs in with the same keys as the person it works
+     * for, and would clear its own work.
+     */
+    public static final Operation<Row, Void, Void> FINE = Operation.declare(HohenheimIds.id("ssh_sign_in_fine"))
+        .happened(OperationSentences.of("ssh_sign_in_fine"))
+        .label(words("check_fine"))
+        .icon(Icon.of("check"))
+        .one(SUBJECT)
+        .notForAssistants("an assistant signs in over SSH with the keys of the person it works for, and would say of its"
+            + " own work that it was fine")
+        .gate(OperationGate.open())
+        .command(OperationCommand.perSubject())
+        .register();
+
+    static {
+        OperationHandlers.attach(FINE)
+            .applies(SshSignInParts::mayBeCalledFine)
+            .handle(call -> {
+                SshChecks.saidFine(call.subject().get(SshSignInModel.ID),
+                    Objects.requireNonNull(call.access(), "a person says it").principal().displayName());
+                return null;
+            });
+    }
 
     private SshSignInParts() {
     }
@@ -85,13 +140,13 @@ public final class SshSignInParts {
     }
 
     /** @return the servers whose copies the reader is shown, and this one */
-    private static @NonNull Criteria shownSignIns() {
+    public static @NonNull Criteria shownSignIns() {
         List<UUID> shown = shownServers();
         return shown.isEmpty() ? SshSignInModel.SERVER_ID.isNull()
             : Criteria.or(SshSignInModel.SERVER_ID.isNull(), SshSignInModel.SERVER_ID.in(shown));
     }
 
-    private static @NonNull Criteria shownPrograms() {
+    public static @NonNull Criteria shownPrograms() {
         List<UUID> shown = shownServers();
         return shown.isEmpty() ? SshProgramModel.SERVER_ID.isNull()
             : Criteria.or(SshProgramModel.SERVER_ID.isNull(), SshProgramModel.SERVER_ID.in(shown));
@@ -114,22 +169,31 @@ public final class SshSignInParts {
             .column(ColumnSpec.fromField(SshSignInModel.ADDRESS).filterable().subtext(PLACE).build())
             .column(ColumnSpec.virtual(PLACE, words("ssh_from")).hidden().build())
             .column(ColumnSpec.virtual(STARTED, words("ssh_started")).build())
+            .column(ColumnSpec.virtual(CHECK, words("ssh_check")).subtext(CHECK_MORE).build())
+            .column(ColumnSpec.virtual(CHECK_MORE, words("ssh_check")).hidden().build())
+            .column(ColumnSpec.fromField(SshSignInModel.FOUND).filterable().hidden().build())
             .defaultSort(SortSpec.desc(SshSignInModel.SIGNED_IN_AT.getName()))
             .build();
         return PanelResource.builder(HohenheimIds.id("ssh_sign_in"), HohenheimSlugs.SSH_SIGN_INS,
-                SubjectType.record(SshSignInModel.REF))
+                SUBJECT)
             .label(words("ssh_plural"))
             .recordLabel(words("ssh_singular"))
             .description(words("ssh_nav_hint"))
             .icon(Icon.of("terminal"))
             .navGroup(HohenheimPanel.SECURITY_GROUP)
             .navOrder(41)
-            .scope(RowScope.within(HohenheimIds.id("shown_ssh_sign_ins"), SshSignInParts::shownSignIns))
-            .reads(ResourceReads.rows().pageBatch((rows, access) -> cells(rows)).title(SshSignInParts::title))
-            .list(ResourceList.rows(table).chrome(CmsSupport.FILTERABLE_LIST)
+            .scope(SIGN_INS)
+            .reads(ResourceReads.rows().pageBatch((rows, access) -> cells(rows)).titles(SshSignInParts::titles))
+            .list(ResourceList.rows(table).chrome(CmsSupport.FILTERABLE_LIST).facets().ruleFilters()
                 .search(SshSignInModel.ACCOUNT, SshSignInModel.ADDRESS, SshSignInModel.KEY_NAME, SshSignInModel.WAY)
                 .widgetsBelow(SshSignInParts::whereKept).build())
-            .actions(List.of(PanelAction.<Row>link(HohenheimIds.id("ssh_sign_in_block"), ActionPlacement.ROW)
+            .actions(List.of(PanelAction.<Row, Void>places(FINE, ActionPlacement.ROW, (request, result) ->
+                    CmsActionResult.refreshWithToast(words("check_called_fine")))
+                .label(words("check_fine")).description(words("check_fine_hint")).icon(Icon.of("check"))
+                .confirmation(ConfirmationSpec.of(words("check_fine_title"), words("check_fine"),
+                    words("check_fine_hint"), ActionStyle.DEFAULT))
+                .build(),
+                PanelAction.<Row>link(HohenheimIds.id("ssh_sign_in_block"), ActionPlacement.ROW)
                 .label(words("ssh_block")).icon(Icon.of("ban")).style(ActionStyle.DESTRUCTIVE)
                 .route((row, request) -> BanParts.blockTarget(row.get(SshSignInModel.ADDRESS), request.access().text(
                     HohenheimMicrocopy.ALERT.of("ssh_sign_in_block_reason").withArg("account", row.get(SshSignInModel.ACCOUNT)))))
@@ -160,7 +224,7 @@ public final class SshSignInParts {
             .navGroup(HohenheimPanel.SECURITY_GROUP)
             .showInNav(false)
             .parent(ResourceParent.of(HohenheimSlugs.SSH_SIGN_INS, SshProgramModel.SIGN_IN_ID).tab(HohenheimSlugs.SSH_PROGRAMS))
-            .scope(RowScope.within(HohenheimIds.id("shown_ssh_programs"), SshSignInParts::shownPrograms))
+            .scope(PROGRAMS)
             .reads(ResourceReads.rows().mapCells(SshSignInParts::programCell)
                 .title(program -> words("ssh_program_title").withArg("at", program.get(SshProgramModel.FIRST_AT))))
             .form(ResourceForm.<Row>of(FormSpec.builder().add(SshProgramModel.COMMAND).add(SshProgramModel.RAN_AS)
@@ -193,12 +257,73 @@ public final class SshSignInParts {
             said.add(words("ssh_often").withArg("times", program.get(SshProgramModel.TIMES))
                 .withArg("last", program.get(SshProgramModel.LAST_AT)));
         }
+        if (Boolean.TRUE.equals(program.get(SshProgramModel.POINTS))) {
+            said.add(words("check_points"));
+        }
         return said.isEmpty() ? "" : CmsSupport.resolvedText(Microcopy.sentences(said));
     }
 
-    static @NonNull Microcopy title(@NonNull Row signIn) {
-        return words("ssh_title").withArg("account", accountOf(signIn)).withArg("server", serverOf(signIn, shownNames()))
-            .withArg("at", signIn.get(SshSignInModel.SIGNED_IN_AT));
+    private static boolean mayBeCalledFine(@NonNull Row signIn) {
+        SshFound found = SshFound.of(signIn.get(SshSignInModel.FOUND));
+        return found != null && !found.good() && signIn.get(SshSignInModel.SAID_FINE_AT) == null;
+    }
+
+    /**
+     * What the check made of a sign-in, in a few words.
+     *
+     * AIDEV-NOTE: "fine" is said of what was looked at whole: while something waits it is not checked yet, and what was
+     * left unseen made it unknown where it was stored (SshChecks.leftUnseen).
+     *
+     * @return null where there is no check to speak of: nothing was recorded, or it was not on
+     */
+    private static @Nullable Microcopy checkWords(@NonNull Row signIn) {
+        SshFound found = SshFound.of(signIn.get(SshSignInModel.FOUND));
+        boolean waits = signIn.get(SshSignInModel.UNCHECKED_SINCE) != null;
+        if (signIn.get(SshSignInModel.SAID_FINE_AT) != null) {
+            return words("check_by_person").withArg("who", signIn.get(SshSignInModel.SAID_FINE_BY));
+        }
+        if (found == null || found.good()) {
+            return waits ? words("check_waits") : found == null ? null : SshFound.FINE.label();
+        }
+        SshWorkKinds.Kind kind = SshWorkKinds.of(signIn.get(SshSignInModel.FOUND_KIND));
+        return kind == null ? found.label() : words("check_with_kind").withArg("found", found.label())
+            .withArg("what", kind.shortly());
+    }
+
+    private static @NonNull Microcopy sureWords(@NonNull Row signIn) {
+        Integer sure = signIn.get(SshSignInModel.FOUND_SURE);
+        SshFound found = SshFound.of(signIn.get(SshSignInModel.FOUND));
+        return sure == null || found == null || found.good() ? Microcopy.literal("") : words("check_sure_short").withArg("sure", sure);
+    }
+
+    /** @return the band over a sign-in in which something was found, null for none */
+    private static @Nullable WidgetInstance band(@NonNull Row signIn, @NonNull AccessContext access) {
+        SshFound found = SshFound.of(signIn.get(SshSignInModel.FOUND));
+        Microcopy reason = SshChecks.reason(signIn);
+        if (found == null || reason == null || signIn.get(SshSignInModel.SAID_FINE_AT) != null) {
+            return null;
+        }
+        List<Microcopy> said = new ArrayList<>(List.of(reason));
+        if (signIn.get(SshSignInModel.FOUND_SURE) != null) {
+            said.add(words("check_sure").withArg("sure", signIn.get(SshSignInModel.FOUND_SURE)));
+        }
+        said.add(signIn.get(SshSignInModel.FOUND_TOLD_AT) != null
+            ? words("check_told").withArg("at", signIn.get(SshSignInModel.FOUND_TOLD_AT)) : words("check_not_told"));
+        AlertVariant variant = found == SshFound.ALARM ? AlertVariant.DESTRUCTIVE
+            : found == SshFound.LOOK ? AlertVariant.WARNING : AlertVariant.INFO;
+        return new WidgetInstance(AlertWidget.ID, Map.of("variant", variant.token())).withData(NoticeData.of(
+            access.text(Objects.requireNonNull(checkWords(signIn), "something was found")), access.text(Microcopy.sentences(said))));
+    }
+
+    /** AIDEV-NOTE: the names are read once for all rows, never a row's own read. */
+    private static @NonNull List<@Nullable Microcopy> titles(@NonNull List<Row> signIns) {
+        Map<UUID, String> names = shownNames();
+        List<@Nullable Microcopy> titles = new ArrayList<>();
+        for (Row signIn : signIns) {
+            titles.add(words("ssh_title").withArg("account", accountOf(signIn)).withArg("server", serverOf(signIn, names))
+                .withArg("at", signIn.get(SshSignInModel.SIGNED_IN_AT)));
+        }
+        return titles;
     }
 
     private static @NonNull Microcopy accountOf(@NonNull Row signIn) {
@@ -227,6 +352,8 @@ public final class SshSignInParts {
             case KEY_SHORT -> CmsSupport.resolvedText(keyLine(signIn));
             case PLACE -> CmsSupport.resolvedText(placeLine(signIn));
             case STARTED -> CmsSupport.resolvedText(startedWords(signIn));
+            case CHECK -> checkWords(signIn) instanceof Microcopy said ? CmsSupport.resolvedText(said) : "";
+            case CHECK_MORE -> CmsSupport.resolvedText(sureWords(signIn));
             default -> null;
         };
     }
@@ -290,7 +417,15 @@ public final class SshSignInParts {
             facts.add(fact(access, "ssh_recorded", words(keeper == null ? "ssh_kept_here_alone" : "ssh_kept_on")
                 .withArg("server", serverOf(signIn, names)).withArg("keeper", keeper)));
         }
-        return new WidgetTree(List.of(CardWidget.ofFacts(words("ssh_who"), facts)));
+        if (recorded && checkWords(signIn) instanceof Microcopy said) {
+            facts.add(fact(access, "ssh_check", said, sureWords(signIn)));
+        }
+        List<WidgetInstance> shown = new ArrayList<>();
+        if (band(signIn, access) instanceof WidgetInstance band) {
+            shown.add(AdminDashboard.section(band));
+        }
+        shown.add(CardWidget.ofFacts(words("ssh_who"), facts));
+        return new WidgetTree(shown);
     }
 
     private static @NonNull WidgetFact fact(@NonNull AccessContext access, @NonNull String label, @NonNull Microcopy... said) {
@@ -324,8 +459,45 @@ public final class SshSignInParts {
         if (facts.isEmpty()) {
             facts.add(WidgetFact.of(LinkedServers.ownName(), access.text(words("stands_off"))));
         }
-        return new WidgetTree(List.of(AdminDashboard.section(CardWidget.withLink(
+        List<WidgetInstance> cards = new ArrayList<>();
+        if (looks(access) instanceof WidgetInstance looks) {
+            cards.add(AdminDashboard.section(looks));
+        }
+        cards.add(AdminDashboard.section(CardWidget.withLink(
             CardWidget.ofFacts(words("ssh_where_kept"), facts), words("ssh_change"),
-            AttentionCollector.securitySettingsTarget().toUrl(), "gear"))));
+            AttentionCollector.securitySettingsTarget().toUrl(), "gear")));
+        return new WidgetTree(cards);
+    }
+
+    /**
+     * What the looks came to until now, for a person to judge whether they are any good.
+     *
+     * AIDEV-NOTE: counts over every server a model may look at, those kept to chosen people too: a number names none.
+     *
+     * @return null while the check is off and never looked at anything
+     */
+    private static @Nullable WidgetInstance looks(@NonNull AccessContext access) {
+        SshChecks.Tally tally = SshChecks.tally();
+        if (!SshChecks.on() && tally == null) {
+            return null;
+        }
+        List<WidgetFact> facts = new ArrayList<>();
+        SshChecks.Trouble trouble = SshChecks.INSTANCE.trouble();
+        boolean tells = HohenheimSettings.isOn(HohenheimSettings.Security.SSH_CHECK_TELLS);
+        facts.add(fact(access, "check_state", words(!SshChecks.on() ? "check_off" : trouble != null
+            ? "check_trouble_" + trouble.token() : tells ? "check_on" : "check_silent")));
+        if (tally != null) {
+            facts.add(fact(access, "check_since", words("check_since_at").withArg("at", tally.since())));
+            facts.add(fact(access, "check_looks", words("check_counts")
+                .withArg("fine", tally.found().get(SshFound.FINE) + tally.found().get(SshFound.USUAL))
+                .withArg("look", tally.found().get(SshFound.LOOK)).withArg("alarm", tally.found().get(SshFound.ALARM))
+                .withArg("unknown", tally.found().get(SshFound.UNKNOWN))));
+            facts.add(fact(access, "check_by_people", words("check_said_fine").withArg("count", tally.saidFine())));
+        }
+        Money spent = SshChecks.spentToday();
+        facts.add(fact(access, "check_cost", words(spent == null ? "check_cost_unknown" : "check_cost_today")
+            .withArg("spent", spent == null ? null : AiUsage.shown(spent)).withArg("most", AiUsage.shown(SshChecks.budget()))));
+        return CardWidget.withLink(CardWidget.ofFacts(words("check_card"), facts), words("check_models"),
+            CmsRoutes.panelIndex(HohenheimAi.SLUG).toUrl(), "wand-magic-sparkles");
     }
 }

@@ -5,6 +5,7 @@ import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.LongField;
@@ -59,6 +60,10 @@ public class SshRecorderModel extends Model {
 
     /** The server that keeps this one's copy; null for none. */
     public static final StringField KEPT_ON = SCHEMA.addField(StringField.builder().name("kept_on").build());
+
+    /** Whether the server of a copy lets a model of this one look at it also while only chosen people see that server. */
+    public static final BooleanField MAY_BE_CHECKED = SCHEMA.addField(BooleanField.builder().name("may_be_checked")
+        .defaultValue(false).build());
 
     private static final Noun NOUN = new Noun(Map.of(
         "en", new Noun.Forms("SSH recorder", "SSH recorders", Map.of(NounFact.ARTICLE, "an")),

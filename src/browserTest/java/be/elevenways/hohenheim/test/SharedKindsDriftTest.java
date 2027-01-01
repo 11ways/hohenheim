@@ -51,6 +51,7 @@ import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.model.ServerSystemModel;
 import be.elevenways.hohenheim.model.SpeedRunModel;
 import be.elevenways.hohenheim.model.SpeedWeeklyModel;
+import be.elevenways.hohenheim.model.SshCheckModel;
 import be.elevenways.hohenheim.model.SshProgramModel;
 import be.elevenways.hohenheim.model.SshRecorderModel;
 import be.elevenways.hohenheim.model.SshSignInModel;
@@ -175,6 +176,7 @@ class SharedKindsDriftTest {
             + " through the same read"),
         entry(SshSignInModel.class, "produced: a sign-in over SSH, handed to another server by the link's own call recorded"),
         entry(SshProgramModel.class, "produced: a program started after such a sign-in, handed over with it"),
+        entry(SshCheckModel.class, "produced: what a model here made of such programs, kept where it was asked"),
         entry(SshRecorderModel.class, "produced: how far each server's recording of its sign-ins has come"),
         entry(SpeedWeeklyModel.class, "the install itself: the weekly hour a server measures its own machine at,"
             + " kept where the measuring runs"),

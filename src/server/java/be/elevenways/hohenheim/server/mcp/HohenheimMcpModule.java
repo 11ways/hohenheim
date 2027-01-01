@@ -111,7 +111,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         NetworkMemberModel.MODEL_ID, SharedFolderModel.MODEL_ID, SharedFolderUseModel.MODEL_ID,
         SandboxModel.MODEL_ID, LocalNetworkModel.MODEL_ID, NetworkNameModel.MODEL_ID,
         DynamicDnsNameModel.MODEL_ID, DiskPoolModel.MODEL_ID, NotificationChannelModel.MODEL_ID,
-        MailWayModel.MODEL_ID);
+        MailWayModel.MODEL_ID, SshSignInModel.MODEL_ID, SshProgramModel.MODEL_ID);
 
     @Override
     public @NonNull Set<String> initializesAfter() {
@@ -331,6 +331,17 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(SiteAuthProviderModel.MODEL_ID, RecordSource.of(SiteAuthProviderModel.REF).project(
             SiteAuthProviderModel.NAME, SiteAuthProviderModel.PROVIDER_TYPE, SiteAuthProviderModel.REQUIRED_PERMISSION)
             .search(SiteAuthProviderModel.NAME));
+        // Who signed in over SSH, and what was started in each (list kind=ssh_program of=SI12), as its page shows them.
+        made.put(SshSignInModel.MODEL_ID, RecordSource.of(SshSignInModel.REF).baseCriteria(SshSignInParts::shownSignIns)
+            .project(SshSignInModel.SIGNED_IN_AT, SshSignInModel.ACCOUNT, SshSignInModel.ADDRESS, SshSignInModel.KEY_NAME,
+                SshSignInModel.WAY, SshSignInModel.NEWS, SshSignInModel.TIMES, SshSignInModel.ENDED_AT, SshSignInModel.RECORDED,
+                SshSignInModel.STARTED, SshSignInModel.FILES, SshSignInModel.FOUND, SshSignInModel.FOUND_KIND,
+                SshSignInModel.FOUND_SURE, SshSignInModel.SAID_FINE_AT, SshSignInModel.SERVER_ID)
+            .search(SshSignInModel.ACCOUNT, SshSignInModel.ADDRESS, SshSignInModel.KEY_NAME));
+        made.put(SshProgramModel.MODEL_ID, RecordSource.of(SshProgramModel.REF).baseCriteria(SshSignInParts::shownPrograms)
+            .project(SshProgramModel.FIRST_AT, SshProgramModel.RAN_AS, SshProgramModel.KIND, SshProgramModel.COMMAND,
+                SshProgramModel.TIMES, SshProgramModel.LAST_AT, SshProgramModel.FOUND, SshProgramModel.POINTS,
+                SshProgramModel.SIGN_IN_ID).search(SshProgramModel.COMMAND));
         // The system task runs, which task_run_end and task_run_pause name by their codes.
         made.put(SystemTaskHistoryModel.MODEL_ID, RecordSource.of(SystemTaskHistoryModel.REF).project(
             SystemTaskHistoryModel.TASK_TYPE, SystemTaskHistoryModel.STATUS, SystemTaskHistoryModel.PROGRESS_MESSAGE,

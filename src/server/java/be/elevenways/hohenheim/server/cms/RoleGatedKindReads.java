@@ -22,6 +22,8 @@ import be.elevenways.hohenheim.model.SiteFileBackupModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SshProgramModel;
+import be.elevenways.hohenheim.model.SshSignInModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
@@ -90,6 +92,9 @@ public final class RoleGatedKindReads {
         operatorsRead(DynamicDnsNameModel.REF);
         // A server's disk pool: operators read it, as its page and tool are theirs.
         operatorsRead(DiskPoolModel.REF);
+        // Who signed in over SSH: operators read it of the servers they are shown, as its pages and lists do.
+        operatorsReadWithin(SshSignInModel.REF, SshSignInParts.SIGN_INS);
+        operatorsReadWithin(SshProgramModel.REF, SshSignInParts.PROGRAMS);
         // A zone is read where its records are: a tenant reaches the zones holding his names (TenantScopes.DNS_ZONES).
         scopeReads(DnsZoneModel.REF, TenantScopes.DNS_ZONES);
         scopeReads(BuildHookModel.REF, TenantScopes.BUILD_HOOKS);
@@ -102,6 +107,11 @@ public final class RoleGatedKindReads {
     /** A kind only the admin panel lists: read by whoever the admin panel admits. */
     private static <M extends Model> void operatorsRead(@NonNull ModelRef<M> model) {
         readThrough(model, RecordSource.of(model).projectPrimaryKey().permission(HohenheimPanel.ACCESS).build());
+    }
+
+    /** {@link #operatorsRead} for a kind of which not every operator is shown every record. */
+    private static <M extends Model> void operatorsReadWithin(@NonNull ModelRef<M> model, @NonNull RowScope scope) {
+        readThrough(model, RecordSource.of(model).projectPrimaryKey().permission(HohenheimPanel.ACCESS).scopedBy(scope).build());
     }
 
     /** A kind with a /manage twin: read within the twin's scope. */

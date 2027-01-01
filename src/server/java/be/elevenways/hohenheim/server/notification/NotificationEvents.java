@@ -214,7 +214,11 @@ public enum NotificationEvents {
      */
     SSH_RECORDING_SILENT("ssh_recording_silent"),
     /** {@link #SSH_RECORDING_SILENT} of a linked server whose copy is kept here, as its keeper sees it. */
-    LINKED_SERVER_RECORDING_SILENT("linked_server_recording_silent", true);
+    LINKED_SERVER_RECORDING_SILENT("linked_server_recording_silent", true),
+    /** SshChecks raises this once for a sign-in in which a model is sure that somebody should look, while it may tell. */
+    SSH_CHECK_ALARM("ssh_check_alarm"),
+    /** {@link #SSH_CHECK_ALARM} of a sign-in on a linked server whose copy is kept here. */
+    LINKED_SERVER_SSH_CHECK_ALARM("linked_server_ssh_check_alarm", true);
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

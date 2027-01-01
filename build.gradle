@@ -23,7 +23,7 @@ blastApp {
     // zenit-3d draws the Traffic page's live picture and the TV page (ActivityDriver).
     implementation libs.zenit, libs.hawkeye, libs.plumage, libs.zenit.forms, libs.zenit.microcopy, libs.zenit.auth,
             libs.zenit.cms, libs.zenit.notifications, libs.zenit.delivery, libs.zenit.media, libs.zenit.kvm,
-            libs.zenit.traffic, libs.zenit3d
+            libs.zenit.traffic, libs.zenit3d, libs.zenit.ai
 }
 
 blastGuards {

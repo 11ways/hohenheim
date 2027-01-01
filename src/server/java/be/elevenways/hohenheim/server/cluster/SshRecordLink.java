@@ -46,6 +46,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@code security.ssh_recording_sent_while_kept} is off: it asks first ({@code op} {@code ask}, no content), and an
  * answer that does not say is taken for kept. Root on the keeper reads what is stored there, whatever its pages hide.
  *
+ * AIDEV-NOTE: each hand-over says whether a model of the keeper may look at it also while this server is kept to chosen
+ * people ({@code may_be_checked}); what does not say so is taken for no.
+ *
  * AIDEV-NOTE: the keeper says up to which change it has, so nothing about a hand-over is stored here and a keeper that
  * was away gets the rest, however much.
  *
@@ -80,6 +83,8 @@ public final class SshRecordLink {
     private @Nullable UUID keeper;
     private long have;
     private boolean kept;
+    /** What the keeper was last told of whether a model there may look at the copy. */
+    private boolean toldMay;
     private Instant askedAt = Instant.EPOCH;
     private volatile Instant failedAt = Instant.EPOCH;
 
@@ -143,14 +148,18 @@ public final class SshRecordLink {
             return;
         }
         UUID id = to.get(LinkedServerModel.ID);
-        if (!id.equals(this.keeper) || !Now.instant().isBefore(this.askedAt.plus(ASK_AGAIN))) {
-            Map<String, Object> answer = asked(to, Map.of("op", "ask"));
+        // Said with the question too: once nothing is sent any more, that is the only word that still reaches the keeper.
+        boolean may = HohenheimSettings.isOn(HohenheimSettings.Security.SSH_CHECK_WHILE_KEPT)
+            && HohenheimSettings.isOn(HohenheimSettings.Security.SSH_RECORDING_SENT_WHILE_KEPT);
+        if (!id.equals(this.keeper) || may != this.toldMay || !Now.instant().isBefore(this.askedAt.plus(ASK_AGAIN))) {
+            Map<String, Object> answer = asked(to, Map.of("op", "ask", "may_be_checked", may));
             if (answer == null) {
                 return;
             }
             this.kept = !Boolean.FALSE.equals(answer.get("kept"));
             this.have = answer.get("have") instanceof Number number ? number.longValue() : 0;
             this.keeper = id;
+            this.toldMay = may;
             this.askedAt = Now.instant();
         }
         List<Row> rows;
@@ -168,7 +177,8 @@ public final class SshRecordLink {
                 (signIn ? signIns : programs).add(told(row, signIn ? OF_SIGN_IN : OF_PROGRAM));
             }
             Map<String, Object> answer = asked(to, Map.of("op", "rows", "standing", standing.token(), "last", last,
-                "sign_ins", signIns, "programs", programs));
+                "sign_ins", signIns, "programs", programs,
+                "may_be_checked", may));
             if (answer == null || !(answer.get("have") instanceof Number number)) {
                 this.keeper = null;
                 return;
@@ -206,6 +216,8 @@ public final class SshRecordLink {
     static @Nullable Map<String, Object> answer(@NonNull Row server, @NonNull Map<String, Object> body) {
         UUID id = server.get(LinkedServerModel.ID);
         if ("ask".equals(body.get("op"))) {
+            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SSH_RECORDING, () ->
+                SshRecords.INSTANCE.mayBeChecked(id, Boolean.TRUE.equals(body.get("may_be_checked"))));
             return Map.of("kept", ServerSight.kept(server), "have", SshRecords.recorder(id).get(SshRecorderModel.HAVE));
         }
         Standing standing = Standing.of(body.get("standing"));
@@ -221,7 +233,8 @@ public final class SshRecordLink {
             readSignIns.forEach(row -> row.set(SshSignInModel.RECORDED, true));
             readSignIns.forEach(row -> row.set(SshSignInModel.PROCESS, 0L));
             ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SSH_RECORDING, () ->
-                SshRecords.INSTANCE.copy(server, readSignIns, readPrograms, last.longValue(), standing));
+                SshRecords.INSTANCE.copy(server, readSignIns, readPrograms, last.longValue(), standing,
+                    Boolean.TRUE.equals(body.get("may_be_checked"))));
         } catch (IllegalArgumentException unreadable) {
             return null;
         }

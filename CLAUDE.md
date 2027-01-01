@@ -146,6 +146,9 @@ silently aborts used to make a run of nothing look green.
 - What is started after an SSH sign-in (`security.ssh_recording`) is Debian's auditd in a unit of ours (helper `ssh-recording`), read by
   `SshRecorder` from files in memory and stored by `SshRecords` alone. A command passes `SshRecords.blanked` before anything else
   sees it: never store, send or log one that did not.
+- A model's look at those lines (`security.ssh_check`, off by default) is `SshChecks` over zenit-ai's `DecisionLane` (key, model and
+  route on the panel `/ai`, `HohenheimAi`), a stretch of work at a time. It blocks nothing, tells nobody until a person switches
+  `ssh_check_tells` on, and "not checked" is never fine. Its rules and questions are `SshQuestions`, its kinds `SshWorkKinds`.
 - Handlers are long-lived: created when a site loads, updated on config change, destroyed on removal. Not per-request.
 - ClientMain registers nothing by hand: models self-register at class-load (the generated `BlastAutoLoadInit`), and record sources are the server's alone (`HohenheimRecordSources`, `AdminSources`, `ManagePanel`). The one explicit call is `HohenheimChannels.init()`, before `ClientZenitRuntime.main`, because the stats channel must exist before a Stats tag opens a link.
 
@@ -202,7 +205,7 @@ on kuifje and robbedoes 2026-11-08, pinned), `M003_CertificateSigningRequests` (
 (`2026_11_24_000001`, all three applied on starfleet, robbedoes and kuifje 2026-11-24, pinned) and
 `M008_StreamPortLists` (`2026_11_25_000001`, applied on starfleet, robbedoes and kuifje 2026-11-25, pinned), then
 M009 to M032, published and pinned (`HohenheimMigration`'s doc says where each was applied);
-M033 to M035 (`M035_BackupPlaces`) are published too; none is open, the next schema change starts M036. The baseline is
+M033 to M035 (`M035_BackupPlaces`) are published too; `M036_SshChecks` is the open one. The baseline is
 `src/common/java/be/elevenways/hohenheim/migration/M001_HohenheimBaseline.java`
 (version `2026_10_21_000001`, name `hohenheim_baseline`: the workspace's squash-baseline
 convention), GENERATED on 2026-10-21 by folding
@@ -242,7 +245,7 @@ those citations are history, not files you will find.
   build green. Comments and formatting are outside the digest.
 - A chain has at most ONE migration newer than its last published (live-deployed) version.
   M001 to M035 are published and frozen (`HohenheimMigration`'s doc says where each was applied);
-  none is open: the next schema change starts M036, and further ones edit that until a live deploy publishes it. A block added to the open migration
+  `M036_SshChecks` is open, and further schema changes edit it until a live deploy publishes it. A block added to the open migration
   after a deploy applied it must be one the reconcile can judge (an added table or column, never a changed column),
   or the next deploy rehearsal refuses: publish it and start the next migration instead.
   Use the ORM DSL (`alterTable` + `addColumn`/`dropColumn`), never raw SQL.

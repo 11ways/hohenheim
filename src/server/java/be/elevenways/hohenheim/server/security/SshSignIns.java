@@ -293,18 +293,23 @@ public final class SshSignIns {
         }
         this.memory = before.with(arrival, place);
         this.keep();
-        record(arrival, wordsOf(news), again);
+        UUID row = record(arrival, wordsOf(news), again);
         if (server != null && HohenheimSettings.isOn(HohenheimSettings.Security.SSH_SIGN_INS_TOLD)) {
-            tell(server, arrival, news, before, keys);
+            tell(server, arrival, news, before, keys, row);
         }
     }
 
-    /** Puts it in the list; what goes wrong there keeps nobody from being told. */
-    private static void record(@NonNull Arrival arrival, @NonNull String news, boolean again) {
+    /**
+     * Puts it in the list; what goes wrong there keeps nobody from being told.
+     *
+     * @return its row, null where it got none
+     */
+    private static @Nullable UUID record(@NonNull Arrival arrival, @NonNull String news, boolean again) {
         try {
-            SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), news, keyName(arrival.signIn()), again);
+            return SshRecords.INSTANCE.signedIn(arrival.signIn(), arrival.at(), news, keyName(arrival.signIn()), again);
         } catch (RuntimeException unkept) {
             Blast.log("SSH SIGN-INS: a sign-in could not be put in the list -", unkept.getMessage());
+            return null;
         }
     }
 
@@ -332,7 +337,7 @@ public final class SshSignIns {
     // -- the message -------------------------------------------------------------------------------------------------
 
     private static void tell(@NonNull Row server, @NonNull Arrival arrival, @NonNull Set<News> news,
-                             @NonNull Memory before, SshKeys.@Nullable State keys) {
+                             @NonNull Memory before, SshKeys.@Nullable State keys, @Nullable UUID row) {
         SshAuthLine.SignIn signIn = arrival.signIn();
         String name = ServerPrograms.nameOf(server, HostModel.localHostId());
         Instant lastOn = before.lastOn(signIn.account());
@@ -366,8 +371,12 @@ public final class SshSignIns {
                 + ":" + signIn.account() + ":" + signIn.key() + ":" + placeOf(signIn.connection().ip()),
             alert(subject).withArg("server", name).withArg("account", signIn.account()).withArg("way", signIn.key())
                 .withArg(ADDRESS, signIn.connection().ip()),
-            message, CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, server.get(HostModel.ID),
-                HohenheimSlugs.Tab.SSH_KEYS).toUrl());
+            message, row == null ? keysUrl(server) : SshChecks.urlOf(row));
+    }
+
+    private static @NonNull String keysUrl(@NonNull Row server) {
+        return CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, server.get(HostModel.ID),
+            HohenheimSlugs.Tab.SSH_KEYS).toUrl();
     }
 
     /** Where it came from: one of our own by its name, else the address with its country where that is known. */
@@ -382,19 +391,30 @@ public final class SshSignIns {
     }
 
     /**
-     * What a person may do from the message of a sign-in in the panel's inbox: see the server's keys, and block the
-     * address where a block of it would hold and there is none yet.
+     * What a person may do from the message of a sign-in in the panel's inbox: open it, see the server's keys, and block
+     * the address where a block of it would hold and there is none yet; from what a look at one found, open it.
      *
      * @return none for an item that tells no sign-in
      */
     public static @NonNull List<AlertWay> waysOf(@NonNull NotificationInboxItemView item, @NonNull AccessContext reader) {
         Microcopy title = item.title();
+        if (title != null && title.key().equals("ssh_check_alarm") && item.url() != null) {
+            return List.of(new AlertWay(reader.text(alert("ssh_sign_in_open")), item.url(), false));
+        }
         if (title == null || !title.key().startsWith("ssh_sign_in_") || item.url() == null
                 || !(title.args().get(ADDRESS) instanceof String ip)) {
             return List.of();
         }
         List<AlertWay> ways = new ArrayList<>();
-        ways.add(new AlertWay(reader.text(alert("ssh_sign_in_see_keys")), item.url(), false));
+        // A message from before the list was there, and one of a sign-in that got no row, leads to the keys alone.
+        boolean opens = item.url().contains("/" + HohenheimSlugs.SSH_SIGN_INS + "/");
+        Row server = opens ? server() : null;
+        if (opens) {
+            ways.add(new AlertWay(reader.text(alert("ssh_sign_in_open")), item.url(), false));
+        }
+        if (!opens || server != null) {
+            ways.add(new AlertWay(reader.text(alert("ssh_sign_in_see_keys")), opens ? keysUrl(server) : item.url(), opens));
+        }
         if (BanService.INSTANCE.refusalOf(ip, BanScope.EVERYTHING) == null && !BanService.INSTANCE.isBannedFromEverything(ip)) {
             ways.add(new AlertWay(reader.text(alert("ssh_sign_in_block")), BanParts.blockUrl(ip,
                 reader.text(alert("ssh_sign_in_block_reason")

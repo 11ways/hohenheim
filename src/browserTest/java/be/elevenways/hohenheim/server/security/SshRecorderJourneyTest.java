@@ -12,10 +12,8 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ArgumentMask;
-import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -80,7 +78,7 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             kernel.write(kernel.run(3, "uname", "-a"), kernel.run(3, "uname", "-a"), kernel.changed(3, "/root/.ssh", "authorized_keys", "hohenheim-in"),
                 kernel.changed(3, "/", "/etc/cron.d/x", "hohenheim-starts"));
             kernel.follow();
-            Row uname = programs(signIn).getFirst();
+            Row uname = SshSignInLooks.programs(signIn).getFirst();
             assertThat(uname.get(SshProgramModel.TIMES)).as("step 3").isEqualTo(3);
             assertThat(commands(signIn)).as("step 3").contains("/root/.ssh/authorized_keys", "/etc/cron.d/x");
             assertThat(only().get(SshSignInModel.STARTED)).as("step 3").isEqualTo(6);
@@ -120,7 +118,7 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             kernel.follow();
             assertThat(Models.get(SshSignInModel.class).find().where(SshSignInModel.PROCESS.eq(77L)).first()
                 .get(SshSignInModel.STARTED)).as("step 5").isEqualTo(1);
-            assertThat(find(signIn).get(SshSignInModel.ENDED_AT)).as("step 5").isNotNull();
+            assertThat(SshSignInLooks.stored(signIn).get(SshSignInModel.ENDED_AT)).as("step 5").isNotNull();
 
             // 5b. What the recorder had no room for is told, once it has room again.
             SshRecords.INSTANCE.stands(Standing.ON);
@@ -155,29 +153,29 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             // 6. A copy: its text and first moment stay, its counts only rise, and another server's row is not its to change.
             Row link = link("Feeny");
             Row copied = copyOf(signIn);
-            SshRecords.INSTANCE.copy(link, List.of(copied), List.of(), 10, Standing.ON);
+            SshRecords.INSTANCE.copy(link, List.of(copied), List.of(), 10, Standing.ON, false);
             UUID there = copied.get(SshSignInModel.ID);
             Row less = Models.get(SshSignInModel.class).find().noCache().where(SshSignInModel.ID.eq(there)).first();
             less.set(SshSignInModel.STARTED, 1);
             less.set(SshSignInModel.ADDRESS, "10.0.0.1");
-            SshRecords.INSTANCE.copy(link, List.of(less, find(signIn)), List.of(), 5, Standing.ON);
+            SshRecords.INSTANCE.copy(link, List.of(less, SshSignInLooks.stored(signIn)), List.of(), 5, Standing.ON, false);
             Row held = Models.get(SshSignInModel.class).find().noCache().where(SshSignInModel.ID.eq(there)).first();
             assertThat(List.of(held.get(SshSignInModel.STARTED), held.get(SshSignInModel.ADDRESS))).as("step 6")
                 .containsExactly(6, "185.220.101.47");
-            assertThat(find(signIn).get(SshSignInModel.SERVER_ID)).as("step 6").isNull();
+            assertThat(SshSignInLooks.stored(signIn).get(SshSignInModel.SERVER_ID)).as("step 6").isNull();
             Row foreign = Models.get(SshProgramModel.class).createEmptyRow();
             for (var field : SshProgramModel.SCHEMA.getFields().values()) {
                 foreign.set(field.getName(), (Object) uname.get(field));
             }
             foreign.set(SshProgramModel.ID, be.elevenways.protoblast.common.util.Uuids.v7());
-            SshRecords.INSTANCE.copy(link, List.of(), List.of(foreign), 10, Standing.ON);
+            SshRecords.INSTANCE.copy(link, List.of(), List.of(foreign), 10, Standing.ON, false);
             assertThat(Models.get(SshProgramModel.class).find().where(SshProgramModel.SERVER_ID.isNotNull()).all())
                 .as("step 6: nor put under a sign-in here").isEmpty();
             assertThat(SshRecords.recorder(link.get(LinkedServerModel.ID)).get(SshRecorderModel.HAVE)).as("step 6").isEqualTo(10);
 
             // 7. The pages, in both languages at both widths.
-            this.draw("/admin/" + HohenheimSlugs.SSH_SIGN_INS, "list");
-            this.draw(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SSH_SIGN_INS, signIn.get(SshSignInModel.ID), HohenheimSlugs.SSH_PROGRAMS).toUrl(),
+            SshSignInLooks.draw(page, this::navigateToApp, SHOTS, "/admin/" + HohenheimSlugs.SSH_SIGN_INS, "list");
+            SshSignInLooks.draw(page, this::navigateToApp, SHOTS, CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SSH_SIGN_INS, signIn.get(SshSignInModel.ID), HohenheimSlugs.SSH_PROGRAMS).toUrl(),
                 "sign-in");
             page.context().setExtraHTTPHeaders(Map.of());
             navigateToApp("/admin/" + HohenheimSlugs.SSH_SIGN_INS);
@@ -216,22 +214,13 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
         return rows.getFirst();
     }
 
-    private static Row find(Row signIn) {
-        return Models.get(SshSignInModel.class).find().noCache().where(SshSignInModel.ID.eq(signIn.get(SshSignInModel.ID))).first();
-    }
-
-    private static List<Row> programs(Row signIn) {
-        return Models.get(SshProgramModel.class).find().noCache().where(SshProgramModel.SIGN_IN_ID.eq(signIn.get(SshSignInModel.ID)))
-            .orderBy(SshProgramModel.FIRST_AT, SortOrder.ASC).all();
-    }
-
     private static List<String> commands(Row signIn) {
-        return programs(signIn).stream().map(program -> program.get(SshProgramModel.COMMAND)).toList();
+        return SshSignInLooks.programs(signIn).stream().map(program -> program.get(SshProgramModel.COMMAND)).toList();
     }
 
     /** The sign-in as another server would hand over one of its own like it. */
     private static Row copyOf(Row signIn) {
-        Row of = find(signIn);
+        Row of = SshSignInLooks.stored(signIn);
         Row row = Models.get(SshSignInModel.class).createEmptyRow();
         for (var field : SshSignInModel.SCHEMA.getFields().values()) {
             row.set(field.getName(), (Object) of.get(field));
@@ -250,18 +239,5 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
         link.set(LinkedServerModel.CONFIRMED_AT, Now.instant());
         Models.get(LinkedServerModel.class).save(link);
         return link;
-    }
-
-    private void draw(String path, String name) {
-        for (String language : List.of("en", "nl")) {
-            for (int width : List.of(1440, 390)) {
-                page.context().setExtraHTTPHeaders(Map.of("Accept-Language", language));
-                page.setViewportSize(width, 900);
-                navigateToApp(path);
-                page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + "-" + language + "-" + width + ".png"))
-                    .setFullPage(true));
-            }
-        }
-        page.setViewportSize(1440, 900);
     }
 }

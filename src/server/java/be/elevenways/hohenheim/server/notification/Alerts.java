@@ -130,6 +130,13 @@ public final class Alerts {
      */
     public static int trySendOf(@NonNull Collection<Row> servers, @NonNull NotificationEvents event,
                                 @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message) {
+        return trySendOf(servers, event, about, subject, message, null);
+    }
+
+    /** {@link #trySendOf(Collection, NotificationEvents, String, Microcopy, Microcopy)} with the page the alert opens. */
+    public static int trySendOf(@NonNull Collection<Row> servers, @NonNull NotificationEvents event,
+                                @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message,
+                                @Nullable String url) {
         try {
             StringJoiner keyed = new StringJoiner(":").add(about);
             servers.stream().map(server -> String.valueOf((Object) server.get(LinkedServerModel.ID)))
@@ -142,8 +149,8 @@ public final class Alerts {
                     people.retainAll(its);
                 }
             }
-            return people == null ? send(event, keyed.toString(), subject, message)
-                : sendTo(administrators(people), event, keyed.toString(), subject, message);
+            return people == null ? send(event, Set.of(), keyed.toString(), subject, message, url)
+                : sendTo(administrators(people), event, keyed.toString(), subject, message, url);
         } catch (RuntimeException failed) {
             Blast.log("ALERT: could not queue the", event.token(), "notification -", failed.getMessage());
             return -1;

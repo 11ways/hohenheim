@@ -110,7 +110,8 @@ class SystemSurfacesBrowserTest extends HohenheimTestBase {
             for (String event : List.of("backup_overdue", "backup_on_time", "write_once_differs",
                     "repository_damaged", "repository_sound", "computer_silent", "computer_back",
                     "computer_place_full", "computer_backups_removed", "way_out_silent",
-                    "ssh_sign_in_new", "ssh_recording_silent", "linked_server_recording_silent")) {
+                    "ssh_sign_in_new", "ssh_recording_silent", "linked_server_recording_silent",
+                    "ssh_check_alarm", "linked_server_ssh_check_alarm")) {
                 stored.addedOption(events[0], events[1], event);
             }
         }

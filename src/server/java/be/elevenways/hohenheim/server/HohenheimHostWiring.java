@@ -82,6 +82,8 @@ public final class HohenheimHostWiring implements ZenitModule {
         ManagePanel.registerSiteSource();
         // Who reads the codes of the kinds a role's panel entries alone used to judge, on every role set alike.
         RoleGatedKindReads.declare();
+        // The AI models' own panel, and the look a model takes at what was started over SSH.
+        HohenheimAi.install();
         // GET /: operators land on /admin (landingWeight 50), manage-only
         // tenants on /manage (default 100), nobody-with-a-panel gets a refusal.
         CmsPanels.installLandingRedirect();

@@ -6,12 +6,12 @@
        or an app's stats channel) on mount and folds each newer sample into them (InstanceStats.now); the graphs are
        the kept steps and stay as rendered. A bar opens its step one finer. The link is the element's own, released
        when it leaves the page (ChannelLinks). */
-    public required view: UsageView
+    public required view: be.elevenways.hohenheim.traffic.UsageView
 
     private transient latest: Map = null
-    private transient current: UsageView.Now = null
+    private transient current: be.elevenways.hohenheim.traffic.UsageView.Now = null
 
-    private computed now: UsageView.Now = current{:} ?? view.now
+    private computed now: be.elevenways.hohenheim.traffic.UsageView.Now = current{:} ?? view.now
     private computed free = InstanceStats.free(now{:})
 
     style {
@@ -109,7 +109,7 @@
     }
 
     /* One fact under a graph: its label over its value, a link where it leads somewhere. */
-    snippet fact(shown: UsageView.Fact) {
+    snippet fact(shown: be.elevenways.hohenheim.traffic.UsageView.Fact) {
         <span class="hh-usage-fact" attr:data-hh-usage-fact={% shown.key %}>
             <span class="hh-usage-muted">{{ shown.label }}</span>
             {% if shown.href != null %}
@@ -121,7 +121,7 @@
     }
 
     /* A card's graph of the span, or the words in its place while the span kept none of it. */
-    snippet graph(drawn: UsageView.Graph) {
+    snippet graph(drawn: be.elevenways.hohenheim.traffic.UsageView.Graph) {
         {% if drawn.empty != null %}
         <p class="hh-usage-muted" attr:data-hh-usage-empty={% drawn.key %}>{{ drawn.empty }}</p>
         {% else %}

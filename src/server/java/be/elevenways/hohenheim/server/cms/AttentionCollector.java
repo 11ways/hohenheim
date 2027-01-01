@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.OnboardingStage;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.ReconcileFindingModel;
+import be.elevenways.hohenheim.server.security.SshChecks;
 import be.elevenways.hohenheim.server.cluster.KeptArchive;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.HohenheimRoles;
@@ -152,6 +153,7 @@ public final class AttentionCollector {
         sandboxDoor(items);
         traffic(items);
         proteusSignIn(items);
+        sshChecks(items);
         borgPassphrasesNeverShown(items);
         BorgAttention.repositories(items, Now.instant());
         BorgAttention.pinnedBorg(items, Now.instant());
@@ -292,6 +294,29 @@ public final class AttentionCollector {
             CmsRoutes.settingsAnchor(ADMIN, SettingsPage.DEFAULT_SLUG,
                 HohenheimSettingsSections.SIGNIN.anchorOf(HohenheimSettings.AuthProteus.GROUP)),
             HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings")));
+    }
+
+    /**
+     * What keeps a model from looking at what was started over SSH, and, once it looked silently for
+     * {@link SshChecks#SILENT_FOR}, that a person is to say whether it may tell.
+     */
+    public static void sshChecks(@NonNull List<AttentionItem> items) {
+        SshChecks.Trouble trouble = SshChecks.INSTANCE.trouble();
+        if (!SshChecks.on()) {
+            return;
+        }
+        RouteTarget list = CmsRoutes.list(ADMIN, HohenheimSlugs.SSH_SIGN_INS);
+        if (trouble != null) {
+            items.add(item(AttentionSeverity.WARNING, "terminal", HohenheimMicrocopy.ATTENTION_TITLE.of("ssh_check_waits"),
+                HohenheimMicrocopy.SSH_SIGN_IN.of("check_trouble_" + trouble.token()), list,
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_ssh_sign_ins")));
+        }
+        SshChecks.Tally tally = HohenheimSettings.isOn(HohenheimSettings.Security.SSH_CHECK_TELLS) ? null : SshChecks.tally();
+        if (tally != null && tally.since().isBefore(Now.instant().minus(SshChecks.SILENT_FOR))) {
+            items.add(item(AttentionSeverity.INFO, "terminal", HohenheimMicrocopy.ATTENTION_TITLE.of("ssh_check_judge"),
+                HohenheimMicrocopy.ATTENTION_DETAIL.of("ssh_check_judge").withArg("at", tally.since()), list,
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_ssh_sign_ins")));
+        }
     }
 
     /**

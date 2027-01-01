@@ -72,6 +72,8 @@ class ServerSightGuardTest {
         Map.entry("vpn/VpnDeviceNames.java", 1),
         // Names whose address signed in, a kept server left out for every reader.
         Map.entry("security/SshSignIns.java", 1),
+        // Whether a model may be given what was started on a kept server; it says nothing of it.
+        Map.entry("security/SshChecks.java", 1),
         Map.entry("cluster/SshRecordLink.java", 2),
         // Whether the server that hands over is still linked; it says nothing of it.
         Map.entry("security/SshRecords.java", 1),
@@ -79,6 +81,8 @@ class ServerSightGuardTest {
         Map.entry("notification/Alerts.java", 1),
         // Kept entries joined to the servers ServerSight shows, or of one server whose row was loaded through it.
         Map.entry("cms/AppStates.java", 3),
+        // Whether the holder of an app this reader is already shown lets its master only look.
+        Map.entry("cms/AppOverview.java", 1),
         Map.entry("cms/ClusterLists.java", 2),
         Map.entry("cms/GitConnectionHolds.java", 1),
         Map.entry("cms/LinkedServerPage.java", 1),

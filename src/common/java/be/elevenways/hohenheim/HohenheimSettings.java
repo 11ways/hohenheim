@@ -1233,6 +1233,36 @@ public class HohenheimSettings {
                 + "stays on this server alone until this is switched on")
             .build();
 
+        public static final SettingDefinition<Boolean> SSH_CHECK = GROUP.buildSetting("ssh_check", Boolean.class)
+            .defaultValue(false)
+            .description("Let a model look afterwards at what was started after each SSH sign-in, here and on the servers "
+                + "managed from here whose copy is kept here. It never stops or delays anything. It is given the lines as "
+                + "they are kept, passwords and keys blanked, without the name of the server, the key or the address. Needs "
+                + "the recording, and a model of the kind Decision set up on the AI models page")
+            .build();
+
+        public static final SettingDefinition<Boolean> SSH_CHECK_TELLS = GROUP.buildSetting("ssh_check_tells",
+                Boolean.class)
+            .defaultValue(false)
+            .description("Tell the administrators when the model is sure that somebody should look. While this is off it "
+                + "only marks the list and counts, so that you can see first whether it is any good. Nothing switches "
+                + "this on by itself")
+            .build();
+
+        public static final SettingDefinition<String> SSH_CHECK_BUDGET = GROUP.buildSetting("ssh_check_budget",
+                String.class)
+            .defaultValue("0.10 USD")
+            .description("The most the looks may cost in a day, in US dollars, in which models are priced. What does not fit waits for "
+                + "the next day, and the page of the sign-ins says so")
+            .build();
+
+        public static final SettingDefinition<Boolean> SSH_CHECK_WHILE_KEPT = GROUP.buildSetting("ssh_check_while_kept",
+                Boolean.class)
+            .defaultValue(false)
+            .description("Let the server this one is managed from give what was started here to its model also while only "
+                + "chosen people may see this server there. Whoever provides that model is then given these lines")
+            .build();
+
         public static final SettingDefinition<Integer> AUTO_BAN_TTL_HOURS = GROUP.buildSetting("auto_ban_ttl_hours",
                 Integer.class)
             .defaultValue(720)

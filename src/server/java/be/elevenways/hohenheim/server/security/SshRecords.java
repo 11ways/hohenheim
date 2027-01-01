@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.SshCheckModel;
 import be.elevenways.hohenheim.model.SshProgramModel;
 import be.elevenways.hohenheim.model.SshRecorderModel;
 import be.elevenways.hohenheim.model.SshSignInModel;
@@ -49,6 +50,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -126,28 +128,32 @@ public final class SshRecords {
      * Somebody signed in, as sshd's own log says; the recorder may have said so a moment before.
      *
      * @param again whether the log is read once more, after a start: what is in the rows already is passed over
+     * @return the row it is in, null where it was passed over
      */
-    synchronized void signedIn(SshAuthLine.@NonNull SignIn signIn, @NonNull Instant at, @NonNull String news,
+    synchronized @Nullable UUID signedIn(SshAuthLine.@NonNull SignIn signIn, @NonNull Instant at, @NonNull String news,
                                @Nullable String keyName, boolean again) {
+        UUID in;
         try {
-            Models.get(SshSignInModel.class).getResolvedDatasource().inTransaction(() -> {
+            in = Models.get(SshSignInModel.class).getResolvedDatasource().inTransaction(() -> {
                 Row own = recorder(null);
+                UUID kept = null;
                 Instant told = own.get(SshRecorderModel.LOGGED_TO);
                 if (!again || told == null || at.isAfter(told)) {
-                    this.logged(signIn, at, news, keyName);
+                    kept = this.logged(signIn, at, news, keyName);
                     own.set(SshRecorderModel.LOGGED_TO, told == null ? at : later(told, at));
                     Models.get(SshRecorderModel.class).save(own);
                 }
-                return null;
+                return kept;
             });
         } catch (RuntimeException unkept) {
             this.open.clear();
             throw unkept;
         }
         SshRecordLink.INSTANCE.wake();
+        return in;
     }
 
-    private void logged(SshAuthLine.@NonNull SignIn signIn, @NonNull Instant at, @NonNull String news,
+    private @NonNull UUID logged(SshAuthLine.@NonNull SignIn signIn, @NonNull Instant at, @NonNull String news,
                         @Nullable String keyName) {
         Row row = this.saidBefore(signIn, at);
         if (this.onSince != null && at.isAfter(this.onSince) && (row == null || !row.get(SshSignInModel.RECORDED))) {
@@ -171,6 +177,7 @@ public final class SshRecords {
         row.set(SshSignInModel.NEWS, news);
         this.saveOwn(row);
         this.logged.set(signIn.process(), row.get(SshSignInModel.ID));
+        return row.get(SshSignInModel.ID);
     }
 
     /** The recorder saw a sign-in before the log said it was by a key of one command: it goes into the row of the day. */
@@ -184,6 +191,8 @@ public final class SshRecords {
         ofDay.set(SshSignInModel.STARTED, ofDay.get(SshSignInModel.STARTED) + row.get(SshSignInModel.STARTED));
         ofDay.set(SshSignInModel.FILES, ofDay.get(SshSignInModel.FILES) + row.get(SshSignInModel.FILES));
         ofDay.set(SshSignInModel.NOT_KEPT, ofDay.get(SshSignInModel.NOT_KEPT) + row.get(SshSignInModel.NOT_KEPT));
+        ofDay.set(SshSignInModel.UNCHECKED_SINCE, earlier(ofDay.get(SshSignInModel.UNCHECKED_SINCE),
+            row.get(SshSignInModel.UNCHECKED_SINCE)));
         SshProgramModel programs = Models.get(SshProgramModel.class);
         for (Row program : programs.find().where(SshProgramModel.SIGN_IN_ID.eq(from)).all()) {
             Row same = programs.find().where(SshProgramModel.SIGN_IN_ID.eq(to))
@@ -396,6 +405,7 @@ public final class SshRecords {
                 && model.find().where(SshProgramModel.SIGN_IN_ID.eq(id)).and(SshProgramModel.FIRST_AT.gte(day)).count()
                     + programs.size() >= MOST_A_DAY) {
             signIn.set(SshSignInModel.NOT_KEPT, signIn.get(SshSignInModel.NOT_KEPT) + 1);
+            SshChecks.leftUnseen(signIn);
             return;
         }
         row = model.createEmptyRow();
@@ -408,6 +418,11 @@ public final class SshRecords {
         row.set(SshProgramModel.FIRST_AT, at);
         row.set(SshProgramModel.LAST_AT, at);
         programs.put(key, row);
+        if (SshChecks.judges(null)) {
+            signIn.set(SshSignInModel.UNCHECKED_SINCE, earlier(signIn.get(SshSignInModel.UNCHECKED_SINCE), at));
+        } else {
+            SshChecks.leftUnseen(signIn);
+        }
     }
 
     // -- secrets -----------------------------------------------------------------------------------------------------
@@ -595,6 +610,7 @@ public final class SshRecords {
     /** The minute's work: a copy whose server went quiet, and once an hour what is older than is kept. */
     public void settle(@NonNull Instant at) {
         SshRecordLink.INSTANCE.lookForSilence(at);
+        SshChecks.INSTANCE.wake(at);
         synchronized (this) {
             if (at.isBefore(this.sweptAt.plus(Duration.ofHours(1)))) {
                 return;
@@ -604,6 +620,7 @@ public final class SshRecords {
             Instant oldest = at.minus(Duration.ofDays(Math.max(1, days == null ? 90 : days)));
             Models.get(SshProgramModel.class).find().where(SshProgramModel.LAST_AT.lt(oldest)).delete();
             Models.get(SshSignInModel.class).find().where(SshSignInModel.LAST_AT.lt(oldest)).delete();
+            Models.get(SshCheckModel.class).find().where(SshCheckModel.CHECKED_AT.lt(oldest)).delete();
         }
     }
 
@@ -616,6 +633,7 @@ public final class SshRecords {
      * lock first and the database after it.
      */
     public void forget(@NonNull UUID server) {
+        Models.get(SshCheckModel.class).find().where(SshCheckModel.SERVER_ID.eq(server)).delete();
         Models.get(SshProgramModel.class).find().where(SshProgramModel.SERVER_ID.eq(server)).delete();
         Models.get(SshSignInModel.class).find().where(SshSignInModel.SERVER_ID.eq(server)).delete();
         Models.get(SshRecorderModel.class).find().where(SshRecorderModel.SERVER_ID.eq(server)).delete();
@@ -667,7 +685,7 @@ public final class SshRecords {
 
     /** Keeps rows a linked server handed over; what is here already only grows. */
     public synchronized void copy(@NonNull Row server, @NonNull List<Row> signIns, @NonNull List<Row> programs,
-                                  long have, @NonNull Standing standing) {
+                                  long have, @NonNull Standing standing, boolean mayBeChecked) {
         UUID id = server.get(LinkedServerModel.ID);
         Models.get(SshSignInModel.class).getResolvedDatasource().inTransaction(() -> {
             if (LinkedServers.byId(id) == null) {
@@ -702,6 +720,7 @@ public final class SshRecords {
             ofSignIns.find().where(SshSignInModel.ID.in(programs.stream().map(told -> told.get(SshProgramModel.SIGN_IN_ID))
                 .distinct().toList())).all().stream().filter(row -> !id.equals(row.get(SshSignInModel.SERVER_ID)))
                 .forEach(row -> foreign.add(row.get(SshSignInModel.ID)));
+            Map<UUID, Instant> fresh = new HashMap<>();
             for (Row told : programs) {
                 if (foreign.contains(told.get(SshProgramModel.SIGN_IN_ID))) {
                     continue;
@@ -710,7 +729,9 @@ public final class SshRecords {
                 if (held != null && !id.equals(held.get(SshProgramModel.SERVER_ID))) {
                     continue;
                 }
-                if (held != null) {
+                if (held == null) {
+                    fresh.merge(told.get(SshProgramModel.SIGN_IN_ID), told.get(SshProgramModel.FIRST_AT), SshRecords::earlier);
+                } else {
                     held.set(SshProgramModel.TIMES, Math.max(held.get(SshProgramModel.TIMES), told.get(SshProgramModel.TIMES)));
                     held.set(SshProgramModel.LAST_AT, later(held.get(SshProgramModel.LAST_AT), told.get(SshProgramModel.LAST_AT)));
                 }
@@ -722,10 +743,41 @@ public final class SshRecords {
             Row recorder = recorder(id);
             recorder.set(SshRecorderModel.HAVE, Math.max(recorder.get(SshRecorderModel.HAVE), have));
             recorder.set(SshRecorderModel.HEARD_AT, Now.instant());
+            recorder.set(SshRecorderModel.MAY_BE_CHECKED, mayBeChecked);
             tell(recorder, server, standing);
             Models.get(SshRecorderModel.class).save(recorder);
+            if (!fresh.isEmpty()) {
+                boolean judged = SshChecks.judges(server);
+                for (Row row : ofSignIns.find().where(SshSignInModel.ID.in(List.copyOf(fresh.keySet()))).all()) {
+                    if (judged) {
+                        row.set(SshSignInModel.UNCHECKED_SINCE, earlier(row.get(SshSignInModel.UNCHECKED_SINCE),
+                            fresh.get(row.get(SshSignInModel.ID))));
+                    } else {
+                        SshChecks.leftUnseen(row);
+                    }
+                    ofSignIns.save(row);
+                }
+            }
             return null;
         });
+    }
+
+    /** Keeps whether the server of a copy lets a model of this one look at it while it is kept to chosen people. */
+    public synchronized void mayBeChecked(@NonNull UUID server, boolean may) {
+        Row copy = recorder(server);
+        if (copy.get(SshRecorderModel.HAVE) > 0 && may != Boolean.TRUE.equals(copy.get(SshRecorderModel.MAY_BE_CHECKED))) {
+            copy.set(SshRecorderModel.MAY_BE_CHECKED, may);
+            Models.get(SshRecorderModel.class).save(copy);
+        }
+    }
+
+    /** Changes rows under the lock of their writers, in one transaction. */
+    synchronized <T> T changing(@NonNull Supplier<T> change) {
+        return Models.get(SshSignInModel.class).getResolvedDatasource().inTransaction(change);
+    }
+
+    private static @Nullable Instant earlier(@Nullable Instant one, @Nullable Instant other) {
+        return one == null || other != null && other.isBefore(one) ? other : one;
     }
 
     private static @NonNull Instant later(@NonNull Instant one, @NonNull Instant other) {

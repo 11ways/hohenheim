@@ -1,6 +1,6 @@
 {# What a server is doing now and over a span, the part at the top of its Overview (board FO158 screen 1). #}
 {% declare widget: WidgetInstance %}
-{% declare data: UsageView = null %}
+{% declare data: be.elevenways.hohenheim.traffic.UsageView = null %}
 
 {% if data %}
 <hh-usage class="widget" view={% data %} data-hh-server-usage></hh-usage>

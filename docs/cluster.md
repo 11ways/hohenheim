@@ -78,7 +78,7 @@ Linked servers are reached on the public internet only, unless the host declares
 | connection hand | `/api/cluster/connection/hand` | no key: the single-use `ticket` the server asking minted (ten minutes, one connection) and a `proof` made with the hand-over's agreed key | `received` and `token` (the receiving server's controller identity); 401 for an unknown or expired ticket, 403 for a spent one, another connection or a wrong proof |
 | challenge | `/api/cluster/challenge` | the key of a server this one manages or is managed by, its link confirmed here | `op` `holds` (`name`): `holds`; `op` `publish` (`name`, `value`): `holds` and `served`, once this server's own name server serves it and its zone's secondaries were waited for; `op` `cleanup` (`name`, `value`): `removed`; 400 for a `name` that is no `_acme-challenge` name or a `value` that is no ACME digest |
 | sftp | `/api/cluster/sftp` | the key of a server this one manages | `vouched` true with `person`, `name`, `locale`, the master's word (`permissions`, `capabilities`, `scopes`) and `again` (how to ask again without a secret); or `vouched` false |
-| recorded | `/api/cluster/recorded` | the key of a server this one manages or is managed by, its link confirmed here | `op` `ask`: `kept` (whether the caller is kept to chosen people here) and `have` (up to which change its copy is here); `op` `rows` (`standing`, `last`, `sign_ins`, `programs`, at most 300 together): `kept` and `have`; 400 for a row that cannot be read, of which nothing is kept |
+| recorded | `/api/cluster/recorded` | the key of a server this one manages or is managed by, its link confirmed here | `op` `ask` (`may_be_checked`, as with `rows`): `kept` (whether the caller is kept to chosen people here) and `have` (up to which change its copy is here); `op` `rows` (`standing`, `last`, `sign_ins`, `programs`, at most 300 together, and `may_be_checked`: whether a model of the keeper may look at them also while the caller is kept to chosen people; left out it is no): `kept` and `have`; 400 for a row that cannot be read, of which nothing is kept |
 
 The join body carries `code`, the master's `name`, `base_url`, `token`, `build`, `protocol`, `key` (the key the managed
 server presents to the master) and `ticket` (see "One code per thing"). A join refusal answers one of `no_such_code`,
@@ -529,6 +529,8 @@ and the keeper says up to which it has, so one that was away gets the rest. A co
 
 - A server kept to chosen people hands over nothing while its own `security.ssh_recording_sent_while_kept` is off, the default: it
   asks first, without content, and an answer that does not say is taken for kept. Root on the keeper reads what is stored there.
+- A model of the keeper looks at the copies of servers managed from it (`SshChecks`, `security.ssh_check`), never at its own master's;
+  one kept to chosen people only while its own `security.ssh_check_while_kept` is on, which each hand-over says (`may_be_checked`).
 - Its rows are shown to whom `ServerSight` shows the server, and go when the link is removed.
 - A sender says something each minute: five minutes of silence while its link answers is told (`linked_server_recording_silent`).
 
