@@ -872,8 +872,12 @@ public final class BanService {
             return writeAutoBan(ip, normalized, eventType, seenAt, BanLadder.Suspect.PERHAPS_A_PERSON, FAILED_LOGIN,
                 reason, rollbackOnNftFailure);
         }
+        // AIDEV-NOTE: who comes through the address is not said yet, and somebody will say: the ban closes the place it
+        // was seen at alone until then ({@link #learnUses} widens it over one visitor). Until 2027-01-01 a server just
+        // started, its spam service not reached yet, shut a VPN's exit out of everything until the next sweep.
+        boolean untold = use == null && this.uses.isConnected();
         if (findActiveBan(bans, normalized,
-                verdictOn(bans, normalized, eventType, seenAt, suspect, use, reports).scope()) != null) {
+                verdictOn(bans, normalized, eventType, seenAt, suspect, use, untold, reports).scope()) != null) {
             return true;
         }
         String known = reports.isOverLogins(eventType, seenAt) ? whoOfTheHouseIsAt(normalized)
@@ -889,7 +893,7 @@ public final class BanService {
             // AIDEV-NOTE: the dedupe asks for a ban at least as wide. It used to find any active row for the
             // address, so a web ban silently suppressed the SSH ban for the same actor's brute force (and
             // vice versa) -- the kernel set for the other scope never got the element.
-            Verdict verdict = verdictOn(bans, normalized, eventType, seenAt, suspect, use, reports);
+            Verdict verdict = verdictOn(bans, normalized, eventType, seenAt, suspect, use, untold, reports);
             if (findActiveBan(bans, normalized, verdict.scope()) != null) {
                 return true;
             }
@@ -1008,17 +1012,19 @@ public final class BanService {
         }
     }
 
+    /** @param untold whether somebody will still say who comes through the address, so it is refused one place for now */
     private static @NonNull Verdict verdictOn(@NonNull BanModel bans, @NonNull String normalized,
                                               @Nullable String eventType, @NonNull BanScope seenAt,
                                               BanLadder.@NonNull Suspect suspect, @Nullable AddressUse use,
-                                              @NonNull Reports reports) {
+                                              boolean untold, @NonNull Reports reports) {
         Earlier earlier = earlierBans(bans, normalized, seenAt);
         int step = reports.isPause() ? BanLadder.PAUSE : BanLadder.isShared(use)
             ? BanLadder.sharedStep(!endedAt(bans, normalized, seenAt, Integer.MAX_VALUE).isEmpty())
             : REPUTATION.equals(eventType) ? BanLadder.reportedStep(suspect)
             : BanLadder.stepOf(suspect, earlier.step(), earlier.count());
+        BanLadder.Sentence sentence = BanLadder.sentenceOf(use, suspect, seenAt, step);
         return new Verdict(use, suspect, seenAt, step, earlier.count() + 1,
-            BanLadder.sentenceOf(use, suspect, seenAt, step));
+            untold ? new BanLadder.Sentence(seenAt, sentence.length()) : sentence);
     }
 
     /**
@@ -1127,6 +1133,11 @@ public final class BanService {
         if (!use.shared()) {
             if (ban.get(BanModel.USED_BY) == null) {
                 bans.find().where(BanModel.ID.eq(ban.get(BanModel.ID))).assign(BanModel.USED_BY, use.token()).updateAll();
+                // One visitor after all: what was held to one place until somebody said so becomes what it earned.
+                if (BanLadder.Suspect.ofBan(ban.get(BanModel.SUSPECT)) == BanLadder.Suspect.PROGRAM
+                        && scopeOf(ban) != BanScope.EVERYTHING) {
+                    this.judge(ban, BanLadder.Suspect.PROGRAM, placeOf(ban), resyncFollows);
+                }
             }
             return;
         }

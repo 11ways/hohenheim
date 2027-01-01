@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -141,25 +142,55 @@ class SpamserviceHealthTest {
         // 1. Nine of 99 unanswered, never two in a row: too few questions to say anything.
         ask(health, 90, 9);
         assertThat(sent).as("step 1").isEmpty();
-        // 2. The hundredth question and more: a tenth is told, once.
-        ask(health, 10, 3);
-        assertThat(sent).as("step 2").containsExactly("spamservice_outage");
+        // 2. Well over a tenth, but in four minutes alone: a service that was away for a moment.
+        for (int minute = 0; minute < 3; minute++) {
+            now.addAndGet(60_000);
+            ask(health, 10, 5);
+        }
+        assertThat(sent).as("step 2").isEmpty();
+        // 3. In the fifth minute still: told, once.
+        now.addAndGet(60_000);
         ask(health, 10, 5);
-        assertThat(sent).as("step 2: once").hasSize(1);
-        // 3. Over once at most a twentieth of the last fifteen minutes is left without an answer.
-        ask(health, 200, 0);
-        assertThat(sent).as("step 3: 17 of 327 is over a twentieth").hasSize(1);
-        ask(health, 40, 0);
-        assertThat(sent).as("step 3").containsExactly("spamservice_outage", "spamservice_recovered");
-        // 4. Questions nobody was asked count as unanswered ones; what is older than fifteen minutes does not.
+        assertThat(sent).as("step 3").containsExactly("spamservice_outage");
+        ask(health, 10, 5);
+        assertThat(sent).as("step 3: once").hasSize(1);
+        // 4. Over once at most a twentieth of the last fifteen minutes is left without an answer.
+        ask(health, 400, 0);
+        assertThat(sent).as("step 4: 34 of 574 is over a twentieth").hasSize(1);
+        ask(health, 140, 0);
+        assertThat(sent).as("step 4").containsExactly("spamservice_outage", "spamservice_recovered");
+        // 5. Questions nobody was asked count as unanswered ones; what is older than fifteen minutes does not.
         now.addAndGet(16 * 60_000);
         ask(health, 95, 0);
-        health.recordNotAsked("reputation lookup", 20);
+        for (int minute = 0; minute < 4; minute++) {
+            health.recordNotAsked("reputation lookup", 5);
+            now.addAndGet(60_000);
+        }
         ask(health, 1, 1);
-        assertThat(sent).as("step 4").hasSize(3).last().isEqualTo("spamservice_outage");
+        assertThat(sent).as("step 5").hasSize(3).last().isEqualTo("spamservice_outage");
     }
 
-    /** Asks in turns, so no two questions in a row stay unanswered. */
+    @Test
+    void aServiceWeReleaseOurselvesIsNoOutageAndOneThatStaysAwayAfterItIs() {
+        AtomicBoolean releasing = new AtomicBoolean(true);
+        SpamserviceHealth health = new SpamserviceHealth(now::get,
+            (event, subject, message) -> sent.add(event.token()), releasing::get);
+        // 1. Ten minutes without an answer while we release it: nobody is told.
+        for (int minute = 0; minute < 10; minute++) {
+            ask(health, 0, 20);
+            now.addAndGet(60_000);
+        }
+        assertThat(sent).as("step 1").isEmpty();
+        // 2. The release is over and it stays away: told, once.
+        releasing.set(false);
+        for (int minute = 0; minute < 11; minute++) {
+            ask(health, 0, 20);
+            now.addAndGet(60_000);
+        }
+        assertThat(sent).as("step 2").containsExactly("spamservice_outage");
+    }
+
+    /** Asks in turns, so no two questions in a row stay unanswered where some are answered. */
     private static void ask(SpamserviceHealth health, int answered, int unanswered) {
         for (int i = 0; i < Math.max(answered, unanswered); i++) {
             if (i < unanswered) {

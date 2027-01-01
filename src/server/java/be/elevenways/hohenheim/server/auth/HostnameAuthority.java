@@ -61,6 +61,7 @@ public final class HostnameAuthority {
 
         private final @NonNull List<Row> domains;
         private final @NonNull Map<Integer, Row> sitesById;
+        private @Nullable Set<String> zoneOrigins;
 
         private Snapshot(@NonNull List<Row> domains, @NonNull Map<Integer, Row> sitesById) {
             this.domains = domains;
@@ -95,6 +96,16 @@ public final class HostnameAuthority {
         public static @NonNull Snapshot memoized(@NonNull AccessContext ctx) {
             Conduit conduit = ctx.conduit();
             return conduit == null ? load() : conduit.memo(MEMO, Snapshot::load);
+        }
+
+        /** @return {@link HostnameAuthority#zoneOrigins()}, read once for this snapshot */
+        @NonNull Set<String> zoneOrigins() {
+            Set<String> origins = this.zoneOrigins;
+            if (origins == null) {
+                origins = HostnameAuthority.zoneOrigins();
+                this.zoneOrigins = origins;
+            }
+            return origins;
         }
 
         /** @return the site a domain row hangs off, or null when it is gone or trashed */
@@ -214,7 +225,7 @@ public final class HostnameAuthority {
      *
      * AIDEV-NOTE: beside it stands "Manage subdomains" ({@link SubdomainAuthority#mayClaim}): who holds a hosted domain
      * claims a free name under it for a site of theirs. Free of records too, since a hostname then decides who may
-     * write its records ({@link #canManageOwnerName}).
+     * write its records ({@link #canManageOwnerName}), the domain's top name apart.
      *
      * @return false when a foreign owner holds an ancestor, or when ownership is unreadable
      */
@@ -370,9 +381,19 @@ public final class HostnameAuthority {
      * Whether the context answers for a DNS owner name: {@link #canManage} asked of the host the name's attribute
      * leaves hang off ({@link DnsNames#attributeHost}), so {@code _25._tcp.mx.example.com} is the owner of
      * {@code mx.example.com}'s question. Every DNS record lane, read and write, asks this, never {@link #canManage}.
+     *
+     * AIDEV-NOTE: managing an address gives no more in its domain than "Manage subdomains" would
+     * ({@link SubdomainAuthority#reachedByAddress}): never the domain's top name, however many addresses answer there.
+     * Until 2027-01-01 a redirect on {@code example.com} let a project's Manager rewrite the domain's SPF and mail
+     * signing records. What such an address needs at the top (its A and AAAA, its certificate's challenge) is written
+     * by Hohenheim's own lanes or an administrator.
      */
     public static boolean canManageOwnerName(@NonNull Snapshot snapshot, @NonNull AccessContext ctx,
                                              @Nullable String ownerFqdn) {
-        return canManage(snapshot, ctx, ownerFqdn == null ? null : DnsNames.attributeHost(ownerFqdn));
+        if (HohenheimAccess.isAdmin(ctx)) {
+            return true;
+        }
+        return ownerFqdn != null && SubdomainAuthority.reachedByAddress(snapshot.zoneOrigins(), ownerFqdn)
+            && canManage(snapshot, ctx, DnsNames.attributeHost(ownerFqdn));
     }
 }

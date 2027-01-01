@@ -28,7 +28,10 @@ interface AddressUses {
     /** @return {@link #known}, else what the spam service says; may take seconds. Null when it cannot be said now */
     @Nullable AddressUse ask(@NonNull String address);
 
-    /** @return whether there is somebody to ask, so a null answer means only that nothing was said now */
+    /**
+     * @return whether there is somebody to ask, so a null answer means only that nothing was said now; true as well
+     *         while the chosen spam service is not reached yet, as right after this server's own start
+     */
     default boolean isConnected() {
         return false;
     }
@@ -63,7 +66,7 @@ interface AddressUses {
 
         @Override
         public boolean isConnected() {
-            return SpamserviceConnection.get().client() != null;
+            return SpamserviceConnection.get().client() != null || SpamserviceConnection.isChosen();
         }
 
         @Override

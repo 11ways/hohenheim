@@ -471,7 +471,7 @@ public final class TenantScopes {
             // decide the name, so an exact row of a managed site lists its names even
             // under an operator's catch-all wildcard, while a name an equally specific
             // foreign row also covers is a name two owners answer for and lists nothing.
-            if (HostnameAuthority.canManage(snapshot, ctx, hostname)) {
+            if (HostnameAuthority.canManageOwnerName(snapshot, ctx, hostname)) {
                 hostnames.add(BlastString.lower(hostname.trim()));
             }
         }

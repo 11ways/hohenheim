@@ -3,12 +3,14 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
@@ -37,27 +39,37 @@ public final class SpamserviceHealth {
     static final int FAILURE_COUNT_THRESHOLD = 5;
     static final long FAILURE_SPAN_MS = 5 * 60_000;
 
-    // The refusals of December 2026 were 13% of all look-ups; a restart of the spam service, a minute out of fifteen,
-    // is some 7%, and a quiet server's few look-ups say nothing.
+    // The refusals of December 2026 were 13% of all look-ups, in every minute; a quiet server's few look-ups say
+    // nothing, and neither does a service that was away for a few minutes and is back (a release, a restart).
     static final int SHARE_MINUTES = 15;
     static final int SHARE_MIN = 100;
     static final int SHARE_PERCENT = 10;
     static final int SHARE_OVER_PERCENT = 5;
+    /** In how many of the minutes questions must have stayed without an answer before a person is told of it. */
+    static final int SHARE_BAD_MINUTES = 5;
 
     private final LongSupplier clock;
     private final SecurityNotifier notifier;
+    /** Whether this Hohenheim releases its own spam service now, which leaves questions unanswered by itself. */
+    private final BooleanSupplier releasing;
 
     private final Object lock = new Object();
     private final Map<String, CapabilityState> capabilities = new LinkedHashMap<>();
 
     private SpamserviceHealth() {
-        this(Now::millis, SecurityNotifier.ALERTS);
+        this(Now::millis, SecurityNotifier.ALERTS, SpamserviceApp::isOwnBeingReleased);
     }
 
     /** Test constructor: inject the clock and the notification sink. */
     SpamserviceHealth(@NonNull LongSupplier clock, @NonNull SecurityNotifier notifier) {
+        this(clock, notifier, () -> false);
+    }
+
+    SpamserviceHealth(@NonNull LongSupplier clock, @NonNull SecurityNotifier notifier,
+                      @NonNull BooleanSupplier releasing) {
         this.clock = clock;
         this.notifier = notifier;
+        this.releasing = releasing;
     }
 
     /** The detector the fail-open seams report into. */
@@ -88,14 +100,22 @@ public final class SpamserviceHealth {
             }
             state.consecutiveFailures++;
             state.count(now, 0, 1);
-            if (!state.outageNotified
-                    && state.consecutiveFailures >= FAILURE_COUNT_THRESHOLD
-                    && now - state.firstFailureAtMs >= FAILURE_SPAN_MS) {
+            boolean outage = !state.outageNotified && state.consecutiveFailures >= FAILURE_COUNT_THRESHOLD
+                && now - state.firstFailureAtMs >= FAILURE_SPAN_MS;
+            // A run of failures is an outage under way, told as one: never first as a share and then once more.
+            boolean share = !outage && state.consecutiveFailures < FAILURE_COUNT_THRESHOLD
+                && !state.outageNotified && !state.shareNotified && state.asked() >= SHARE_MIN
+                && state.badMinutes() >= SHARE_BAD_MINUTES
+                && state.unanswered() * 100 >= SHARE_PERCENT * state.asked();
+            if ((outage || share) && this.isReleasing()) {
+                // Away because we release it: only what comes after this counts.
+                state.minutes.clear();
+                state.consecutiveFailures = 0;
+            } else if (outage) {
                 state.outageNotified = true;
                 notifyOutage = true;
                 spanMs = now - state.firstFailureAtMs;
-            } else if (!state.outageNotified && !state.shareNotified && state.asked() >= SHARE_MIN
-                    && state.unanswered() * 100 >= SHARE_PERCENT * state.asked()) {
+            } else if (share) {
                 state.shareNotified = true;
                 notifyShare = true;
                 percent = 100 * state.unanswered() / state.asked();
@@ -152,6 +172,16 @@ public final class SpamserviceHealth {
         }
     }
 
+    /** @return whether we release the service now; an answer that fails is none, and never breaks the fail-open seams */
+    private boolean isReleasing() {
+        try {
+            return this.releasing.getAsBoolean();
+        } catch (RuntimeException unread) {
+            Blast.log("SECURITY: could not read whether the spam service is being released -", unread.getMessage());
+            return false;
+        }
+    }
+
     private void notify(@NonNull NotificationEvents event, @NonNull Microcopy subject, @NonNull Microcopy message) {
         try {
             this.notifier.send(event, subject, message);
@@ -195,6 +225,10 @@ public final class SpamserviceHealth {
 
         private long unanswered() {
             return this.minutes.stream().mapToLong(one -> one[2]).sum();
+        }
+
+        private long badMinutes() {
+            return this.minutes.stream().filter(one -> one[2] > 0).count();
         }
     }
 }

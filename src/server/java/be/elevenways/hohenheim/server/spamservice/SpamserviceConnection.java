@@ -463,6 +463,11 @@ public final class SpamserviceConnection {
             : new Target(use, address.strip(), key, instanceId);
     }
 
+    /** @return whether a spam service is chosen, reached by now or not */
+    public static boolean isChosen() {
+        return SpamserviceInstallationModel.useOf(installation()) != null;
+    }
+
     /** @return the one installation row, null before the first choice */
     static @Nullable Row installation() {
         return Models.get(SpamserviceInstallationModel.class).installation();

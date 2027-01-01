@@ -7,9 +7,16 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.auth.cms.RoleOwner;
 import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.KeyedRows;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -37,5 +44,18 @@ final class ProjectRoleOwner implements RoleOwner {
         Row project = Projects.projectForGroup(groupId);
         return project == null ? null
             : Projects.managedByCopy(String.valueOf((Object) project.get(ProjectModel.NAME)));
+    }
+
+    @Override
+    public @NonNull Set<String> managedAmong(@NonNull Collection<Row> groups) {
+        Map<UUID, String> slugs = new LinkedHashMap<>();
+        for (Row group : groups) {
+            String slug = group.get(PermissionGroupModel.SLUG);
+            if (slug != null) {
+                slugs.put(group.get(PermissionGroupModel.ID), slug);
+            }
+        }
+        return new LinkedHashSet<>(KeyedRows.byAsked(Models.get(ProjectModel.class).find(), ProjectModel.GROUP_ID,
+            slugs.keySet()).keySet().stream().map(slugs::get).toList());
     }
 }

@@ -79,6 +79,23 @@ public final class SubdomainAuthority {
         return !host.isEmpty() && !host.equals(DnsNames.APEX) && !host.contains("*") && !host.contains("_");
     }
 
+    /**
+     * Whether managing an address reaches a record name at all, whoever the name's hostname belongs to: the names this
+     * right could give, so an address at a domain's top name opens neither that top nor what hangs off it (its SPF,
+     * _dmarc and mail signing keys).
+     *
+     * @param origins every hosted domain
+     * @return whether the name is a subdomain of the nearest hosted domain above it, true for one in no hosted domain
+     */
+    static boolean reachedByAddress(@NonNull Set<String> origins, @NonNull String fqdn) {
+        for (String origin : DnsNames.candidateOrigins(DnsNames.attributeHost(fqdn))) {
+            if (origins.contains(origin)) {
+                return isSubdomain(Objects.requireNonNull(DnsNames.relative(origin, fqdn)));
+            }
+        }
+        return true;
+    }
+
     /** @return every name from a host up to below its zone's top, relative to the zone */
     private static @NonNull Set<String> levelsBelow(@NonNull String origin, @NonNull String host) {
         Set<String> levels = new HashSet<>();

@@ -7,9 +7,11 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.FreeNames;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.hohenheim.model.SpamserviceUse;
 import be.elevenways.hohenheim.ports.PublishedPort;
+import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -27,6 +29,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -122,6 +125,26 @@ public final class SpamserviceApp {
     /** @return whether the app runs now, as its record says */
     public static boolean running(@NonNull Row app) {
         return InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS));
+    }
+
+    /** @return whether this Hohenheim releases the spam service it uses now, so it is away by our own doing */
+    public static boolean isOwnBeingReleased() {
+        Integer app = SpamserviceConnection.get().ownAppInUse();
+        if (app == null) {
+            return false;
+        }
+        for (Row release : Models.get(ReleaseOperationModel.class).find().noCache()
+                .where(ReleaseOperationModel.FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
+                .where(ReleaseOperationModel.FOR_ID.eq(app))
+                .where(ReleaseOperationModel.STATUS.in(ReleaseOperationModel.IN_FLIGHT_STATUSES)).all()) {
+            Instant written = release.get(ReleaseOperationModel.UPDATED_AT);
+            // One a process before this left behind is no release under way.
+            if (BootSettle.writtenByThisProcess(written != null ? written
+                    : release.get(ReleaseOperationModel.CREATED_AT))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @return the "Spam service" starter template, null before it was seeded or when an operator deleted it */

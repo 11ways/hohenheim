@@ -165,6 +165,37 @@ class SubdomainRightsJourneyTest extends HohenheimTestBase {
         assertThat(stored(made(below, hosted, "own", "192.0.2.23"))).as("its own").isNotNull();
     }
 
+    @Test
+    void anAddressAtTheTopNameOpensNothingOfTheDomainItself() {
+        // 1. An administrator gives somebody an address on the domain's top name and on one below it.
+        UserPrincipal keeper = person("keeper");
+        int redirect = FixtureRows.site("Redirect at the top");
+        RecordGrants.grant(GrantSubjectType.USER, keeper.id(), SiteModel.MODEL_ID, redirect,
+            HohenheimCapabilities.MANAGE, true);
+        int top = DnsFixtures.createZone("top-" + ORIGIN);
+        hostname(redirect, "top-" + ORIGIN);
+        hostname(redirect, "www.top-" + ORIGIN);
+        Row spf = record(top, "@", DnsRecordModel.TYPE_TXT, "v=spf1 -all");
+        Row www = record(top, "www", DnsRecordModel.TYPE_A, "192.0.2.30");
+
+        // 2. The domain's top, its policy, its mail signing keys and a wildcard stay the domain's.
+        for (String name : new String[] {"@", "_dmarc", "_acme-challenge", "sel._domainkey", "*"}) {
+            assertThatThrownBy(() -> as(keeper, () -> record(top, name, DnsRecordModel.TYPE_TXT, "mine")))
+                .as("step 2: %s", name).isInstanceOf(Violations.class);
+        }
+        assertThatThrownBy(() -> change(keeper, spf, DnsRecordModel.VALUE.getName(), "v=spf1 +all"))
+            .as("step 2: the SPF that stands").isInstanceOf(Violations.class);
+        assertThatThrownBy(() -> as(keeper, () -> Models.get(DnsRecordModel.class).find()
+            .where(DnsRecordModel.ID.eq((Integer) spf.get(DnsRecordModel.ID))).delete()))
+            .as("step 2: nor removed").isInstanceOf(Violations.class);
+        assertThat(mayAuthor(keeper, spf)).as("step 2: nor offered").isFalse();
+
+        // 3. The name below is theirs as before, and the list holds what they may write.
+        change(keeper, www, DnsRecordModel.VALUE.getName(), "192.0.2.31");
+        assertThat((String) stored(www).get(DnsRecordModel.VALUE)).as("step 3: changed").isEqualTo("192.0.2.31");
+        assertThat(listed(keeper)).as("step 3: listed").containsExactly("www");
+    }
+
     private static Row made(UserPrincipal person, int in, String name, String value) {
         return as(person, () -> record(in, name, DnsRecordModel.TYPE_A, value));
     }

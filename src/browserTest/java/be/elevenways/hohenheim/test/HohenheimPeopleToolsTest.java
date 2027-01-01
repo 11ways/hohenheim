@@ -1,15 +1,21 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.AuthEndpoints;
+import be.elevenways.zenit.auth.model.GrantModel;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.GroupMembershipToken;
 import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import org.junit.jupiter.api.Test;
@@ -17,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -186,20 +193,63 @@ class HohenheimPeopleToolsTest extends HohenheimHttpTestBase {
             assertThat((String) Models.get(UserModel.class).findById(hanaId).get(UserModel.DISPLAY_NAME))
                 .as("step 9: nothing changed").isEqualTo("Hana Given");
 
-            // 10. A role with members is not deleted; emptied, it is, and so is the person.
-            assertThat(admin.call("delete", Map.of("code", role)).error()).as("step 10: a member stands in the way")
+            // 10. A list of roles moves roles alone: what the person is in a project stands, as it was spelled, when
+            //     the list names a role, when it is emptied and when permissions are given and cleared; a project's
+            //     group is no role to give here.
+            McpHttpSession.Answer projectMade = admin.call("project_set", Map.of("name", "Mcp People " + tag));
+            assertThat(projectMade.error()).as("step 10: " + projectMade.text()).isFalse();
+            Row project = Objects.requireNonNull(Models.get(ProjectModel.class).find()
+                .where(ProjectModel.NAME.eq("Mcp People " + tag)).first());
+            cleanUp.push(() -> HardDeletes.byId(Models.get(ProjectModel.class), project.get(ProjectModel.ID)));
+            McpHttpSession.Answer joined = admin.call("project_person_set", Map.of("project",
+                McpCalls.code(ProjectModel.MODEL_ID, project.get(ProjectModel.ID), operator), "email", email,
+                "role", "manager"));
+            assertThat(joined.error()).as("step 10: " + joined.text()).isFalse();
+            List<String> member = memberships(hanaId, key);
+            assertThat(member).as("step 10: a member through rights").hasSize(1).first().asString().endsWith(".rights");
+            for (Map<String, Object> change : List.<Map<String, Object>>of(Map.of("roles", List.of(role)),
+                    Map.of("allow", List.of(AuthEndpoints.PERM_SESSIONS_REVOKE.value())),
+                    Map.of("clear", List.of(AuthEndpoints.PERM_SESSIONS_REVOKE.value())))) {
+                Map<String, Object> call = new HashMap<>(change);
+                call.put("code", hana);
+                McpHttpSession.Answer changed = admin.call("person_set", call);
+                assertThat(changed.error()).as("step 10: " + changed.text()).isFalse();
+                assertThat(memberships(hanaId, key)).as("step 10: after " + change).isEqualTo(member);
+            }
+            String projectRole = RecordCodes.code(PermissionGroupModel.MODEL_ID,
+                project.get(ProjectModel.GROUP_ID).toString(), operator);
+            assertThat(admin.call("person_set", Map.of("code", ownCode(admin, tag), "roles", List.of(projectRole)))
+                .text()).as("step 10: refused in the project's words").contains("Mcp People " + tag);
+
+            // 11. A role with members is not deleted; emptied, it is, and so is the person.
+            assertThat(admin.call("delete", Map.of("code", role)).error()).as("step 11: a member stands in the way")
                 .isTrue();
             assertThat(admin.call("person_set", Map.of("code", hana, "roles", List.of())).error())
-                .as("step 10: emptied").isFalse();
+                .as("step 11: emptied").isFalse();
+            assertThat(memberships(hanaId, key)).as("step 11: the project's people stay").isEqualTo(member);
             McpHttpSession.Answer roleGone = admin.call("delete", Map.of("code", role));
-            assertThat(roleGone.error()).as("step 10: " + roleGone.text()).isFalse();
+            assertThat(roleGone.error()).as("step 11: " + roleGone.text()).isFalse();
             McpHttpSession.Answer personGone = admin.call("delete", Map.of("code", hana));
-            assertThat(personGone.error()).as("step 10: " + personGone.text()).isFalse();
-            assertThat(Models.get(UserModel.class).findById(hanaId)).as("step 10: deleted").isNull();
+            assertThat(personGone.error()).as("step 11: " + personGone.text()).isFalse();
+            assertThat(Models.get(UserModel.class).findById(hanaId)).as("step 11: deleted").isNull();
             System.out.println("MCP people tools offered an operator: " + admin.toolNames().size());
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
+    }
+
+    /** @return the person's stored memberships, as spelled, those of the role of this test left out */
+    private static List<String> memberships(UUID person, String role) {
+        return GrantService.listDirectGrants(GrantSubjectType.USER, person).stream()
+            .map(grant -> grant.get(GrantModel.PERMISSION))
+            .filter(permission -> GroupMembershipToken.isMembership(permission)
+                && !role.equals(GroupMembershipToken.slugOf(permission))).sorted().toList();
+    }
+
+    /** @return the code of another person, in no project */
+    private static String ownCode(McpHttpSession admin, String tag) {
+        return RecordCodes.code(UserModel.MODEL_ID, account(PREFIX + tag + "@surface.test").get(UserModel.ID)
+            .toString(), TenantConduits.operator());
     }
 
     /** @return the account holding the address */

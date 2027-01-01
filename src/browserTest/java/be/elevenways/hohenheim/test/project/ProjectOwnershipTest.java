@@ -592,10 +592,13 @@ class ProjectOwnershipTest extends HohenheimTestBase {
                 hostOption(hostSelect, popup, hostId).getAttribute("aria-disabled")));
             page.keyboard().press("Escape");
 
-            // 4. A fresh form, no project but one of project one's environments: the create lands in project one, so
-            //    the host is offered again.
+            // 4. The form again: what was chosen is brought back and said, and "Start empty" gives the fresh form. No
+            //    project but one of project one's environments: the create lands in project one, so the host is
+            //    offered again.
             navigateToApp("/admin/instances/new");
             waitForHydration();
+            page.click("[data-zf-start-empty]");
+            waitForReactiveIdle();
             page.locator("pl-choice-card[data-value='hohenheim:docker_container']").click();
             waitForReactiveIdle();
             choose(environmentSelect, environmentId);
@@ -834,14 +837,14 @@ class ProjectOwnershipTest extends HohenheimTestBase {
             .as("step 1: and the owning project is named on the page")
             .contains("Managed by project " + PREFIX + "surface");
 
-        // 2. The delete affordance is GONE for the owned role -- the row's delete
-        //    operation never renders for it -- while the hand-made role still offers its own.
-        assertThat(list.body())
+        // 2. The delete affordance is GONE for the owned role -- its row's menu never offers it -- while the hand-made
+        //    role's menu still does.
+        assertThat(openedRowMenu("/admin/roles", plainGroupId.toString()))
+            .as("step 2: the hand-made role's menu offers its delete")
+            .containsPattern(roleDelete(plainGroupId));
+        assertThat(openedRowMenu("/admin/roles", ownedGroupId.toString()))
             .as("step 2: no delete affordance for the project-owned role")
             .doesNotContainPattern(roleDelete(ownedGroupId));
-        assertThat(list.body())
-            .as("step 2: and the counterfactual proves the assertion can see one")
-            .containsPattern(roleDelete(plainGroupId));
 
         // 3. The record page says WHY, and drops its Delete for the same reason.
         HttpResponse<String> detail = adminGet("/admin/roles/" + ownedGroupId);
@@ -852,7 +855,7 @@ class ProjectOwnershipTest extends HohenheimTestBase {
         assertThat(detail.body())
             .as("step 3: and offers no delete")
             .doesNotContainPattern(roleDelete(ownedGroupId));
-        assertThat(adminGet("/admin/roles/" + plainGroupId).body())
+        assertThat(openedRecordMenu("/admin/roles/" + plainGroupId))
             .as("step 3: while the hand-made role's page still does")
             .containsPattern(roleDelete(plainGroupId));
 

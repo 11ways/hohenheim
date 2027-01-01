@@ -1005,6 +1005,49 @@ class BanServiceTest {
         }
     }
 
+    /** While nobody has said yet who comes through an address, a ban closes one place; the sweep settles the rest. */
+    @Test
+    void anAddressNobodyToldOfYetIsRefusedOnePlaceUntilItIsTold() {
+        Map<String, AddressUse> uses = new HashMap<>();
+        AddressUses told = new AddressUses() {
+            @Override
+            public AddressUse known(String address) {
+                return null;
+            }
+
+            @Override
+            public AddressUse ask(String address) {
+                // Null ends a sweep's asking, so it is said of the named ones alone.
+                return uses.getOrDefault(address, AddressUse.ONE_VISITOR);
+            }
+
+            @Override
+            public boolean isConnected() {
+                return true;
+            }
+        };
+        BanService service = new BanService(new NftService((args, stdin) -> new NftRunner.Result(0, "", ""),
+            () -> true), Now::millis, (event, subject, message) -> { }, Runnable::run, (address, house) -> false,
+            (banId, address, scope, alone, at) -> { }, told);
+        String exit = "198.51.100.170";
+        String one = "198.51.100.171";
+
+        uses.put(exit, null);
+        uses.put(one, null);
+        // 1. Right after a start: the websites alone, never everything.
+        service.autoBan(exit, "proxy.probe", PROGRAM, "probed");
+        service.autoBan(one, "proxy.probe", PROGRAM, "probed");
+        assertThat(scopes(service, exit)).as("step 1: the exit").containsExactly(BanScope.WEB);
+        assertThat(scopes(service, one)).as("step 1: the visitor").containsExactly(BanScope.WEB);
+
+        // 2. Told: the exit stays at the websites, the one visitor's ban becomes what a program earns.
+        uses.put(exit, AddressUse.SHARED_EXIT);
+        uses.put(one, AddressUse.ONE_VISITOR);
+        service.learnUses();
+        assertThat(scopes(service, exit)).as("step 2: the exit").containsExactly(BanScope.WEB);
+        assertThat(scopes(service, one)).as("step 2: the visitor").containsExactly(BanScope.EVERYTHING);
+    }
+
     /**
      * An address many people come through is refused one place alone, for an hour and a day when it comes back, whoever
      * banned it; what was reported before its last ban ended bans nobody again.

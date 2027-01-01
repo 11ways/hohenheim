@@ -63,7 +63,7 @@ import java.util.function.Supplier;
  * through RecordSharing's policy, so
  * GrantAdministration's rules hold unchanged: only a holder of the row's sharing capability (manage: a Manager) or the
  * operator hands rights on, never beyond what he holds himself, and never to himself. A whole membership (the
- * spelling of before roles, which the project adoption and the operator's roles editor write) keeps exactly the
+ * spelling of before roles, which the project adoption writes; no roles editor gives or takes one) keeps exactly the
  * authority it always had, the project group's walk (manage on what the project holds: no files, backups, snapshots
  * or shell), and holds no role: it may create into the project as before, it may not manage its people, and a Manager
  * or the operator gives it a role (which ends the whole membership). Every change of a project's people holds the
