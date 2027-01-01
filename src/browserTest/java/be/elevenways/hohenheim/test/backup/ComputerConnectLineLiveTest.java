@@ -1,7 +1,9 @@
 package be.elevenways.hohenheim.test.backup;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.instance.ComputerConnecting;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.BackupConnectLinkModel;
 import be.elevenways.hohenheim.model.BackupConnectionModel;
 import be.elevenways.hohenheim.model.BackupPlaceCopyModel;
@@ -23,17 +25,22 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.setting.ServerSettings;
+import be.elevenways.zenit.test.support.HistoryTestSupport;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -217,8 +224,14 @@ class ComputerConnectLineLiveTest {
             assertThat((Long) this.known(BackupPlaceModel.HELD_BYTES)).as("step 5d: freed").isLessThan(1_000_000L);
             Instant sound = this.firstCopy();
             FakeHostVolumes.DURING_REVERT.set(path -> this.files("rm -rf /work/places && cp -a /work/copy-1 /work/places"));
-            ComputerCare.putBack(this.place, null);
+            OperationPipeline.invoke(OperationRequest.of(InstanceOperations.PUT_PLACE_BACK,
+                    ZenitPlacementSurface.HTTP_API).caller(TenantConduits.operator())
+                .subjects(List.of(Models.get(InstanceModel.class).findById(this.place))).form(Map.of()));
             FakeHostVolumes.DURING_REVERT.set(null);
+            assertThat(HistoryTestSupport.changesOf(Models.get(InstanceModel.class), this.place).stream()
+                .flatMap(change -> HistoryTestSupport.factsOf(Models.get(InstanceModel.class).getResolvedDatasource(),
+                    change).keySet().stream())).as("step 5d: in the history")
+                .contains(HohenheimActivityAction.PLACE_PUT_BACK.id().toString());
             assertThat((Instant) this.known(BackupPlaceModel.PUT_BACK_TO)).as("step 5d: from before the removal")
                 .isEqualTo(sound);
             assertThat((Object) this.known(BackupPlaceModel.REMOVED_AT)).as("step 5d: answered").isNull();

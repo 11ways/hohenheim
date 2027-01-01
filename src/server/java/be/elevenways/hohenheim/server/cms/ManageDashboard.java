@@ -20,6 +20,7 @@ import be.elevenways.zenit.cms.common.resource.ActivitySources;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.common.data.RecordSourceRegistry;
 import be.elevenways.zenit.common.orm.history.ActionModel;
+import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.widget.common.WidgetInstance;
@@ -78,18 +79,23 @@ public final class ManageDashboard extends PanelDashboard {
     @Override
     public @NonNull WidgetTree widgets(@NonNull AccessContext accessContext) {
         Panel manage = PanelRegistry.getBySlug(HohenheimSlugs.MANAGE);
-        List<AppDirectory.App> apps = manage == null ? List.of() : AppDirectory.read(manage, accessContext);
-        List<WidgetInstance> widgets = new ArrayList<>();
+        List<AppDirectory.Listed> apps = new ArrayList<>();
         // A tenant's own site that turns visitors away is no app, yet his band says so as its page leads with it.
-        List<AppDirectory.App> attended = new ArrayList<>(apps);
+        List<AppDirectory.Listed> attended = new ArrayList<>();
         if (manage != null) {
+            apps.addAll(AppDirectory.read(manage, accessContext));
+            // His apps on linked servers, as his Apps list holds them.
+            apps.addAll(AppParts.heldApps(accessContext));
+            apps.sort(AppParts.BY_NAME);
+            attended.addAll(apps);
             attended.addAll(AppDirectory.websites(manage, accessContext));
         }
+        List<WidgetInstance> widgets = new ArrayList<>();
         widgets.add(AdminDashboard.section(new WidgetInstance(HohenheimWidgets.ATTENTION.id(), Map.of())
             .withData(attention(attended, accessContext))));
         List<WidgetInstance> lead = new ArrayList<>(2);
         lead.add(new WidgetInstance(HohenheimWidgets.APPS.id(), Map.of()).withData(AdminDashboard.appsBand(
-            HohenheimMicrocopy.MANAGE_DASHBOARD.of("apps"), apps, accessContext)));
+            HohenheimMicrocopy.MANAGE_DASHBOARD.of("apps"), apps, HohenheimSlugs.MANAGE, accessContext)));
         lead.add(recent());
         List<WidgetInstance> lower = new ArrayList<>(2);
         lower.add(new WidgetInstance(SectionWidget.ID, Map.of(), new WidgetTree(lead)));
@@ -118,24 +124,25 @@ public final class ManageDashboard extends PanelDashboard {
      * Each app whose verdict is not fine, worded as its record page leads with it and titled by its name (the band
      * lists many apps; a bare "Visitors get an error page" named none), linked to that page.
      */
-    private static @NonNull List<AttentionItem> attention(@NonNull List<AppDirectory.App> apps,
+    private static @NonNull List<AttentionItem> attention(@NonNull List<AppDirectory.Listed> apps,
                                                           @NonNull AccessContext access) {
         List<AttentionItem> items = attention(apps);
         ComputerAttention.places(items, HohenheimSlugs.MANAGE, place -> ComputerCare.isTold(access, place));
         return items;
     }
 
-    static @NonNull List<AttentionItem> attention(@NonNull List<AppDirectory.App> apps) {
+    static @NonNull List<AttentionItem> attention(@NonNull List<? extends AppDirectory.Listed> apps) {
         List<AttentionItem> items = new ArrayList<>();
-        for (AppDirectory.App app : apps) {
+        for (AppDirectory.Listed app : apps) {
             RecordHealth health = app.cells().health();
             AttentionSeverity severity = AttentionSeverity.ofTone(health.tone());
-            if (severity == null) {
+            RouteTarget target = AppParts.targetOf(app, HohenheimSlugs.MANAGE);
+            if (severity == null || target == null) {
                 continue;
             }
             items.add(new AttentionItem(severity, severity == AttentionSeverity.ERROR ? "circle-xmark"
                     : "triangle-exclamation", AppHealth.titleOf(health, app.cells().name()), health.detail(),
-                app.target(),
+                target,
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_app").withArg("name", app.cells().name())));
         }
         return items;

@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -72,7 +73,31 @@ public final class ClusterSftp implements SftpVoucher {
     /** How often this process asked its master, for tests proving an install with no master asks nobody. */
     private static final AtomicLong ASKED = new AtomicLong();
 
+    /** The key of the status answer that tells a master where SFTP answers here; null while it does not run. */
+    static final String STATUS_KEY = "sftp";
+
+    /** Where the servers this one manages said their SFTP answers, in their last answer; a restart forgets it. */
+    private static final Map<UUID, String> TOLD = new ConcurrentHashMap<>();
+
     private ClusterSftp() {
+    }
+
+    /** Takes what a server this one manages says of its SFTP in its status answer; an older build says nothing. */
+    static void heard(@NonNull Row server, @NonNull Map<String, Object> status) {
+        UUID id = server.get(LinkedServerModel.ID);
+        if (status.get(STATUS_KEY) instanceof String address && address.startsWith("sftp://") && address.length() < 300) {
+            TOLD.put(id, address);
+        } else {
+            TOLD.remove(id);
+        }
+    }
+
+    /**
+     * @return where SFTP answers on a server this one manages, as it last said; null while it runs none, or none is
+     *         known yet
+     */
+    public static @Nullable String addressOn(@NonNull UUID server) {
+        return TOLD.get(server);
     }
 
     /** What a yes needs to be asked again: the login's address and how its credential is named without a secret. */

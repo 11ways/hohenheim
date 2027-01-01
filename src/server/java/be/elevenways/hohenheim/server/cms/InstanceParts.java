@@ -99,6 +99,7 @@ import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.edit.SiblingSubject;
+import be.elevenways.zenit.common.orm.RecordRef;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
@@ -126,6 +127,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -170,6 +173,10 @@ public final class InstanceParts {
         .group(InstanceModel.BASICS_GROUP)
         .build();
 
+    /** In the command palette an app stands once: where the Apps list found it, this list does not name it again. */
+    private static final BiFunction<List<Row>, AccessContext, Function<Row, @Nullable RecordRef>> OWN_RECORD =
+        (rows, access) -> row -> RecordRef.of(InstanceModel.MODEL_ID, row.get(InstanceModel.ID));
+
     /**
      * The workloads of the servers this one manages, as it keeps them, opened on this page for an administrator.
      *
@@ -211,6 +218,7 @@ public final class InstanceParts {
             // Same shape as sites: an instance fleet outgrows a filter row, so it keeps the rule builder and
             // per-operator saved views.
             .list(ResourceList.rows(table)
+                .paletteAbout(OWN_RECORD)
                 .chrome(ListChrome.DEFAULT)
                 .facets().ruleFilters()
                 // The name is the only text an instance carries; everything else is structure.
@@ -292,6 +300,7 @@ public final class InstanceParts {
             .withholds(HostFields.of(InstanceModel.MODEL_ID))
             .reads(runtimeReads(() -> runtimeSchemaVocabulary().build()))
             .list(ResourceList.rows(manageTable)
+                .paletteAbout(OWN_RECORD)
                 .chrome(ListChrome.MINIMAL)
                 .facets().ruleFilters()
                 .search(InstanceModel.NAME)

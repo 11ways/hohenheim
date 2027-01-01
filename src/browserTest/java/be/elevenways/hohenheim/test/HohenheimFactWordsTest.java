@@ -32,6 +32,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -180,6 +181,9 @@ class HohenheimFactWordsTest {
             assertThat(said(instances, instance, HohenheimActivityAction.RESTORED_SNAPSHOT,
                 Map.of(HohenheimActivityAction.NATIVE_SNAPSHOT_KEY, "snap0"), EN)).as("step 6: a native one")
                 .isEqualTo("Restored from native snapshot snap0");
+            assertThat(said(instances, instance, HohenheimActivityAction.PLACE_PUT_BACK,
+                Map.of(HohenheimActivityAction.COPY_KEY, Instant.parse("2027-01-01T10:00:00Z")), EN))
+                .as("step 6: a place for backups").isEqualTo("Put back as it was on 2027-01-01 11:00");
 
             // 7. A drain counts what moved and what was refused, and says whether the host is empty.
             Model servers = Models.get(HostModel.class);

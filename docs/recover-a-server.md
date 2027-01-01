@@ -29,8 +29,15 @@ Skip this step when Hohenheim still runs and only a disk with apps' data was rep
        sudo hohenheim-offline --list-control-plane-backups
        sudo hohenheim-offline --restore-control-plane <file or key>
 
+   The command runs as the user `hohenheim`, who cannot open a file in `/root` or in another closed folder. A file
+   you bring yourself goes where that user can read it:
+
+       sudo install -o hohenheim -m 600 <file> /opt/hohenheim/tmp/recovery.zrec
+       sudo hohenheim-offline --restore-control-plane /opt/hohenheim/tmp/recovery.zrec
+       sudo rm /opt/hohenheim/tmp/recovery.zrec
+
    A sealed backup asks for its passphrase. A new machine does not know your backup storage yet: copy the newest file
-   from it to the machine and give its path.
+   from it to the machine and give its full path, as above.
 
    The passphrase is with whoever set it, outside every server: Hohenheim shows it to nobody and it is not in the
    backup. Without it a sealed backup opens nowhere. An installation that keeps a linked server to chosen people makes

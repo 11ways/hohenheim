@@ -12,8 +12,11 @@ import be.elevenways.hohenheim.server.security.KnownCountries;
 import be.elevenways.hohenheim.server.security.KnownPeople;
 import be.elevenways.hohenheim.server.security.ProtectedVisitors;
 import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
+import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
+import be.elevenways.hohenheim.server.traffic.MapOpenings;
 import be.elevenways.hohenheim.server.traffic.StoppedVisitors;
 import be.elevenways.hohenheim.traffic.ActivityAsk;
+import be.elevenways.hohenheim.traffic.map.WorldMapView;
 import be.elevenways.zenit.auth.server.ShareLinks;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
@@ -248,6 +251,17 @@ class WorldMapJourneyTest extends HohenheimTestBase {
             assertThat(ProtectedVisitors.isOurServer(own)).as("step 7: this server: " + own).isTrue();
             assertThat(ProtectedVisitors.isOurServer("192.168.200.9")).as("step 7: somebody in an office is a visitor")
                 .isFalse();
+            assertThat(ProtectedVisitors.isOurServer("10.199.1.162")).as("step 7: an app of this server is no visitor")
+                .isTrue();
+
+            // 8. The day's figures are the day's: a restart of Hohenheim counts on from what was counted before it.
+            HohenheimTraffic.stop();
+            HohenheimTraffic.start();
+            WorldMapView.Today today = MapOpenings.here("own", "own", ActivityAsk.every(), true, null).server().today();
+            assertThat(today.kernel()).as("step 8: what the kernel dropped").isEqualTo(1_234L);
+            assertThat(today.attacks()).as("step 8: attacks and failed logins").isGreaterThanOrEqualTo(2L);
+            assertThat(today.banned()).as("step 8: the ban").isEqualTo(1L);
+            assertThat(today.door()).as("step 8: the stop at the door").isEqualTo(1L);
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();

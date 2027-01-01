@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.security.ListedNetworks;
 import be.elevenways.hohenheim.server.security.SshAuthWatcher;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.spamservice.client.RefusedFeed;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -82,11 +83,19 @@ public final class FirewallAttention {
         return null;
     }
 
-    /** Surfaces a spam service that is set and does not answer. */
+    /** Surfaces a spam service that is set and does not answer, and each database the sources of its own one refuse. */
     static void spamserviceIssue(List<AttentionItem> items) {
         AttentionItem issue = spamserviceIssue(SpamserviceConnection.get().snapshot());
         if (issue != null) {
             items.add(issue);
+        }
+        for (RefusedFeed feed : SpamserviceConnection.get().refusedFeeds()) {
+            items.add(item(AttentionSeverity.WARNING, "shield",
+                HohenheimMicrocopy.SPAMSERVICE.of("feed_refused_title").withArg("name", feed.name()),
+                HohenheimMicrocopy.SPAMSERVICE.of("feed_refused_detail").withArg("status", feed.status())
+                    .withArg("since", feed.since()),
+                CmsRoutes.list(ADMIN, SettingsPage.DEFAULT_SLUG),
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings")));
         }
     }
 

@@ -84,7 +84,10 @@ public final class AddressWrites {
         /** An administrator on the panel: the certificate by its name, one ordered from the address's row. */
         OPERATOR,
 
-        /** Anyone else, on the panel or through an assistant: no certificate named, one ordered by an administrator. */
+        /**
+         * Anyone else, on the panel or through an assistant: no certificate named, one ordered by an administrator
+         * unless the address is a subdomain of a domain whose subdomains they manage.
+         */
         DELEGATED
     }
 
@@ -158,26 +161,31 @@ public final class AddressWrites {
     /**
      * Orders the address's certificate as chosen, else as the wizard's default, through the wizard's own orderer, now;
      * an address no certificate is ordered for (a pattern, one excluded from Let's Encrypt, one on a TLS passthrough
-     * site) orders none, and neither does a caller who is no administrator.
+     * site) orders none, and neither does a caller who may not order it ({@link CertificateOperationHandlers
+     * #mayOrderFor}: an administrator, and who manages the subdomains of its domain).
      *
      * AIDEV-NOTE: called inside an act that runs outside a transaction (CmsCommands.EXTERNAL, a project's address add)
      * the order's writes are that act's changes; ordered after a commit they are acts of their own, a bare "changed"
      * line among them (S5.6).
      *
-     * @param chosen the HTTPS choice's token, null for the default
+     * @param chosen the HTTPS choice's token, null for the default; a caller who is no administrator has it ordered or not
+     *               yet, whatever else it names
      */
     static void order(int addressId, @Nullable Object chosen, @NonNull AccessContext caller) {
-        if (CertificateOperationHandlers.adminRefusal(caller) != null) return;
         Row address = Models.get(SiteDomainModel.class).findById(addressId);
-        if (address == null || !CertificateOperationHandlers.certifiable(address)) return;
+        if (address == null || !CertificateOperationHandlers.mayOrderFor(address, caller)
+                || !CertificateOperationHandlers.certifiable(address)) return;
         HttpsChoice choice = HttpsChoice.ofToken(String.valueOf(chosen != null ? chosen : HTTPS.getDefaultValue()));
+        if (choice != HttpsChoice.LATER && CertificateOperationHandlers.adminRefusal(caller) != null) {
+            choice = HttpsChoice.AUTOMATIC;
+        }
         PutOnlineHandlers.certificate(String.valueOf((Object) address.get(SiteDomainModel.HOSTNAME)),
             new PutOnline.HttpsAnswer(choice, null, null, null), caller);
     }
 
     /**
      * What HTTPS gives a new address, as an assistant's answer says it: to an administrator by the certificate's code
-     * and the call that orders one, to anyone else without naming one.
+     * and the call that orders one, to anyone else without naming one, with that call when they may order it.
      *
      * @param code the address's code, which the call ordering a certificate names
      */
@@ -189,13 +197,14 @@ public final class AddressWrites {
 
     /**
      * What the answer of a create that made the address says of its HTTPS: what HTTPS gives it now ({@link #httpsSaid},
-     * the address by its code) and, to an administrator, whose create placed its order, what is left of the hour.
+     * the address by its code) and, to a caller whose create placed its order, what is left of the hour.
      */
     public static @NonNull List<Microcopy> httpsAnswered(@NonNull Row address, @NonNull AccessContext access) {
         String key = String.valueOf((Object) address.get(SiteDomainModel.ID));
         Microcopy said = httpsSaid(address, Objects.requireNonNullElse(RecordCodes.code(SiteDomainModel.MODEL_ID,
             key, access), key), access);
-        return HohenheimAccess.isAdmin(access) ? List.of(said, CertificateOrderBudget.standing(access))
+        return CertificateOperationHandlers.mayOrderFor(address, access)
+            ? List.of(said, CertificateOrderBudget.standing(access))
             : List.of(said);
     }
 
@@ -232,18 +241,23 @@ public final class AddressWrites {
                 : cert != null && CertificateModel.STATUS_ACTIVE.equals(cert.get(CertificateModel.STATUS))
                 ? Https.UNSERVED : Https.NONE;
         };
-        Microcopy why = state == Https.NONE && reader != HttpsReader.DELEGATED
+        // Who may order it is told why none was and how, as an administrator is; the certificate is named to neither.
+        HttpsReader told = state == Https.NONE && reader == HttpsReader.DELEGATED
+            && CertificateOperationHandlers.mayOrderFor(address, access)
+            ? code == null ? HttpsReader.OPERATOR : HttpsReader.ASSISTANT : reader;
+        Microcopy why = state == Https.NONE && told != HttpsReader.DELEGATED
             ? whyNone(hostname, cert, access) : null;
         // No certificate row means nothing was ordered: the reason says why none was.
-        Microcopy said = said(key(reader, state, why == null ? Because.NONE
+        Microcopy said = said(key(told, state, why == null ? Because.NONE
             : cert == null ? Because.NOT_ORDERED : Because.FAILED));
         if (why != null) said = said.withArg("reason", why);
-        return switch (reader) {
+        Row named = reader == HttpsReader.DELEGATED ? null : cert;
+        return switch (told) {
             case ASSISTANT -> said.withArg("address", Objects.requireNonNullElse(code, hostname))
-                .withArg("certificate", cert == null ? "" : Objects.requireNonNullElse(RecordCodes.code(
-                    CertificateModel.MODEL_ID, String.valueOf((Object) cert.get(CertificateModel.ID)), access),
-                    name(cert)));
-            case OPERATOR -> said.withArg("certificate", cert == null ? "" : name(cert))
+                .withArg("certificate", named == null ? "" : Objects.requireNonNullElse(RecordCodes.code(
+                    CertificateModel.MODEL_ID, String.valueOf((Object) named.get(CertificateModel.ID)), access),
+                    name(named)));
+            case OPERATOR -> said.withArg("certificate", named == null ? "" : name(named))
                 .withArg("action", CertificateOperations.REQUEST_FOR_DOMAIN.label());
             case DELEGATED -> said;
         };

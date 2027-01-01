@@ -53,6 +53,7 @@ decided 70563f523f525f89 ignores a new shared kind hohenheim:site_file_backup, t
 decided dac42db4d92cdd77 ignores a new call, recorded: a linked server hands over what was started there after an SSH sign-in (op ask, answered kept and have; op rows, answered have), a master to a server it manages as well. An older server answers it 404 unknown call: nothing is kept there, the sender keeps its own rows and hands them over once the other is updated.
 decided 77eae9ca0301c68a ignores a new key only_look of the status answer and a new carried call refusal only_look (422): a managed server whose own setting lets its master only look says so and refuses every call that does more before reading it. An older master ignores the key and says of each refused call that the server takes no calls from it now, nothing changed; an older managed server sends neither, and its master may do everything as before.
 decided 54e6c16edb35ee9d ignores the word's records: what a person who is no administrator was given there; an older server reads the word without them, finds no permission in it for the call and refuses it
+decided b314a657538cc67c ignores a new key sftp of the status answer, the address SFTP answers at there (null while it does not run): an older master ignores it; a newer master of an older server knows no address and names none
 shape call /api/cluster/ask
 shape call /api/cluster/call
 shape call /api/cluster/challenge
@@ -208,7 +209,7 @@ shape shared kind hohenheim:watched_thing address:StringField asked_from:StringF
 shape shared row key code title document
 shape shared rows page generationBefore generationAfter rows next
 shape state kind hohenheim:speed_state facts host measuredBefore runs; each run as carried read hohenheim:server_speed kind=run
-shape status answer apps build holds name only_look protocol siblings siblings_hold sites spared time token vpn_dns
+shape status answer apps build holds name only_look protocol sftp siblings siblings_hold sites spared time token vpn_dns
 shape traffic opening now country lastMinute kernelMinute refused signedIn today before told before=[second country attacks door banned] told=[ms place country visitor method asked]
 shape traffic ops opening watch
 shape traffic second requests ones beyond kernel own one=[ms place country visitor method asked]

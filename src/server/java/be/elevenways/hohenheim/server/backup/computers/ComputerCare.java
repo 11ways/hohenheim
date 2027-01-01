@@ -444,8 +444,9 @@ public final class ComputerCare {
      * Puts a place back as one of its copies holds it; how it stood until now is kept as a copy too.
      *
      * @param copyId the copy, null for the one from before the removal its people were told of
+     * @return when the copy it stands as again was taken
      */
-    public static void putBack(int instanceId, @Nullable Integer copyId) {
+    public static @NonNull Instant putBack(int instanceId, @Nullable Integer copyId) {
         Row wanted = null;
         for (Row each : copiesOf(instanceId)) {
             if (copyId == null ? wanted == null && isBeforeRemoval(each, ComputerBackups.placeRow(instanceId))
@@ -471,6 +472,7 @@ public final class ComputerCare {
                 .updateAll();
             noteHeld(place, keeper.measure());
         });
+        return copy.get(BackupPlaceCopyModel.TAKEN_AT);
     }
 
     /** @return whether a copy was taken before the removal the people of its place were told of, or none was told */

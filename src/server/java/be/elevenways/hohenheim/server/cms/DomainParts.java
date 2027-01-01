@@ -327,7 +327,9 @@ public final class DomainParts {
                 HohenheimAccess::readsAnyAddress)
             .form(form(manageFormSpec(HohenheimSlugs.MANAGE), HohenheimSlugs.MANAGE,
                 AddressWrites.HttpsReader.DELEGATED))
-            .writes(ResourceMutations.rows().create().update().delete().build())
+            // Its certificate is ordered for who manages the subdomains of its domain (AddressWrites.order).
+            .writes(ResourceMutations.rows().createAround(AddressWrites::created).update().delete().build())
+            .actions(List.of(CertificateOperations.requestForSubdomainAction()))
             .build();
     }
 

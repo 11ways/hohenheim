@@ -10,13 +10,19 @@ import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduledTask;
 import be.elevenways.zenit.common.task.TaskContext;
+import be.elevenways.zenit.common.task.TaskStatus;
+import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.List;
 
 /**
@@ -100,5 +106,20 @@ public class BackupControlPlane extends ScheduledTask {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("control_plane_backup_failed")
                 .withArg("target", target));
         }
+    }
+
+    /**
+     * Stores an archive the offline command made as a completed run of this task, so whoever judges when the newest
+     * one was made (AttentionCollector.controlPlaneBackupFreshness) knows of it.
+     */
+    public static void madeByHand(@NonNull Instant started) {
+        SystemTaskHistoryModel runs = Models.get(SystemTaskHistoryModel.class);
+        Row run = runs.createEmptyRow();
+        run.set(SystemTaskHistoryModel.TASK_TYPE, ID.toString());
+        run.set(SystemTaskHistoryModel.STATUS, TaskStatus.COMPLETED.name());
+        run.set(SystemTaskHistoryModel.STARTED_AT, started);
+        run.set(SystemTaskHistoryModel.ENDED_AT, Now.instant());
+        run.set(SystemTaskHistoryModel.PROGRESS, 1.0);
+        runs.save(run);
     }
 }

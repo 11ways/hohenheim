@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.cli.RestoreControlPlaneCommand;
 import be.elevenways.zenit.server.cli.OfflineCommandContext;
+import be.elevenways.zenit.server.cli.OfflineCommandException;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
 import be.elevenways.zenit.server.storage.PutOptions;
 import be.elevenways.zenit.server.storage.StorageAdapter;
@@ -246,13 +247,18 @@ class ControlPlaneBackupTest {
                 .as("step 5: a wrong one").hasMessage("The passphrase does not open this recovery archive."
                     + " Nothing was restored.");
             assertThat(Files.exists(keyringFile)).as("step 5: nothing replaced").isFalse();
+            // Its folder is closed to writing, as one somebody else put it in is: it is opened elsewhere.
+            Path closed = Files.createDirectory(workspace.resolve("closed"));
+            Path sealedThere = Files.copy(fetched, closed.resolve("fetched.zrec"));
+            Files.setPosixFilePermissions(closed, PosixFilePermissions.fromString("r-x------"));
             // The offline command restores it, the passphrase read from a file as a restore without a console does.
             Path passphraseFile = workspace.resolve("passphrase.txt");
             Files.writeString(passphraseFile, new String(passphrase) + "\n");
             List<String> said = new ArrayList<>();
             RecoveryArchive.Restored restored = RestoreControlPlaneCommand.restore(OfflineCommandContext.parse(
-                new String[] {RestoreControlPlaneCommand.FLAG, fetched.toString(),
-                    RestoreControlPlaneCommand.PASSPHRASE_FILE + "=" + passphraseFile}, said::add), fetched);
+                new String[] {RestoreControlPlaneCommand.FLAG, sealedThere.toString(),
+                    RestoreControlPlaneCommand.PASSPHRASE_FILE + "=" + passphraseFile}, said::add), sealedThere);
+            Files.setPosixFilePermissions(closed, PosixFilePermissions.fromString("rwx------"));
             assertThat(restored.manifest().activeKeyId())
                 .as("step 5: the restored archive names the key it was made under")
                 .isEqualTo(sealed.manifest().activeKeyId());
@@ -337,6 +343,19 @@ class ControlPlaneBackupTest {
                     HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, "somewhere-else");
                 assertThat(ControlPlaneBackups.requireDestination())
                     .as("step 3: a correctly named target resolves").isNotNull();
+
+                // 4. A file the command's user cannot open is said to be that, never looked for on the storage; a
+                //    name that is on neither says where it was looked for.
+                assertThatThrownBy(() -> new RestoreControlPlaneCommand().run(OfflineCommandContext.parse(new String[] {
+                    RestoreControlPlaneCommand.FLAG + "=/root/recovery.zrec"}, line -> { })))
+                    .as("step 4: a file in a closed folder").isInstanceOf(OfflineCommandException.class)
+                    .hasMessageContaining("who cannot open /root/recovery.zrec").hasMessageContaining("as /root is")
+                    .hasMessageContaining("Nothing was restored");
+                assertThatThrownBy(() -> new RestoreControlPlaneCommand().run(OfflineCommandContext.parse(new String[] {
+                    RestoreControlPlaneCommand.FLAG + "=recovery.zrec"}, line -> { })))
+                    .as("step 4: a bare name").isInstanceOf(OfflineCommandException.class)
+                    .hasMessageContaining("No file recovery.zrec can be read in ")
+                    .hasMessageContaining("give a file by its full path");
             });
         } finally {
             Zenit.SETTINGS_VALUES.setValue(

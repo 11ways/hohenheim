@@ -352,13 +352,19 @@ public final class InstanceOperationHandlers {
             .applies(place -> ComputerBackupsKind.isPlace(place)
                 && ComputerCare.hasCopies(place.get(InstanceModel.ID)))
             .handle(call -> {
-                ComputerCare.putBack(instanceId(call), RawValues.parsedInt(call.input().copy()));
+                int placeId = instanceId(call);
+                Instant copy = ComputerCare.putBack(placeId, RawValues.parsedInt(call.input().copy()));
+                // It writes files and no record of the app, so the history knows of it only by what is said here.
+                History.event(Models.get(InstanceModel.class), placeId, Change.fact(
+                    HohenheimActivityAction.PLACE_PUT_BACK, Map.of(HohenheimActivityAction.COPY_KEY, copy)));
                 return null;
             });
         OperationHandlers.attach(InstanceOperations.MAKE_PLACE_ROOM).source(SUBJECTS)
             .applies(place -> ComputerBackupsKind.isPlace(place) && ComputerBackups.begun(place.get(InstanceModel.ID)))
             .handle(call -> {
                 ComputerCare.makeRoom(instanceId(call));
+                History.event(Models.get(InstanceModel.class), instanceId(call),
+                    Change.fact(HohenheimActivityAction.PLACE_ROOM_MADE));
                 return null;
             });
         OperationHandlers.attach(InstanceOperations.LEAVE_REMOVAL).source(SUBJECTS)

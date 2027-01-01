@@ -42,6 +42,7 @@ import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.routing.BoundEndpoint;
@@ -146,8 +147,12 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
             // AIDEV-NOTE: the gate is the DRIVER's file lane (WorkloadLane.FILES), not a volume declaration: the lane
             // browses the runtime's volumes -- Docker named volumes included -- so a docker_container legitimately has
             // files to browse, while a workload whose driver has no lane (Incus) gets no tab, here and on /manage.
-            case APP -> InstanceKinds.offers(record, WorkloadLane.FILES) && HohenheimAccess.hasInstanceCapability(
-                accessContext, record.get(InstanceModel.ID), HohenheimCapabilities.FILES_READ);
+            // A linked server's app is asked by the key its rights are kept under here, never by its id there, which
+            // names another app on this server.
+            case APP -> InstanceKinds.offers(record, WorkloadLane.FILES) && (record instanceof HeldRow held
+                ? accessContext.hasCapability(InstanceModel.MODEL_ID, held.subjectKey(), HohenheimCapabilities.FILES_READ)
+                : HohenheimAccess.hasInstanceCapability(accessContext, record.get(InstanceModel.ID),
+                    HohenheimCapabilities.FILES_READ));
             case SITE -> SiteFiles.servesOwnFiles(record) && rootOf(record).permits(accessContext, InstanceFiles.READ);
             case BACKUP -> BackupFilesTab.visibleFor(record, accessContext);
         };

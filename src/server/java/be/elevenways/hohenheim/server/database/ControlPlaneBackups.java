@@ -434,8 +434,9 @@ public final class ControlPlaneBackups {
     }
 
     /**
-     * {@link #restore(Path)} of an archive that may be sealed: opened with the passphrase into a private file beside
-     * it, which is removed whatever happens, before anything is replaced.
+     * {@link #restore(Path)} of an archive that may be sealed: opened with the passphrase into a private file in the
+     * JVM's own temporary folder, never beside the archive, whose folder may be closed to this user; it is removed
+     * whatever happens, before anything is replaced.
      *
      * @param passphrase what the archive was sealed with; null for an archive in the clear
      * @throws IllegalStateException in plain words when the archive is sealed and no passphrase or a wrong one was
@@ -454,7 +455,7 @@ public final class ControlPlaneBackups {
                     throw new IllegalStateException("This recovery archive is sealed with a passphrase: give it to"
                         + " restore. Nothing was restored.");
                 }
-                opened = Files.createTempFile(archive.toAbsolutePath().getParent(), "opened-", ".zrec");
+                opened = Files.createTempFile("hohenheim-opened-", ".zrec");
                 try (InputStream in = Files.newInputStream(archive);
                      OutputStream out = Files.newOutputStream(opened)) {
                     PassphraseSeal.open(passphrase, in, out);

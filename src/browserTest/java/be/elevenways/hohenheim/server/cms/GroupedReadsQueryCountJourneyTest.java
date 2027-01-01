@@ -1622,13 +1622,14 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
         assertThat(backUp.offers()).as(step + ": every running database can be backed up")
             .allMatch(Offer.Available.class::isInstance);
         // Its applicability (DatabaseService.moveRefusals) resolves the hosts, their shared engines and the records on
-        // those engines once for the page, and the engines the records own with their places on networks of one's own
-        // once; the managed_databases count includes the subject read itself.
+        // those engines once for the page, which of those engines still have their data once (a lost disk), and the
+        // engines the records own with their places on networks of one's own once; the managed_databases count includes
+        // the subject read itself.
         Measured move = measure(DatabaseParts.MOVE_TO_SHARED, model, DatabaseModel.ID, databases, "instances",
             "servers", "database_engines", "managed_databases", "network_members");
         assertThat(move.statements())
             .as(step + ": Move to shared reads the hosts, engines, their records, owned engines and their networks once")
-            .isEqualTo(Map.of("instances", 2, "servers", 2, "database_engines", 1, "managed_databases", 2,
+            .isEqualTo(Map.of("instances", 3, "servers", 2, "database_engines", 1, "managed_databases", 2,
                 "network_members", 1));
         assertThat(move.offers()).as(step + ": every free running database can move")
             .allMatch(Offer.Available.class::isInstance);

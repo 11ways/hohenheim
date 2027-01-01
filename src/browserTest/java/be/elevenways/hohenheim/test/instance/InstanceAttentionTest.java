@@ -399,6 +399,12 @@ class InstanceAttentionTest {
             AttentionCollector.controlPlaneBackupFreshness(never);
             assertThat(never).as("step 2: only a failed run: never made").singleElement()
                 .satisfies(item -> assertThat(item.detail().key()).isEqualTo("control_plane_backup_stale_never"));
+            // One made by the offline command counts as one.
+            BackupControlPlane.madeByHand(Now.instant());
+            assertThat(raisedKeys(AttentionCollector::controlPlaneBackupFreshness))
+                .as("step 2: an archive made by hand is one").isEmpty();
+            Models.get(SystemTaskHistoryModel.class).find().where(SystemTaskHistoryModel.TASK_TYPE.eq(nightly))
+                .where(SystemTaskHistoryModel.STATUS.eq(TaskStatus.COMPLETED.name())).delete();
             taskRun(nightly, TaskStatus.COMPLETED,
                 Now.instant().minus(3, java.time.temporal.ChronoUnit.DAYS));
             assertThat(raisedKeys(AttentionCollector::controlPlaneBackupFreshness))

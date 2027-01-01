@@ -13,8 +13,12 @@ import be.elevenways.zenit.common.security.AccessContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -27,6 +31,10 @@ import java.util.UUID;
  * settings, keys, sharing or removal. A name somebody else's address or record holds stays theirs; the refusal is the
  * one every name gets, so asking tells nobody what stands there. Which record is the holder's own is the grant
  * {@link HohenheimCapabilities#MADE} its create plants, which counts only while they still hold the domain.
+ *
+ * AIDEV-NOTE: an address of theirs at such a name gets its certificate as an administrator's does ({@link
+ * #subdomainsAmong}, asked by CertificateOperationHandlers.mayOrderFor), out of a person's own orders of the hour
+ * (CertificateOrderBudget.PERSON): never for the top name, a wildcard, or a name outside the domain.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -44,10 +52,14 @@ public final class SubdomainAuthority {
 
     /** @return the hosted zone nearest above a name, null for a name in no hosted zone */
     private static @Nullable Row zoneOf(@NonNull String host) {
+        return nearest(Models.get(DnsZoneModel.class).find().all(), host);
+    }
+
+    private static @Nullable Row nearest(@NonNull List<Row> zones, @NonNull String host) {
         List<String> origins = DnsNames.candidateOrigins(host);
         Row nearest = null;
         int rank = Integer.MAX_VALUE;
-        for (Row zone : Models.get(DnsZoneModel.class).find().all()) {
+        for (Row zone : zones) {
             String origin = zone.get(DnsZoneModel.ORIGIN);
             int at = origin == null || origin.isBlank() ? -1 : origins.indexOf(DnsNames.canonicalName(origin));
             if (at >= 0 && at < rank) {
@@ -65,6 +77,69 @@ public final class SubdomainAuthority {
     private static boolean isSubdomain(@NonNull String owner) {
         String host = DnsNames.attributeHost(owner);
         return !host.isEmpty() && !host.equals(DnsNames.APEX) && !host.contains("*") && !host.contains("_");
+    }
+
+    /** @return every name from a host up to below its zone's top, relative to the zone */
+    private static @NonNull Set<String> levelsBelow(@NonNull String origin, @NonNull String host) {
+        Set<String> levels = new HashSet<>();
+        for (String level : DnsNames.candidateOrigins(host)) {
+            if (level.equals(origin)) {
+                break;
+            }
+            levels.add(DnsNames.relative(origin, level));
+        }
+        return levels;
+    }
+
+    /**
+     * The names that are subdomains of a domain whose subdomains the person manages: what an address's certificate is
+     * ordered by at this right. Whether the address itself is theirs is asked apart
+     * ({@link be.elevenways.hohenheim.server.tls.CertificateAuthority}).
+     *
+     * @return those among the asked hostnames, as they were spelled; never a top name, a wildcard or a name handed to
+     *         other name servers
+     */
+    public static @NonNull Set<String> subdomainsAmong(@NonNull AccessContext access,
+                                                       @NonNull Collection<String> hostnames) {
+        if (!access.actsAsPerson() || hostnames.isEmpty()) {
+            return Set.of();
+        }
+        List<Row> zones = Models.get(DnsZoneModel.class).find().all();
+        Map<String, Row> found = new LinkedHashMap<>();
+        Set<Integer> zoneIds = new HashSet<>();
+        for (String hostname : hostnames) {
+            String host = DnsNames.canonicalName(hostname);
+            Row zone = host.isEmpty() ? null : nearest(zones, host);
+            if (zone == null || !holds(access, zone.get(DnsZoneModel.ID))) {
+                continue;
+            }
+            String own = DnsNames.relative(originOf(zone), host);
+            if (own != null && isSubdomain(own)) {
+                found.put(hostname, zone);
+                zoneIds.add(zone.get(DnsZoneModel.ID));
+            }
+        }
+        if (found.isEmpty()) {
+            return Set.of();
+        }
+        Map<Integer, Set<String>> handedOn = new HashMap<>();
+        for (Row record : Models.get(DnsRecordModel.class).find().where(DnsRecordModel.ZONE_ID.in(zoneIds))
+                .where(DnsRecordModel.TYPE.eq(DnsRecordModel.TYPE_NS)).all()) {
+            handedOn.computeIfAbsent(record.get(DnsRecordModel.ZONE_ID), zone -> new HashSet<>())
+                .add(DnsNames.canonicalName(String.valueOf((Object) record.get(DnsRecordModel.NAME))));
+        }
+        Set<String> names = new HashSet<>();
+        found.forEach((hostname, zone) -> {
+            Set<String> levels = levelsBelow(originOf(zone), DnsNames.canonicalName(hostname));
+            if (handedOn.getOrDefault(zone.get(DnsZoneModel.ID), Set.of()).stream().noneMatch(levels::contains)) {
+                names.add(hostname);
+            }
+        });
+        return names;
+    }
+
+    private static @NonNull String originOf(@NonNull Row zone) {
+        return DnsNames.canonicalName(Objects.requireNonNull(zone.get(DnsZoneModel.ORIGIN)));
     }
 
     /**
@@ -85,13 +160,13 @@ public final class SubdomainAuthority {
                 || !holds(access, zone.get(DnsZoneModel.ID))) {
             return false;
         }
-        String origin = DnsNames.canonicalName(Objects.requireNonNull(zone.get(DnsZoneModel.ORIGIN)));
+        String origin = originOf(zone);
         String own = DnsNames.relative(origin, fqdn);
         if (own == null || !isSubdomain(own) || heldByAnother(snapshot, access, host)) {
             return false;
         }
         String hostOwner = Objects.requireNonNull(DnsNames.relative(origin, host));
-        Set<String> cuts = new HashSet<>();
+        Set<String> cuts = levelsBelow(origin, host);
         for (String level : DnsNames.candidateOrigins(host)) {
             if (level.equals(origin)) {
                 break;
@@ -102,7 +177,6 @@ public final class SubdomainAuthority {
                     return false;
                 }
             }
-            cuts.add(DnsNames.relative(origin, level));
         }
         for (Row record : Models.get(DnsRecordModel.class).find()
                 .where(DnsRecordModel.ZONE_ID.eq(zone.get(DnsZoneModel.ID))).all()) {

@@ -4,31 +4,41 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.CertificateModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.cms.CertificateOperations;
 import be.elevenways.hohenheim.server.dns.DelegationLookup;
 import be.elevenways.hohenheim.server.dns.SystemDelegationLookup;
+import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.tls.AcmeService;
 import be.elevenways.hohenheim.server.tls.CertificateAuthority;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.flash.FlashNotice;
+import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.server.http.RateLimitMiddleware;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
@@ -189,6 +199,59 @@ class AddressHttpsJourneyBrowserTest extends HohenheimTestBase {
                 "D")));
             assertThat(order.error()).as("step 4: no order of his own " + order.text()).isTrue();
             assertThat(ca.requests()).as("step 4: still nothing asked").hasSize(asked);
+
+            // 4b. Somebody who manages the subdomains of the domain too ("Manage subdomains") gets the certificate of a
+            //     name under it at once, as an administrator does, out of their own few orders of the hour. Where the
+            //     name does not point here yet they order it once it does, by the tool or on the address's row.
+            int domain = DnsFixtures.createZone(zone);
+            UUID holderId = ApiSupport.user("address-https-" + tag + "@holder.test", "Domain Holder");
+            for (Map.Entry<Identifier, Integer> held : Map.of(SiteModel.MODEL_ID, siteId, DnsZoneModel.MODEL_ID,
+                    domain).entrySet()) {
+                RecordGrants.grant(GrantSubjectType.USER, holderId, held.getKey(), held.getValue(),
+                    HohenheimCapabilities.MANAGE, true);
+            }
+            McpHttpSession holder = McpCalls.presetSession(server, endpoint, holderId, "Domain Holder");
+            List<String> theirs = List.of("own." + zone, "wait." + zone, "row." + zone);
+            hostnames.addAll(theirs);
+            names.point(List.of(theirs.get(0), "policy." + zone), Map.of(typo, "198.51.100.9", theirs.get(1),
+                "198.51.100.9", theirs.get(2), "198.51.100.9"));
+            McpHttpSession.Answer own = holder.call("hostname_set", Map.of("address", siteCode, "hostname", theirs.get(0)));
+            assertThat(own.text()).as("step 4b: THE ASSERTION -- it has its certificate")
+                .contains("HTTPS works: a certificate covers it.").contains("4 of your 5 certificate orders of the hour are left");
+            assertThat(CertificateModel.requesterOf(CertificateCoverage.coveringCertificate(theirs.get(0))))
+                .as("step 4b: ordered as them").isEqualTo(PrincipalRef.account(holderId));
+            List<String> unordered = new ArrayList<>();
+            for (String name : theirs.subList(1, 3)) {
+                McpHttpSession.Answer early = holder.call("hostname_set", Map.of("address", siteCode, "hostname", name));
+                assertThat(early.text()).as("step 4b: why none was ordered, and how they order it")
+                    .contains("as none was ordered: " + name + " does not point here yet")
+                    .contains("order one with certificate_order hostname=D");
+                unordered.add(codeIn(early.text(), "D"));
+            }
+            names.point(List.of(theirs.get(0), theirs.get(1), theirs.get(2), "policy." + zone),
+                Map.of(typo, "198.51.100.9"));
+            asked = ca.requests().size();
+            for (Map<String, Object> notTheirs : List.<Map<String, Object>>of(
+                    Map.of("hostname", unordered.get(0), "email", "me@example.com"),
+                    Map.of("hostname", unordered.get(0), "hostnames", List.of("elsewhere.example.com")),
+                    Map.of("hostname", unordered.get(0), "hostnames", List.of("*." + zone), "challenge", "dns"),
+                    Map.of("hostnames", List.of(theirs.get(1))))) {
+                assertThat(holder.call("certificate_order", notTheirs).error()).as("step 4b: not theirs: " + notTheirs)
+                    .isTrue();
+            }
+            assertThat(ca.requests()).as("step 4b: nothing asked for those").hasSize(asked);
+            assertThat(holder.call("certificate_order", Map.of("hostname", unordered.get(0))).error())
+                .as("step 4b: ordered by the tool").isFalse();
+            assertThat(CertificateCoverage.coveringCertificate(theirs.get(1))).as("step 4b: and made").isNotNull();
+            Row last = Models.get(SiteDomainModel.class).find().where(SiteDomainModel.HOSTNAME.eq(theirs.get(2))).first();
+            assertThat(InstanceOperationHandlers.offered(CertificateOperations.REQUEST_FOR_SUBDOMAIN,
+                AccessContext.detached(new UserPrincipal(managerId, "Address Manager")), last))
+                .as("step 4b: not offered to who manages the address alone").isFalse();
+            OperationPipeline.invoke(OperationRequest.of(CertificateOperations.REQUEST_FOR_SUBDOMAIN,
+                ZenitPlacementSurface.HTTP_API).caller(AccessContext.detached(new UserPrincipal(holderId,
+                "Domain Holder"))).subjects(List.of(last)).form(Map.of()));
+            assertThat(CertificateCoverage.coveringCertificate(theirs.get(2))).as("step 4b: and from its row").isNotNull();
+            Models.get(DnsZoneModel.class).delete(Models.get(DnsZoneModel.class).findById(domain));
 
             // 5. B2: a hostname whose nameservers point elsewhere is made, but no order is placed: the CA is not
             //    asked, no certificate is written, and the answer says in words that none was ordered, why, how to

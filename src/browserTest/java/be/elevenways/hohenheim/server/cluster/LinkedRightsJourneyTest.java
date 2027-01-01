@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.ProjectModel;
@@ -214,6 +215,31 @@ class LinkedRightsJourneyTest {
         assertThat(page(ann, instances + kuifjePeer + "-" + hidden.key() + "/page/overview").statusCode())
             .as("step 5: not another's").isEqualTo(404);
         assertThat(page(ann, "/admin/apps").statusCode()).as("step 5: no administrator's panel").isEqualTo(403);
+        // Their first page names it too, and says how its files and commands are reached without an account there.
+        assertThat(page(ann, "/manage/dashboard").body()).as("step 5: THE ASSERTION -- on Ann's first page")
+            .contains(kuifjePeer + "-" + anns.key()).contains("anns-app").doesNotContain("hidden-app");
+        String bensPage = page(ben, instances + merlinaPeer + "-" + bens.key() + "/page/overview").body();
+        assertThat(bensPage).as("step 5: who runs commands in it").contains("Files and commands on Merlina")
+            .contains("An assistant runs commands in it, by the code " + bens.code());
+        assertThat(page(ann, instances + kuifjePeer + "-" + anns.key() + "/page/overview").body())
+            .as("step 5: not who holds no such right").doesNotContain("Files and commands on");
+
+        // 5a. Once Kuifje lets this server only look, nothing of its apps nor of the machine itself is offered there.
+        Row kuifjeLink = server("Kuifje");
+        String itsApp = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, kuifjePeer + "-" + anns.key(),
+            "overview").toUrl();
+        String itsMachine = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, PeerRecords.rowsOf(kuifjePeer,
+            Models.get(HostModel.class)).getFirst().listKey(), HohenheimSlugs.Tab.SYSTEM).toUrl();
+        Map<String, String> offers = Map.of(itsApp, "snapshot_instance", itsMachine, "restart_server");
+        offers.forEach((path, press) -> assertThat(page(null, path).body()).as("step 5a: before, %s", path)
+            .contains(press));
+        MasterReach.heard(kuifjeLink, Map.of(MasterReach.KEY, true));
+        try {
+            offers.forEach((path, press) -> assertThat(page(null, path).body())
+                .as("step 5a: THE ASSERTION -- none that is refused, %s", path).doesNotContain(press));
+        } finally {
+            MasterReach.heard(kuifjeLink, Map.of());
+        }
 
         // 5b. At the project's own address its apps stand in groups, Merlina's among them, saying where it is.
         OperationPipeline.invoke(OperationRequest.of(ProjectAddressParts.ADD, ZenitPlacementSurface.HTTP_API)

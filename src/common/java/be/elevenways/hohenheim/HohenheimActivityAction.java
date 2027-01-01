@@ -223,7 +223,11 @@ public enum HohenheimActivityAction implements ActivityAction {
      * (helper arm {@code pool-admit}): its serial under {@link #NAME_KEY}, what the helper read on it under
      * {@link #HELD_KEY}.
      */
-    DRIVE_ADMITTED("drive_admitted");
+    DRIVE_ADMITTED("drive_admitted"),
+    /** A place for a computer's backups put back as one of its copies held it, by when that copy was taken. */
+    PLACE_PUT_BACK("place_put_back"),
+    /** What a computer removed from its place freed for good at a person's word. */
+    PLACE_ROOM_MADE("place_room_made");
 
     /** A text key: a name, path, hostname or command as the act named it. */
     public static final String NAME_KEY = "name";
@@ -256,6 +260,8 @@ public enum HohenheimActivityAction implements ActivityAction {
     public static final String MOVED_PORTS_KEY = "moved_ports";
     public static final String SNAPSHOT_KEY = "snapshot";
     public static final String NATIVE_SNAPSHOT_KEY = "native_snapshot";
+    /** When the copy a place was put back to was taken. */
+    public static final String COPY_KEY = "copy";
     public static final String MOVED_KEY = "moved";
     public static final String REFUSED_KEY = "refused";
     public static final String COMPLETE_KEY = "complete";
@@ -558,6 +564,7 @@ public enum HohenheimActivityAction implements ActivityAction {
                     CoreTypes.LIST));
             case RESTORED_SNAPSHOT -> FactShape.of(FactShape.optionalKey(SNAPSHOT_KEY, CoreTypes.INTEGER),
                 FactShape.optionalKey(NATIVE_SNAPSHOT_KEY, CoreTypes.TEXT));
+            case PLACE_PUT_BACK -> FactShape.of(FactShape.key(COPY_KEY, CoreTypes.INSTANT));
             case DRAINED -> FactShape.of(FactShape.key(MOVED_KEY, CoreTypes.INTEGER),
                 FactShape.key(REFUSED_KEY, CoreTypes.INTEGER), FactShape.key(COMPLETE_KEY, CoreTypes.BOOLEAN));
             case TAKEN_OVER, HANDED_OVER, TAKE_OVER_UNDONE -> FactShape.of(FactShape.key(SERVER_KEY, CoreTypes.TEXT));
@@ -598,7 +605,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                 FactShape.key(HELD_KEY, CoreTypes.TEXT));
             case MOVE_SHARED, DYNDNS_TOKEN_MINTED, DYNDNS_TOKEN_REVOKED, ROLLED_BACK, VOLUMES_PURGED, TESTED, APPROVED,
                  UNAPPROVED, BACKUP_DOWNLOADED, APP_UPDATED, ENABLED, HTTPS_FORCED, ADMISSION_CORDONED,
-                 ADMISSION_UNCORDONED, ADMISSION_ADMITTED, FORCED, RESTORE_UNDONE, BACKUP_STOPPED -> FactShape.NONE;
+                 ADMISSION_UNCORDONED, ADMISSION_ADMITTED, FORCED, RESTORE_UNDONE, BACKUP_STOPPED,
+                 PLACE_ROOM_MADE -> FactShape.NONE;
             case WORKLOAD_EXITED, WORKLOAD_CRASH_LOOPED, WORKLOAD_START_FAILED, WORKLOAD_ISOLATION_REFUSED,
                  WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED, WORKLOAD_RESTORE_FAILED,
                  WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST, WORKLOAD_RESTART_REFUSED,
@@ -682,7 +690,7 @@ public enum HohenheimActivityAction implements ActivityAction {
                  WORKLOAD_ISOLATION_REFUSED, WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED,
                  WORKLOAD_RESTORE_FAILED, WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST,
                  WORKLOAD_RESTART_REFUSED, WORKLOAD_DATABASE_AWAITED, DESTROY_UNFINISHED, RESTORE_UNDONE,
-                 WORKLOAD_RESTORE_STRANDED, WORKLOAD_PLACE_CLOSED ->
+                 WORKLOAD_RESTORE_STRANDED, WORKLOAD_PLACE_CLOSED, PLACE_PUT_BACK, PLACE_ROOM_MADE ->
                 List.of(InstanceModel.MODEL_ID);
             case MEMORY_GUARD_ACTED -> List.of(InstanceModel.MODEL_ID, HostModel.MODEL_ID);
             // A database moves with its app (DatabaseServerMoves) and records the same line.

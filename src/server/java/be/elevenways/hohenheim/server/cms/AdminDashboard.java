@@ -25,6 +25,7 @@ import be.elevenways.zenit.cms.common.panel.PanelDashboard;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.render.table.HealthCellState;
 import be.elevenways.zenit.common.conduit.Conduit;
+import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.widget.common.WidgetInstance;
@@ -150,7 +151,7 @@ public final class AdminDashboard extends PanelDashboard {
         // The lower half: the apps, read from the one App directory, beside what happened lately.
         widgets.add(section(columns(List.of(
             new WidgetInstance(HohenheimWidgets.APPS.id(), Map.of()).withData(
-                appsBand(HohenheimMicrocopy.DASHBOARD.of("apps"), apps, accessContext)),
+                appsBand(HohenheimMicrocopy.DASHBOARD.of("apps"), apps, HohenheimSlugs.ADMIN, accessContext)),
             new WidgetInstance(SectionWidget.ID, Map.of(), new WidgetTree(recentActivity(accessContext)))),
             ColumnSplit.LEAD)));
         return new WidgetTree(widgets);
@@ -164,16 +165,22 @@ public final class AdminDashboard extends PanelDashboard {
      * "Deploying" on one deploying): a shop that could not start had its badge read "No certificate", a fact true of
      * its address and not why it was down. The HTTPS badge stays where it is the cause (it reads broken itself).
      */
-    static @NonNull AppsBand appsBand(@NonNull Microcopy heading, @NonNull List<AppDirectory.App> apps,
-                                      @NonNull AccessContext access) {
+    static @NonNull AppsBand appsBand(@NonNull Microcopy heading, @NonNull List<? extends AppDirectory.Listed> apps,
+                                      @NonNull String panelSlug, @NonNull AccessContext access) {
         List<AppSummary> summaries = new ArrayList<>(apps.size());
-        for (AppDirectory.App app : apps) {
+        for (AppDirectory.Listed app : apps) {
+            RouteTarget target = AppParts.targetOf(app, panelSlug);
+            if (target == null) {
+                // A linked server's app this build cannot read opens nowhere: the Apps list says so of it.
+                continue;
+            }
             AppDirectory.Cells cells = app.cells();
             String detail = cells.addressText() == null || cells.addressText().isBlank()
                 ? cells.kind() : cells.kind() + " · " + cells.addressText();
             boolean httpsIsTheCause = cells.https() != null && cells.https().is(CertCoverage.ERROR);
-            boolean verdict = app.count() == AppDirectory.Count.PROBLEM && !httpsIsTheCause;
-            summaries.add(new AppSummary(cells.name(), detail, app.target().toUrl(), verdict ? null : cells.https(),
+            boolean verdict = AppDirectory.Count.of(cells.health().tone(), false) == AppDirectory.Count.PROBLEM
+                && !httpsIsTheCause;
+            summaries.add(new AppSummary(cells.name(), detail, target.toUrl(), verdict ? null : cells.https(),
                 HealthCellState.of(cells.health(), access), verdict));
         }
         return new AppsBand(heading, summaries);

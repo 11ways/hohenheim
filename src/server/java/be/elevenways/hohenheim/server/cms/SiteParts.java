@@ -64,6 +64,7 @@ import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.edit.FieldAccess;
 import be.elevenways.zenit.common.edit.FieldLabels;
 import be.elevenways.zenit.common.edit.RelationPick;
+import be.elevenways.zenit.common.orm.RecordRef;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -82,6 +83,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 
 /**
  * The proxied sites' shared parts, and the admin site resource and its /manage twin built from them:
@@ -170,6 +173,13 @@ public final class SiteParts {
             .servingHeld();
     }
 
+    /** In the command palette the site of an app opens that app, so it is not named again where the app itself stands. */
+    private static final BiFunction<List<Row>, AccessContext, Function<Row, @Nullable RecordRef>> SERVED_APP =
+        (rows, access) -> row -> {
+            Integer app = row.get(SiteModel.INSTANCE_ID);
+            return app == null ? null : RecordRef.of(InstanceModel.MODEL_ID, app);
+        };
+
     private SiteParts() {
     }
 
@@ -256,6 +266,7 @@ public final class SiteParts {
                     .column(ColumnSpec.fromField(SiteModel.NAME).build())
                     .column(ColumnSpec.fromField(SiteModel.ENABLED).build())
                     .build())
+                .paletteAbout(SERVED_APP)
                 .chrome(ListChrome.MINIMAL)
                 .facets().ruleFilters()
                 .search(SiteModel.NAME, SiteModel.SLUG, SiteModel.DESCRIPTION)
@@ -339,6 +350,7 @@ public final class SiteParts {
             .rowClasses(row -> Boolean.TRUE.equals(row.get(SiteModel.ENABLED)) ? "" : "hh-site-disabled")
             .build();
         return ResourceList.rows(table)
+            .paletteAbout(SERVED_APP)
             // The notice about a silent server stands over the rows it speaks of (board FO119).
             .chrome(ListChrome.DEFAULT.withNoticeOverRows(true))
             // The legacy row resource's filter tiers: facet counts, and the query and advanced builder.

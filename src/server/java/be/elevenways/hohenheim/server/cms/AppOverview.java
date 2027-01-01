@@ -1,12 +1,15 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.CertCoverage;
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimWidgets;
 import be.elevenways.hohenheim.app.AppAddress;
 import be.elevenways.hohenheim.app.AppProtection;
 import be.elevenways.hohenheim.model.*;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.ClusterSftp;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.cluster.MasterReach;
 import be.elevenways.hohenheim.server.cluster.ServerSight;
@@ -14,8 +17,10 @@ import be.elevenways.hohenheim.server.cms.AppDirectory.Source;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Wording;
 import be.elevenways.hohenheim.server.cms.AppDirectory.Cells;
 import be.elevenways.hohenheim.server.cms.AppDirectory.HeldApp;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.RecordHealth;
 import be.elevenways.zenit.server.peer.KeptRow;
@@ -94,6 +99,9 @@ import static be.elevenways.hohenheim.server.cms.CmsSupport.opens;
  * @since  0.1.0
  */
 final class AppOverview {
+
+    /** The word of the Files tab, which a person without an account on a linked server is told another way to. */
+    private static final Microcopy FILES_TAB = HohenheimMicrocopy.INSTANCE.of("files");
 
     private AppOverview() {
     }
@@ -643,7 +651,10 @@ final class AppOverview {
             ClusterLists.grouped(Models.get(InstanceVolumeModel.class), InstanceVolumeModel.MODEL_ID,
                 InstanceVolumeModel.INSTANCE_ID.getName()).getOrDefault(ClusterLists.sibling(row, row.key()),
                 List.of()), locales, resolver))) : List.of();
-        WidgetTree page = heldWidgets(app, RecordTab.withheldTabs(access.conduit()), domains,
+        List<Microcopy> waiting = RecordTab.withheldTabs(access.conduit());
+        List<Microcopy> ways = workload && !onlyLooks && !HohenheimAccess.isAdmin(access)
+            ? waysInto(row, server, access) : List.of();
+        WidgetTree page = heldWidgets(app, waiting, ways, domains,
             heldProtection(row.peer(), keptSites(row, source), access),
             workload ? InstanceOverview.heldDetailFacts(row, locales, resolver) : List.of(),
             facts == null ? null : facts.open(),
@@ -785,6 +796,40 @@ final class AppOverview {
     }
 
     /**
+     * How a person who has no account on a linked server reaches the files and the command line of an app of theirs
+     * there, which its page here does not open: each way a link does carry, said for the rights they hold.
+     *
+     * @return nothing for an app whose files and shell they hold no right on
+     */
+    private static @NonNull List<Microcopy> waysInto(@NonNull KeptRow app, HeldRecords.@NonNull Holder server,
+                                                     @NonNull AccessContext access) {
+        String code = app.code();
+        if (code == null) {
+            return List.of();
+        }
+        List<Microcopy> ways = new ArrayList<>();
+        if (InstanceKinds.offers(app, WorkloadLane.FILES) && holds(access, app, HohenheimCapabilities.FILES_READ)) {
+            String address = ClusterSftp.addressOn(UUID.fromString(server.key()));
+            String user = HohenheimSftp.loginOf(access, code);
+            ways.add(address == null || user == null
+                ? HohenheimMicrocopy.HELD_APP.of("held_app_files_by_assistant").withArg("code", code)
+                : HohenheimMicrocopy.HELD_APP.of("held_app_files_by_sftp").withArg("code", code)
+                    .withArg("address", address).withArg("user", user).withArg("master", LinkedServers.ownName()));
+        }
+        if (holds(access, app, HohenheimCapabilities.EXEC)) {
+            ways.add(HohenheimMicrocopy.HELD_APP.of("held_app_commands_by_assistant").withArg("code", code));
+        }
+        if (holds(access, app, HohenheimCapabilities.SHELL)) {
+            ways.add(HohenheimMicrocopy.HELD_APP.of("held_app_shell_there").withArg("server", server.name()));
+        }
+        return ways;
+    }
+
+    private static boolean holds(@NonNull AccessContext access, @NonNull KeptRow app, @NonNull String capability) {
+        return access.hasCapability(InstanceModel.MODEL_ID, app.subjectKey(), capability);
+    }
+
+    /**
      * A linked server's app's composition: the waiting tabs said in words, its Addresses card as its server keeps its
      * addresses (with what HTTPS gives each, as told, and its main one where that server's own page marks it) and Open
      * site where that server says visitors reach it, and its Details. An app its server keeps no address of (a stack,
@@ -792,6 +837,7 @@ final class AppOverview {
      * cannot add. Its Details then take the wide column, as a local stack's do, unless its live Resources card does.
      *
      * @param waiting    the names of the tabs its page does not open yet ({@link #waitingBand}), in strip order
+     * @param ways       how the reader reaches its files and command line instead ({@link #waysInto}); none to say
      * @param protection its Protection card (who reaches it), from the paths and lists that server keeps; null for an
      *                   app none of whose sites serves HTTP
      * @param open       where its Open site goes, as its server told it; null for none
@@ -801,6 +847,7 @@ final class AppOverview {
      * @param more       the Details lines its kind adds after the facts every app page leads with
      */
     private static @NonNull WidgetTree heldWidgets(@NonNull HeldApp app, @NonNull List<Microcopy> waiting,
+                                                   @NonNull List<Microcopy> ways,
                                                    @NonNull List<KeptRow> domains,
                                                    @Nullable WidgetInstance protection,
                                                    @NonNull List<WidgetFact> more, @Nullable String open,
@@ -809,7 +856,13 @@ final class AppOverview {
         Cells cells = app.cells();
         String server = app.held().name();
         List<WidgetInstance> top = new ArrayList<>();
-        addIfPresent(top, waitingBand(waiting, server, access));
+        // The files of a person told how to open them are no tab to open on that server, where they have no account.
+        addIfPresent(top, waitingBand(ways.isEmpty() ? waiting : waiting.stream()
+            .filter(tab -> !FILES_TAB.key().equals(tab.key())).toList(), server, access));
+        if (!ways.isEmpty()) {
+            top.add(notice(AlertVariant.INFO, access.text(HohenheimMicrocopy.HELD_APP.of("held_app_ways_title")
+                .withArg("server", server)), ways.stream().map(access::text).collect(Collectors.joining(" "))));
+        }
         List<WidgetFact> facts = new ArrayList<>(identity(cells, null, server, access));
         facts.addAll(more);
         WidgetInstance details = details(facts);

@@ -6,12 +6,14 @@ import be.elevenways.hohenheim.model.SpamserviceUse;
 import be.elevenways.hohenheim.server.security.SecurityReportEnv;
 import be.elevenways.hohenheim.server.security.SharedReports;
 import be.elevenways.hohenheim.server.security.VisitorCountries;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.http.HttpMethod;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.thread.ScheduledJob;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.spamservice.client.RefusedFeed;
 import be.elevenways.spamservice.client.ServiceStatus;
 import be.elevenways.spamservice.client.SpamserviceApiException;
 import be.elevenways.spamservice.client.SpamserviceClient;
@@ -97,6 +99,7 @@ public final class SpamserviceConnection {
     private volatile @Nullable Tried lastTest;
     private final Map<SpamserviceUses, Long> lastUses = new ConcurrentHashMap<>();
     private volatile @Nullable Integer ownAppInUse;
+    private volatile List<RefusedFeed> refusedFeeds = List.of();
     private int attempts;
     private long generation;
     private @Nullable ScheduledJob retry;
@@ -508,6 +511,30 @@ public final class SpamserviceConnection {
         }
         SecurityReportEnv.reconcilePersistedReporters();
         VisitorCountries.serviceAnswers();
+        this.askFeeds();
+    }
+
+    /**
+     * Asks the spam service of its own which databases its sources refuse, when it connects and every hour. One at an
+     * address is somebody else's to keep, whose own dashboard says it.
+     */
+    public void askFeeds() {
+        SpamserviceClient asked = this.client;
+        if (asked == null || this.ownAppInUse == null) {
+            this.refusedFeeds = List.of();
+            return;
+        }
+        try {
+            this.refusedFeeds = asked.status().refusedFeeds();
+        } catch (SpamserviceApiException unread) {
+            // What it said before stands; that it does not answer is said of its own.
+            Blast.log("SPAMSERVICE: which databases are refused was not read -", unread.getMessage());
+        }
+    }
+
+    /** @return the databases the sources of its own spam service refuse, as it last said */
+    public @NonNull List<RefusedFeed> refusedFeeds() {
+        return this.refusedFeeds;
     }
 
     /**

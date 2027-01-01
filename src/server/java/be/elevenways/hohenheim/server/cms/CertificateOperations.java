@@ -157,6 +157,25 @@ public final class CertificateOperations {
             .command(CmsCommands.EXTERNAL)
             .register();
 
+    /**
+     * The same for who manages the subdomains of the address's domain and is no administrator: nothing to choose, its
+     * own name, proven where it points.
+     */
+    public static final Operation<Row, Void, Integer> REQUEST_FOR_SUBDOMAIN =
+        Operation.declare(HohenheimIds.id("request_subdomain_certificate"))
+            .happened(OperationSentences.of("request_subdomain_certificate"))
+            .label(HohenheimMicrocopy.CERTIFICATE_REQUEST.of("get_certificate"))
+            .description(HohenheimMicrocopy.CERTIFICATE_REQUEST.of("uses_production"))
+            .icon(Icon.of("lock"))
+            .one(DOMAIN)
+            .notForAssistants("certificate_order with a hostname places the same order, for whoever may")
+            .verb(HohenheimVerbs.ORDER_CERTIFICATE)
+            .gate(OperationGate.open())
+            .result(Integer.class)
+            .facts(OperationFact.REACHES_OUTSIDE)
+            .command(CmsCommands.EXTERNAL)
+            .register();
+
     /** A new order written back into an existing Let's Encrypt certificate: how names or the challenge change. */
     public static final Operation<Row, Order, Integer> REISSUE =
             Operation.declare(HohenheimIds.id("reissue_certificate"))
@@ -291,6 +310,20 @@ public final class CertificateOperations {
             // A name a working certificate already covers needs no new one: changing that certificate is its own
             // reissue, on the certificate's row. Working is what the proxy loaded: a stored row it cannot load
             // covers nothing, so its name is offered a certificate. The working names are read once per page.
+            .hiddenWhenAmong((domains, access) -> {
+                Set<String> working = CertificateCoverage.workingNames();
+                return domain -> CertificateCoverage.covers(working, domain.get(SiteDomainModel.HOSTNAME));
+            })
+            .build();
+    }
+
+    /** @return the same on the /manage twin, its outcome a toast: the certificate's page is an administrator's */
+    static @NonNull PanelAction<Row> requestForSubdomainAction() {
+        init();
+        return PanelAction.<Row, Integer>places(REQUEST_FOR_SUBDOMAIN, ActionPlacement.ROW, (request, certificateId) ->
+                CmsActionResult.refreshWithToast(HohenheimMicrocopy.CERTIFICATE_REQUEST.of("certificate_ordered")))
+            .confirmation(requestConfirmation(null))
+            .dynamicConfirmation(domain -> requestConfirmation(domain.get(SiteDomainModel.HOSTNAME)))
             .hiddenWhenAmong((domains, access) -> {
                 Set<String> working = CertificateCoverage.workingNames();
                 return domain -> CertificateCoverage.covers(working, domain.get(SiteDomainModel.HOSTNAME));

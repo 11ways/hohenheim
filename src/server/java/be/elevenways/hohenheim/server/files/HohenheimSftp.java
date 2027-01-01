@@ -380,9 +380,7 @@ public final class HohenheimSftp {
         if (reader.principal() instanceof SpokenForPrincipal) {
             return heldWaysIn(model, keys, reader);
         }
-        PrincipalRef account = reader.principal().reference();
-        Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
-        String email = user == null ? null : user.get(UserModel.EMAIL);
+        String email = emailOf(reader);
         String scopes = String.join(" ", InstanceSftpRealm.passwordScopes(reader, write));
         if (email == null) {
             // AIDEV-NOTE: SFTP signs a person in by their address; a reader with none (a service's key, as an
@@ -419,15 +417,29 @@ public final class HohenheimSftp {
                                                                      @NonNull AccessContext reader) {
         Map<String, FolderAddress> addresses = new LinkedHashMap<>();
         String address = address();
-        PrincipalRef account = reader.principal().reference();
-        Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
-        String email = user == null ? null : user.get(UserModel.EMAIL);
+        String email = emailOf(reader);
         if (address == null || email == null || folders.isEmpty()) {
             return addresses;
         }
         InstanceSftpRealm.mountNames(SharedFolderModel.MODEL_ID, folders).forEach((folder, mount) ->
             addresses.put(folder, new FolderAddress(address, InstanceSftpRealm.username(email, mount))));
         return addresses;
+    }
+
+    /** @return the address the reader signs in to files with, null for one with no enabled account or no address */
+    private static @Nullable String emailOf(@NonNull AccessContext reader) {
+        PrincipalRef account = reader.principal().reference();
+        Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
+        return user == null ? null : user.get(UserModel.EMAIL);
+    }
+
+    /**
+     * @param code the code of a tree, also one a linked server holds
+     * @return the login the reader opens it with, null for a reader with no address of their own
+     */
+    public static @Nullable String loginOf(@NonNull AccessContext reader, @NonNull String code) {
+        String email = emailOf(reader);
+        return email == null ? null : InstanceSftpRealm.username(email, code);
     }
 
     /** @return the address with its port SFTP answers on here, null while it does not run or no address is set */

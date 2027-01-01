@@ -1,12 +1,15 @@
 package be.elevenways.hohenheim.server.cli;
 
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
+import be.elevenways.hohenheim.server.task.BackupControlPlane;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.server.cli.OfflineCommand;
 import be.elevenways.zenit.server.cli.OfflineCommandContext;
 import be.elevenways.zenit.server.cli.OfflineCommandException;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
+import java.time.Instant;
 
 /**
  * Break-glass: write a control-plane recovery archive (this host's own database plus the
@@ -39,6 +42,7 @@ public final class BackupControlPlaneCommand implements OfflineCommand {
 
     @Override
     public void run(@NonNull OfflineCommandContext context) {
+        Instant started = Now.instant();
         ControlPlaneBackups.Archive archive;
         try {
             archive = ControlPlaneBackups.backupNow();
@@ -47,5 +51,10 @@ public final class BackupControlPlaneCommand implements OfflineCommand {
         }
         context.print("Control-plane archive stored as " + archive.key()
             + " (sha256 " + archive.sha256() + ").");
+        try {
+            BackupControlPlane.madeByHand(started);
+        } catch (RuntimeException unwritten) {
+            context.print("The archive is made, but the dashboard will not know of it: " + unwritten.getMessage());
+        }
     }
 }

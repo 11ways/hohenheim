@@ -370,6 +370,12 @@ class SpamServiceUseJourneyTest extends HohenheimTestBase {
                 waitForHydration();
                 shoot(reporter, "07-apps-list-1440", null);
 
+                // 5a. A database its source no longer gives needs attention, until it is given again.
+                own.isRefused("ip2proxy", 404);
+                SpamserviceConnection.get().askFeeds();
+                assertThat(adminGet("/admin/dashboard").body()).as("step 5a: on the dashboard")
+                    .contains("The spam service gets no new ip2proxy database").contains("Its source answers 404");
+
                 // 6. Switch back to one at an address: the app keeps running, and the line says so.
                 McpHttpSession.Answer back = admin.call("spam_service_set", Map.of("use", "address",
                     "address", own.address(), "key", FakeSpamservice.KEY));

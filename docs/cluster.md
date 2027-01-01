@@ -91,7 +91,8 @@ is spent, no code is looked at. An unknown key answers 401 and names nothing.
 
 The status answer also carries `apps` and `sites`: the server's own counts, as its dashboard (Apps) and its Sites
 list count them for an administrator, and `only_look`: whether its master may only look there (see "What a master may
-do on a server it manages"). A rows body carries `model`, `after` (the previous page's `next`, or null) and
+do on a server it manages"), and `sftp`: the address SFTP answers at there, null while it does not run, which the page
+of an app there names to a person without an account there. A rows body carries `model`, `after` (the previous page's `next`, or null) and
 `limit` (the master asks 200 rows a page; a page answer is read up to 32 MiB). Generations and rows answer only this
 server's master: a request with no key, with an API key or any other bearer that is no link key, or with a wrong key
 answers 401; a server this one manages, presenting its own valid key, answers 403. Changed and codes answer only a

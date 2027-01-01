@@ -555,6 +555,9 @@ class ManagePanelJourneyTest extends HohenheimTestBase {
                 PanelRegistry.getBySlug(HohenheimSlugs.ADMIN)).entryBySlug(HohenheimSlugs.INSTANCES));
             assertThat(operator.label().resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver()))
                 .as("step 7b: the operator's panel keeps its own word").isEqualTo("Apps");
+            // An app stands once among what is found, by the list of apps, not again by the list of their records.
+            String found = page("/manage/_palette?q=tenant-survival");
+            assertThat(found.split("/manage/instances/", -1)).as("step 7b: one hit: " + found).hasSize(2);
 
             // 8. Databases is a row where the tenant may create one; never a door that refuses.
             assertThat(navLinks(page("/manage/dashboard")))

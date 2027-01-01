@@ -7,6 +7,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.protoblast.common.net.AddressScope;
+import be.elevenways.protoblast.common.net.IpRangeSet;
 import be.elevenways.protoblast.common.net.IpRanges;
 import be.elevenways.zenit.server.security.SecurityEvent;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -108,18 +109,38 @@ public final class ProtectedVisitors {
     }
 
     /**
-     * Whether a request comes from one of our own servers: this one (its own addresses, or itself) or a linked one.
-     * Narrower than {@link #protects}: the operator's own homes are spared too, and a private network holds people (an
-     * office, a VPN) as well as machines, so an address of one says nothing of who asks.
+     * Whether a request comes from one of our own servers: this one (its own addresses, itself, or an app of its own in
+     * the block Hohenheim gives its apps' networks from) or a linked one. Narrower than {@link #protects}: the
+     * operator's own homes are spared too, and any other private network holds people (an office, a VPN) as well as
+     * machines, so an address of one says nothing of who asks.
      *
      * AIDEV-NOTE: a server kept to chosen people ({@link LinkedServerHostnames#nameless}) is none here, for whoever
      * reads: the answer goes out in one live stream to everybody. THE question for whatever draws, counts or names our
      * own servers' requests; {@link #protects} says true of such a server, so it may never decide a word or a colour.
+     * AIDEV-NOTE: its apps were "Unknown country" on the world map until 2027-01-01, one request in thirty on Feeny: a
+     * site's app asks another site of the same server, and its address in that block has no country.
      */
     public static boolean isOurServer(@Nullable String ip) {
         byte[] address = IpLiterals.parse(ip);
         return address != null && (current().isServer(address)
-            || AddressScope.of(address).reach() == AddressScope.Reach.THIS_HOST);
+            || AddressScope.of(address).reach() == AddressScope.Reach.THIS_HOST || isOwnApp(address));
+    }
+
+    /** The block this server's apps get their networks from, beside the setting's text it was read from. */
+    private record AppNetworks(@Nullable String text, @NonNull IpRangeSet block) {
+    }
+
+    private static volatile @Nullable AppNetworks appNetworks;
+
+    private static boolean isOwnApp(byte @NonNull [] address) {
+        String text = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.ADDRESS_RANGE);
+        AppNetworks known = appNetworks;
+        if (known == null || !Objects.equals(known.text(), text)) {
+            IpRanges.Range block = text == null ? null : IpLiterals.entryRange(text);
+            known = new AppNetworks(text, IpRangeSet.of(block == null ? List.of() : List.of(block)));
+            appNetworks = known;
+        }
+        return known.block().contains(address);
     }
 
     /** @return why this one address is never banned; null when it may be */

@@ -64,13 +64,18 @@ public final class RestoreControlPlaneCommand implements OfflineCommand {
             report(context, restore(context, Path.of(pointer)), ControlPlaneBackups.keyringFile());
             return;
         }
+        // A backup's key on a storage is never a full path: that names a file, which this user cannot open.
+        if (isFullPath(pointer)) {
+            throw new OfflineCommandException(cannotOpen(pointer));
+        }
 
         Path fetched;
         try {
             fetched = ControlPlaneBackups.fetchFromTarget(pointer);
-        } catch (IOException error) {
-            throw new OfflineCommandException(
-                "Control-plane restore from target failed: " + error.getMessage());
+        } catch (IOException | IllegalStateException error) {
+            throw new OfflineCommandException("No file " + pointer + " can be read in "
+                + Path.of("").toAbsolutePath() + ", where this command runs (give a file by its full path), and it was"
+                + " not fetched from the backup storage either: " + error.getMessage());
         }
         try {
             HohenheimDatabase.closeDatasource();
@@ -127,13 +132,34 @@ public final class RestoreControlPlaneCommand implements OfflineCommand {
         return typed;
     }
 
-    /** A pointer that is not a readable local file is treated as a key on the target. */
+    /** A pointer that is not a readable local file is treated as a key on the target, unless it is a full path. */
     private static boolean isLocalFile(@NonNull String pointer) {
         try {
-            return Files.isRegularFile(Path.of(pointer));
+            return Files.isRegularFile(Path.of(pointer)) && Files.isReadable(Path.of(pointer));
         } catch (InvalidPathException notAPath) {
             return false;
         }
+    }
+
+    private static boolean isFullPath(@NonNull String pointer) {
+        try {
+            return Path.of(pointer).isAbsolute();
+        } catch (InvalidPathException notAPath) {
+            return false;
+        }
+    }
+
+    /**
+     * AIDEV-NOTE: the command runs as the service's user (hohenheim-offline), to whom a folder of root's is closed: a
+     * file put in /root, where root lands, read as "no such backup on the storage" (test of 2026-12-31).
+     */
+    private static @NonNull String cannotOpen(@NonNull String file) {
+        String user = System.getProperty("user.name");
+        String folder = System.getProperty("java.io.tmpdir");
+        return "This command runs as " + user + ", who cannot open " + file + ": there is no such file, or it or its"
+            + " folder is closed to " + user + ", as /root is. Put the file where " + user + " can read it, for instance: cp "
+            + file + " " + folder + "/recovery.zrec && chown " + user + ": " + folder + "/recovery.zrec, and give that"
+            + " path. Nothing was restored.";
     }
 
     /**

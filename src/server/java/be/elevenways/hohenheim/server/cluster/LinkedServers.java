@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.MachineName;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.InstallationCounts;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -761,7 +762,7 @@ public final class LinkedServers {
      *         the two counts its own dashboard and Sites list show (InstallationCounts), where it answers its VPN
      *         devices and what it holds of IPv6 ({@link HeldNetworks}); to a server it manages, where the others it
      *         manages are ({@link SiblingServers}), what they hold, and what to spare without a word of whose it is;
-     *         and whether its master may only look here ({@link MasterReach})
+     *         whether its master may only look here ({@link MasterReach}), and where SFTP answers here
      */
     public static @NonNull Map<String, Object> ownStatus(@Nullable Row asking) {
         Map<String, Object> status = ownStatus((String) null);
@@ -769,6 +770,7 @@ public final class LinkedServers {
         status.put(SiblingServers.KEY, SiblingServers.toldTo(asking));
         status.put(HeldNetworks.SIBLINGS_KEY, HeldNetworks.toldTo(asking));
         status.put(MasterReach.KEY, MasterReach.onlyLooks());
+        status.put(ClusterSftp.STATUS_KEY, HohenheimSftp.address());
         List<String> spared = SiblingServers.sparedFor(asking);
         if (spared != null) {
             status.put(SiblingServers.SPARED_KEY, spared);
@@ -1017,6 +1019,7 @@ public final class LinkedServers {
         switch (roleOf(row)) {
             case MANAGES -> {
                 MasterReach.heard(row, status);
+                ClusterSftp.heard(row, status);
                 ClusterRecords.request(row.get(LinkedServerModel.ID));
             }
             case MANAGED_BY -> {

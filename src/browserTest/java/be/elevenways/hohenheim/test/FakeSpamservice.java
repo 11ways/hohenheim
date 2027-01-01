@@ -58,6 +58,7 @@ public final class FakeSpamservice implements AutoCloseable {
 
     private final HttpServer server;
     private volatile String managementApi = "v1";
+    private volatile List<Map<String, Object>> refusedFeeds = List.of();
     private final Map<String, Map<String, Object>> words = new ConcurrentHashMap<>();
     private final Map<String, Map<String, Object>> clients = new ConcurrentHashMap<>();
     private final Map<String, Map<String, Object>> keys = new ConcurrentHashMap<>();
@@ -110,7 +111,8 @@ public final class FakeSpamservice implements AutoCloseable {
         this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         Map<String, HttpHandler> handlers = new LinkedHashMap<>();
         handlers.put("/v1/manage/status", exchange -> answer(exchange, 200, Map.of("status", "ready",
-            "service", "spamservice", "management_api", this.managementApi, "checks", Map.of("database", true))));
+            "service", "spamservice", "management_api", this.managementApi, "checks", Map.of("database", true),
+            "refused_feeds", this.refusedFeeds)));
         handlers.put("/v1/clients/ensure", exchange -> {
             String body = body(exchange);
             this.ensured.put(String.valueOf(field(body, "external_id")), String.valueOf(field(body, "key")));
@@ -230,6 +232,11 @@ public final class FakeSpamservice implements AutoCloseable {
     }
 
     /** Makes it speak an older management API ("v0"), or the current one again. */
+    /** Says from now on that the source of this database refuses it. */
+    public void isRefused(String feed, int status) {
+        this.refusedFeeds = List.of(Map.of("name", feed, "status", status, "since", "2026-12-31T21:31:00Z"));
+    }
+
     public void speaks(String managementApi) {
         this.managementApi = managementApi;
     }

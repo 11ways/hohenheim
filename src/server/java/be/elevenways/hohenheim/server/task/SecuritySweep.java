@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.security.NeverBanHostnames;
 import be.elevenways.hohenheim.server.security.SharedLifts;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduledTask;
@@ -90,5 +91,6 @@ public class SecuritySweep extends ScheduledTask {
         SharedLifts.INSTANCE.sweep();
         EarlierSshBans.INSTANCE.tell();
         BanService.INSTANCE.learnUses();
+        SpamserviceConnection.get().askFeeds();
     }
 }

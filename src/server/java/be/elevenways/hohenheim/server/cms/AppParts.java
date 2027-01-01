@@ -53,6 +53,7 @@ import be.elevenways.zenit.cms.common.schema.FilterSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.cms.common.schema.TableView;
 import be.elevenways.zenit.common.data.RecordPage;
+import be.elevenways.zenit.common.orm.RecordRef;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -153,7 +154,7 @@ public final class AppParts {
         .facts(ONLINE_COLUMN, MEMORY_COLUMN, CPU_COLUMN).glyphLeading().titleOpensRecord();
 
     /** The directory's own order, which a linked server's apps join. */
-    private static final Comparator<Listed> BY_NAME = Comparator
+    static final Comparator<Listed> BY_NAME = Comparator
         .comparing((Listed app) -> app.cells().name().toLowerCase(Locale.ROOT)).thenComparing(app -> app.cells().key());
 
     /** The order at a project's address: band by band, by name within one. */
@@ -307,7 +308,10 @@ public final class AppParts {
                 Door door = Door.of(access.conduit());
                 return door != null && GroupDoors.KIND.equals(door.kind())
                     ? HohenheimMicrocopy.APP_LIST.of("lead_at_door") : null;
-            });
+            })
+            // The records behind the apps have a list of their own: found here, they are not found there again.
+            .paletteStandsFor(app -> app instanceof App own && own.cells().source() == Source.WORKLOAD
+                ? RecordRef.of(InstanceModel.MODEL_ID, own.cells().id()) : null);
         if (withHost) {
             list.search(NAME.getName(), ADDRESS_TEXT.getName(), HOST.getName());
             list.held(held, HOST.getName());
@@ -336,11 +340,7 @@ public final class AppParts {
                 return problems == 0 ? null : (long) problems;
             })
             .health(ResourceHealth.of((app, access) -> app.cells().health()))
-            .list(list.rowLink((app, request) -> switch (app) {
-                case App local -> local.target();
-                // A linked server's app opens its record's own page here, under the key the master keeps it by.
-                case HeldApp linked -> heldTarget(linked, panelSlug);
-            }).build())
+            .list(list.rowLink((app, request) -> targetOf(app, panelSlug)).build())
             // Every app opens its record's own page, so the list has no page of its own: no key loads one.
             .reads(ResourceReads.<Listed>typed(app -> app.cells().key())
                 .load((key, access) -> null)
@@ -403,6 +403,17 @@ public final class AppParts {
     }
 
     /**
+     * @return the page an app opens: a linked server's its record's own page here, under the key the master keeps it by;
+     *         null for one this build cannot read
+     */
+    static @Nullable RouteTarget targetOf(@NonNull Listed app, @NonNull String panelSlug) {
+        return switch (app) {
+            case App local -> local.target();
+            case HeldApp linked -> heldTarget(linked, panelSlug);
+        };
+    }
+
+    /**
      * @return a linked server's app's record page: a workload's opens on this panel's Instances page under its
      *         server's key and its own (a website's or a stack's, told by a server of an older build, on the Sites or
      *         Stacks page); one this build cannot read opens nothing
@@ -417,6 +428,13 @@ public final class AppParts {
         };
     }
 
+    /** @return the linked servers' apps of an Apps list, those alone the work's reader is shown, in no set order */
+    static @NonNull List<Listed> heldApps(@NonNull AccessContext access) {
+        return AppStates.held(Wording.of(access)).stream()
+            .filter(app -> app.cells().source() == null || app.cells().source() == Source.WORKLOAD)
+            .map(app -> (Listed) app).toList();
+    }
+
     /**
      * The operator's Apps list's declaration of every linked server's apps: as they last told them, drawn by this
      * server's own cells, in the list's own order by name; each opens its record's own page here (rowLink). Of what a
@@ -425,9 +443,7 @@ public final class AppParts {
      * app lives on, the Server column the server it runs on there.
      */
     private static @NonNull HeldRecords<Listed> held(boolean withHost) {
-        Function<AccessContext, List<Listed>> records = access -> AppStates.held(Wording.of(access)).stream()
-            .filter(app -> app.cells().source() == null || app.cells().source() == Source.WORKLOAD)
-            .map(app -> (Listed) app).toList();
+        Function<AccessContext, List<Listed>> records = AppParts::heldApps;
         Function<Listed, @Nullable Holder> holder = app -> app instanceof HeldApp linked ? linked.held() : null;
         // A person reads which server an app of theirs is on; the operator's own column names the machine beside it.
         return (withHost ? ClusterLists.declare(HohenheimIds.id("app"), records, holder, app -> app.cells().key(),

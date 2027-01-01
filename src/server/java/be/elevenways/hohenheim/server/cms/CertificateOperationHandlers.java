@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -9,6 +10,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.auth.SubdomainAuthority;
 import be.elevenways.hohenheim.server.dns.InternalDnsTxtPublisher;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.tls.RenewalFailure;
@@ -44,6 +46,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static be.elevenways.hohenheim.RawValues.trimmed;
 
@@ -63,11 +66,24 @@ public final class CertificateOperationHandlers {
         OperationHandlers.attach(CertificateOperations.REQUEST).authorize(admin())
             .availability((none, access) -> letsEncryptUnavailable())
             .handle(call -> order(require(call.input()), call.subjectAccess(), null, OrderPreCheck.Placement.ASKED));
-        OperationHandlers.attach(CertificateOperations.REQUEST_FOR_DOMAIN).authorize(admin())
+        OperationHandlers.attach(CertificateOperations.REQUEST_FOR_DOMAIN)
+            .authorize((domain, order, access) -> orderRefusal(domain, order == null ? null : order.hostnames(), access))
             .applies(Applicability.batch((domains, access, source) -> certifiable(domains)))
             .availability((domain, access) -> letsEncryptUnavailable())
             .patchBase((domain, access) -> CertificateOperations.prefilledOrder(Objects.requireNonNull(domain)))
-            .handle(call -> order(require(call.input()), call.subjectAccess(), null, OrderPreCheck.Placement.ASKED));
+            .handle(call -> {
+                CertificateOperations.Order order = require(call.input());
+                refuseAdministratorsChoices(order, call.subjectAccess());
+                return order(order, call.subjectAccess(), null, OrderPreCheck.Placement.ASKED);
+            });
+        OperationHandlers.attach(CertificateOperations.REQUEST_FOR_SUBDOMAIN)
+            // Whose name and whose address it is reads the domains and the grants, so it is judged once over the page.
+            .applies(Applicability.batch((domains, access, source) -> subdomainsToOrder(domains, access)))
+            .availability((domain, access) -> letsEncryptUnavailable())
+            .handle(call -> order(new CertificateOperations.Order(
+                    List.of(String.valueOf((Object) call.subject().get(SiteDomainModel.HOSTNAME))), null, null,
+                    CertificateModel.CHALLENGE_HTTP, null), call.subjectAccess(), null,
+                OrderPreCheck.Placement.ASKED));
         OperationHandlers.attach(CertificateOperations.REISSUE).authorize(admin())
             // A requester-held certificate re-orders only from a new signing request of its requester's.
             .applies(cert -> CertificateModel.PROVIDER_LETSENCRYPT.equals(cert.get(CertificateModel.PROVIDER))
@@ -171,6 +187,59 @@ public final class CertificateOperationHandlers {
     private static boolean exactAndIncluded(@NonNull Row domain) {
         return SiteDomainModel.MATCH_EXACT.equals(domain.get(SiteDomainModel.MATCH_TYPE))
             && !Boolean.TRUE.equals(domain.get(SiteDomainModel.EXCLUDE_FROM_LETSENCRYPT));
+    }
+
+    /**
+     * @return per address whether a certificate can be ordered for it by who manages it and the subdomains of its domain
+     */
+    private static @NonNull List<Boolean> subdomainsToOrder(@NonNull List<? extends Row> domains,
+                                                            @Nullable AccessContext access) {
+        Set<String> theirs = access == null ? Set.of() : SubdomainAuthority.subdomainsAmong(access, domains.stream()
+            .map(domain -> domain.get(SiteDomainModel.HOSTNAME)).filter(Objects::nonNull).toList());
+        if (theirs.isEmpty()) {
+            return domains.stream().map(domain -> false).toList();
+        }
+        List<Boolean> certifiable = certifiable(domains);
+        List<Boolean> verdicts = new ArrayList<>(domains.size());
+        for (int at = 0; at < domains.size(); at++) {
+            Row domain = domains.get(at);
+            verdicts.add(certifiable.get(at) && theirs.contains(domain.get(SiteDomainModel.HOSTNAME))
+                && HohenheimAccess.reachesRecord(access, SiteModel.MODEL_ID, domain.get(SiteDomainModel.SITE_ID),
+                    HohenheimCapabilities.MANAGE));
+        }
+        return verdicts;
+    }
+
+    /**
+     * Whether the caller orders the address's certificate: an administrator any, and who manages an address and the
+     * subdomains of its domain that one ("Manage subdomains").
+     */
+    static boolean mayOrderFor(@NonNull Row domain, @NonNull AccessContext access) {
+        return orderRefusal(domain, null, access) == null;
+    }
+
+    /** @param names the names asked for, null for the address's own */
+    private static @Nullable DomainRefusal orderRefusal(@Nullable Row domain, @Nullable List<String> names,
+                                                        @NonNull AccessContext access) {
+        DomainRefusal refusal = adminRefusal(access);
+        if (refusal == null || domain == null) {
+            return refusal;
+        }
+        Integer siteId = domain.get(SiteDomainModel.SITE_ID);
+        List<String> asked = names == null ? List.of(String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME)))
+            : names;
+        return siteId != null && HohenheimAccess.canManageSite(access, siteId)
+            && SubdomainAuthority.subdomainsAmong(access, asked).containsAll(asked) ? null : refusal;
+    }
+
+    /** Refuses what only an administrator chooses: another Let's Encrypt account, and records published by hand. */
+    private static void refuseAdministratorsChoices(CertificateOperations.@NonNull Order order,
+                                                    @NonNull AccessContext access) {
+        boolean byHand = CertificateModel.CHALLENGE_DNS.equals(order.challenge())
+            && !CertificateModel.DNS_PUBLISHER_INTERNAL.equals(order.publisher());
+        if (adminRefusal(access) != null && (byHand || !trimmed(order.email()).isEmpty())) {
+            throw refused(HohenheimMicrocopy.CERTIFICATE_REQUEST_ERROR.of("administrators_choices"));
+        }
     }
 
     /**
