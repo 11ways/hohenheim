@@ -22,6 +22,34 @@ import be.elevenways.hohenheim.test.migration.InstallsAt;
 import be.elevenways.hohenheim.test.instance.FakeIncusTransport;
 import be.elevenways.zenit.auth.server.PasswordService;
 import be.elevenways.zenit.auth.server.SetPasswordOfflineCommand;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.protoblast.server.process.ProcessOutcome;
+import be.elevenways.protoblast.server.process.Subprocess;
+import be.elevenways.zenit.auth.model.ApiKeyModel;
+import be.elevenways.zenit.auth.model.GrantModel;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.auth.server.CarryKeysOfflineCommand;
+import be.elevenways.zenit.auth.server.CreateAccountOfflineCommand;
+import be.elevenways.zenit.auth.server.DisableAccountOfflineCommand;
+import be.elevenways.zenit.auth.server.GrantPermissionOfflineCommand;
+import be.elevenways.zenit.auth.server.GrantService;
+import be.elevenways.zenit.auth.server.RevokeKeyOfflineCommand;
+import be.elevenways.zenit.auth.server.ServiceKeyOfflineCommand;
+import be.elevenways.zenit.auth.server.UnseatAdministratorOfflineCommand;
+import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.common.orm.history.ActionModel;
+import be.elevenways.zenit.common.orm.history.ChangeModel;
+import be.elevenways.zenit.common.orm.history.ChangeOp;
+import be.elevenways.zenit.common.orm.history.HistorySettings;
+import be.elevenways.zenit.common.orm.model.Model;
+import be.elevenways.zenit.common.security.AccountabilityOrigin;
+import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.setting.SettingDefinition;
+import be.elevenways.zenit.server.cli.OfflineCommand;
+import be.elevenways.zenit.test.support.HistoryTestSupport;
+import be.elevenways.zenit.test.support.HostProcess;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
@@ -55,6 +83,7 @@ import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -64,7 +93,9 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -312,6 +343,118 @@ class OfflineCommandLaneTest {
             .as("step 8b: and a readable refusal naming the typo").contains("--no-such-flag");
         assertThat(Datasources.getDefault())
             .as("step 8b: refused before the migration lane opened anything").isSameAs(beforeEntryTypo);
+    }
+
+    /**
+     * Every account command zenit-auth gives a host, as the jar runs them: in a process that never boots, so nothing a
+     * module's init registers is there. Each does its work and is in the history as the operator's at the machine.
+     */
+    @Test
+    void everyAccountCommandIsInTheHistoryOfAServerThatDidNotStart(@TempDir Path folder) throws Exception {
+        liveDatasource();
+        Model users = Models.get(UserModel.class);
+        Model keys = Models.get(ApiKeyModel.class);
+        UUID locked = ApiSupport.user("no-way-in@hohenheim.local", "No Way In");
+        PasswordService.setPassword(locked, FORGOTTEN);
+        UUID lostKey = ApiKeyService.create(locked, "lost key", List.of("*"), null).row().get(ApiKeyModel.ID);
+        String keyCode = RecordCodes.codeUnjudged(ApiKeyModel.MODEL_ID, lostKey.toString());
+        String tool = "Deploy tool";
+        Map<String, List<String>> options = new LinkedHashMap<>();
+        options.put(SetPasswordOfflineCommand.FLAG, List.of("--email", "no-way-in@hohenheim.local",
+            "--password", CHOSEN));
+        options.put(CreateAccountOfflineCommand.FLAG, List.of("--email", "second-way-in@hohenheim.local",
+            "--administrator"));
+        options.put(RevokeKeyOfflineCommand.FLAG, List.of("--key", keyCode));
+        options.put(ServiceKeyOfflineCommand.FLAG, List.of("--name", tool, "--administrator",
+            "--token-file", folder.resolve("token").toString()));
+        options.put(GrantPermissionOfflineCommand.FLAG, List.of("--name", tool, "--permission", "auth.activity.view"));
+        options.put(UnseatAdministratorOfflineCommand.FLAG, List.of("--name", tool));
+        options.put(DisableAccountOfflineCommand.FLAG, List.of("--name", tool));
+
+        // 1. They are all the module has; its one other command reads a second database, which KeyCarryJourneyTest has.
+        List<String> offered = OfflineCommands.commandsByFlag().values().stream()
+            .filter(command -> command.getClass().getPackage() == SetPasswordOfflineCommand.class.getPackage())
+            .map(OfflineCommand::flag).filter(flag -> !flag.equals(CarryKeysOfflineCommand.FLAG)).toList();
+        assertThat(options.keySet()).as("step 1: an account command added later is walked here too")
+            .containsExactlyInAnyOrderElementsOf(offered);
+
+        // 2. Each runs through the host's own entry point, and no history stops or misses one.
+        String[] lines = options.entrySet().stream()
+            .map(command -> command.getKey() + "\n" + String.join("\n", command.getValue())).toArray(String[]::new);
+        Map<SettingDefinition<?>, String> settings = HostProcess.beside(APP.databaseLocation());
+        settings.put(HistorySettings.ENABLED, "true");
+        Path log = folder.resolve("run").resolve("offline.log");
+        ProcessOutcome outcome = HostProcess.run(Subprocess.ofJavaMain(NeverBooted.class, lines), settings,
+            Duration.ofMinutes(1), log);
+        String said = Files.readString(log);
+        assertThat(outcome.exitCode()).as("step 2: every command ran:\n" + said).isZero();
+        assertThat(said).as("step 2: nothing is missing in the history").doesNotContain("Not in the history");
+
+        // 3. The password is set, and the account's history says so, by the operator at the machine.
+        assertThat(PasswordService.verifyPassword(locked, CHOSEN)).as("step 3: the password works").isTrue();
+        assertThat(offlineFacts(users, locked)).as("step 3: the set password")
+            .containsExactly("zenit:password_set");
+
+        // 4. The new account: made with its password in one act.
+        Row second = users.find().noCache().where(UserModel.EMAIL.eq("second-way-in@hohenheim.local")).first();
+        assertThat(second).as("step 4: the account is there").isNotNull();
+        assertThat(offlineFacts(users, second.get(UserModel.ID))).as("step 4: made, with its password")
+            .containsExactly("zenit:password_set");
+
+        // 5. The key: revoked, and said so on the key.
+        assertThat(offlineFacts(keys, lostKey)).as("step 5: the revoked key").containsExactly("zenit:api_key_revoked");
+
+        // 6. The tool's account: made, and disabled last; its new key is recorded as made.
+        Row service = users.find().noCache().where(UserModel.DISPLAY_NAME.eq(tool)).first();
+        assertThat(service).as("step 6: the service account is there").isNotNull();
+        assertThat(service.get(UserModel.ENABLED)).as("step 6: and disabled").isFalse();
+        List<Row> ofTool = HistoryTestSupport.changesOf(users, service.get(UserModel.ID));
+        assertThat(ofTool.getFirst().get(ChangeModel.OP)).as("step 6: made").isEqualTo(ChangeOp.CREATE.token());
+        assertThat(HistoryTestSupport.changedFields(ofTool.getLast())).as("step 6: disabled")
+            .contains(UserModel.ENABLED.getName());
+        Row toolKey = keys.find().noCache().where(ApiKeyModel.USER_ID.eq(service.get(UserModel.ID))).first();
+        assertThat(HistoryTestSupport.changesOf(keys, toolKey.get(ApiKeyModel.ID))).as("step 6: its key").hasSize(1);
+
+        // 7. Its grants: the permission it was given stays and is recorded; the administrator's seat came and went.
+        assertThat(GrantService.holdsDirect(GrantSubjectType.USER, service.get(UserModel.ID), "auth.activity.view"))
+            .as("step 7: the permission only zenit-auth's own install used to declare").isTrue();
+        assertThat(HistoryTestSupport.changesFiledOn(users, service.get(UserModel.ID)).stream()
+                .filter(change -> GrantModel.MODEL_ID.toString().equals(change.get(ChangeModel.MODEL)))
+                .map(change -> change.get(ChangeModel.OP)).toList())
+            .as("step 7: seated, given the permission, unseated")
+            .containsExactly(ChangeOp.CREATE.token(), ChangeOp.CREATE.token(), ChangeOp.DELETE.token());
+    }
+
+    /** @return the facts the operator's commands recorded on the record, oldest first */
+    private static List<String> offlineFacts(Model model, Object id) {
+        Datasource datasource = model.getResolvedDatasource();
+        List<String> facts = new ArrayList<>();
+        for (Row change : HistoryTestSupport.changesOf(model, id)) {
+            Row action = HistoryTestSupport.actionOf(datasource, change.get(ChangeModel.ACTION_ID));
+            if (AccountabilityOrigin.OFFLINE.token().equals(action.get(ActionModel.ORIGIN))) {
+                facts.addAll(HistoryTestSupport.factsOf(datasource, change).keySet());
+            }
+        }
+        return facts;
+    }
+
+    /** A process answering one command line after the other through the host's entry point, and never booting. */
+    public static final class NeverBooted {
+
+        private NeverBooted() {
+        }
+
+        /** @param lines each a command line, its words apart by a line break */
+        public static void main(String[] lines) {
+            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.BOOT, () -> {
+                for (String line : lines) {
+                    if (!ServerZenitRuntime.answerLanes(line.split("\n"), HostConsole.SYSTEM, new HohenheimHost())) {
+                        throw new IllegalStateException("No lane took " + line);
+                    }
+                }
+            });
+            System.exit(0);
+        }
     }
 
     /**

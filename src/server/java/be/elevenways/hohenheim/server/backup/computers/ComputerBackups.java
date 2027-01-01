@@ -198,6 +198,27 @@ public final class ComputerBackups {
         return null;
     }
 
+    /** @return until when a key that only gets files back opens the place, the latest such moment; null for no such key */
+    private static @Nullable Instant onlyFilesUntil(int instanceId) {
+        Instant latest = null;
+        for (Row key : SshKeys.boundTo(recordOf(instanceId))) {
+            Instant until = key.get(SshKeyModel.ENDED_AT) != null ? null : filesUntil(key.get(SshKeyModel.FINGERPRINT));
+            if (until != null && until.isAfter(Now.instant()) && (latest == null || until.isAfter(latest))) {
+                latest = until;
+            }
+        }
+        return latest;
+    }
+
+    /** @return what the page says of the keys of a place, its own computer's first */
+    private static @NonNull Microcopy keyNote(int instanceId, @Nullable Row key) {
+        if (key != null) {
+            return words("key_opens");
+        }
+        Instant files = onlyFilesUntil(instanceId);
+        return files == null ? words("key_none") : words("key_only_files").withArg("at", files);
+    }
+
     /** @return whether the key a connection signed in with is still the place's */
     static boolean keyStillOpens(int instanceId, @NonNull SshKeyPrincipal login) {
         for (Row key : SshKeys.boundTo(recordOf(instanceId))) {
@@ -751,7 +772,7 @@ public final class ComputerBackups {
             InstanceModel.nameOf(app), held == null ? null : (int) Math.min(100, held * 100 / limit), used, safe,
             arrived, addressOf(), overHttps(), SftpHostKeys.fingerprint(),
             key == null ? null : key.get(SshKeyModel.FINGERPRINT),
-            words(key == null ? "key_none" : "key_opens"), careOf(app, place, held, limit, presses));
+            keyNote(instanceId, key), careOf(app, place, held, limit, presses));
     }
 
     /**
@@ -783,6 +804,7 @@ public final class ComputerBackups {
         long freed = 0;
         Instant until = null;
         List<ComputerCareView.Copy> goes = new ArrayList<>();
+        Row goesBackTo = null;
         for (Row copy : copies) {
             Instant taken = copy.get(BackupPlaceCopyModel.TAKEN_AT);
             Long its = copy.get(BackupPlaceCopyModel.FREED_BYTES);
@@ -792,6 +814,7 @@ public final class ComputerBackups {
             }
             Long size = copy.get(BackupPlaceCopyModel.HELD_BYTES);
             if (ComputerCare.isBeforeRemoval(copy, place)) {
+                goesBackTo = goesBackTo == null ? copy : goesBackTo;
                 goes.add(new ComputerCareView.Copy(String.valueOf((Object) copy.get(BackupPlaceCopyModel.ID)),
                     words(size == null ? "when" : "copy_of").withArg("at", taken)
                         .withArg("bytes", size == null ? 0L : size)));
@@ -812,7 +835,8 @@ public final class ComputerBackups {
                 .withArg("removed", place.get(BackupPlaceModel.REMOVED_BYTES))
                 .withArg("of", place.get(BackupPlaceModel.REMOVED_OF)),
             removedAt == null ? null : ComputerCare.removedDetail(removedAt, place.get(BackupPlaceModel.REMOVED_FROM),
-                goes.isEmpty() ? null : removedAt.plus(ComputerCare.COPIES_FOR)),
+                goesBackTo, goesBackTo != null && !ComputerCare.addedSince(Map.of(instanceId, goesBackTo),
+                    Map.of(instanceId, removedAt)).isEmpty()),
             damaged == null ? null : words("damaged_title").withArg("at", damaged),
             putBack == null ? null : words(tells ? "put_back_note" : "put_back_own").withArg("at", putBack),
             putBack == null || tells || repository == null ? null : "rm -rf ~/.cache/borg/" + repository

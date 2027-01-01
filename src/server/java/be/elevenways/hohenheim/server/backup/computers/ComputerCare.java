@@ -52,6 +52,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -257,7 +258,7 @@ public final class ComputerCare {
         Models.get(BackupPlaceCopyModel.class).save(copy);
         noteHeld(place, kept.after());
         if (freed != null && kept.before() != null && freed * 3 > kept.before()) {
-            removed(place, freed, kept.before(), before != null);
+            removed(place, freed, kept.before(), before);
         } else if (before != null && Objects.equals(freed, 0L) && sameDay(before, copy)
                 && place.place().get(BackupPlaceModel.REMOVED_AT) == null) {
             // Nothing went since: this one holds all of that one.
@@ -346,7 +347,7 @@ public final class ComputerCare {
         }
     }
 
-    private static void removed(@NonNull Tended place, long freed, long of, boolean canGoBack) {
+    private static void removed(@NonNull Tended place, long freed, long of, @Nullable Row before) {
         Row last = Models.get(BackupConnectionModel.class).find()
             .where(BackupConnectionModel.INSTANCE_ID.eq(place.id()))
             .where(BackupConnectionModel.OUTCOME.eq(Outcome.SERVED.token()))
@@ -357,14 +358,48 @@ public final class ComputerCare {
             .assign(BackupPlaceModel.REMOVED_OF, of).assign(BackupPlaceModel.REMOVED_FROM, from).updateAll();
         tell(place.app(), NotificationEvents.COMPUTER_BACKUPS_REMOVED,
             named("removed_title", place.app()).withArg("removed", freed).withArg("of", of),
-            removedDetail(at, from, canGoBack ? Now.instant().plus(COPIES_FOR) : null));
+            removedDetail(at, from, before, before != null
+                && !addedSince(Map.of(place.id(), before), Map.of(place.id(), at)).isEmpty()));
     }
 
-    /** @param until until when it can be put back, null when there is no copy from before */
-    static @NonNull Microcopy removedDetail(@NonNull Instant at, @Nullable String from, @Nullable Instant until) {
-        Microcopy said = ComputerBackups.words(until == null ? "removed_for_good" : "removed_detail").withArg("at", at)
-            .withArg("address", from == null ? "?" : from);
-        return until == null ? said : said.withArg("until", until);
+    /**
+     * @param copy  the newest copy from before the removal, null when there is none to put back
+     * @param added whether the computer backed up between that copy and the removal ({@link #addedSince}), which no
+     *              copy holds: only without it is it true that nothing is gone
+     */
+    static @NonNull Microcopy removedDetail(@NonNull Instant at, @Nullable String from, @Nullable Row copy,
+                                            boolean added) {
+        Microcopy said = ComputerBackups.words(copy == null ? "removed_for_good" : added ? "removed_partly"
+            : "removed_detail").withArg("at", at).withArg("address", from == null ? "?" : from);
+        return copy == null ? said : said.withArg("until", at.plus(COPIES_FOR))
+            .withArg("copy", copy.get(BackupPlaceCopyModel.TAKEN_AT));
+    }
+
+    /**
+     * The places whose computer wrote after the copy and before the removal. A copy is taken {@link #SETTLES} after a
+     * backup, so a removal within that time follows a backup no copy holds.
+     *
+     * @param copies   per place the newest copy from before its removal
+     * @param removals per place when the removal began
+     */
+    static @NonNull Set<Integer> addedSince(@NonNull Map<Integer, Row> copies, @NonNull Map<Integer, Instant> removals) {
+        Set<Integer> added = new HashSet<>();
+        if (copies.isEmpty()) {
+            return added;
+        }
+        Instant first = copies.values().stream().map(copy -> copy.get(BackupPlaceCopyModel.TAKEN_AT))
+            .min(Instant::compareTo).orElseThrow();
+        for (Row connection : Models.get(BackupConnectionModel.class).find()
+                .where(BackupConnectionModel.INSTANCE_ID.in(copies.keySet()))
+                .where(BackupConnectionModel.OUTCOME.eq(Outcome.SERVED.token()))
+                .where(BackupConnectionModel.ENDED_AT.gt(first)).all()) {
+            int id = connection.get(BackupConnectionModel.INSTANCE_ID);
+            if (connection.get(BackupConnectionModel.ENDED_AT).isAfter(copies.get(id).get(BackupPlaceCopyModel.TAKEN_AT))
+                    && connection.get(BackupConnectionModel.BEGAN_AT).isBefore(removals.get(id))) {
+                added.add(id);
+            }
+        }
+        return added;
     }
 
     /** @return how long the check may read from now, null while it is the night's quiet hours or nearly */
@@ -560,31 +595,33 @@ public final class ComputerCare {
     public record Trouble(@NonNull Row place, boolean grave, @NonNull Microcopy title, @Nullable Microcopy detail) {
     }
 
-    /** @return what is wrong with any place now, as stored: four reads at most, whatever their number */
+    /** @return what is wrong with any place now, as stored: five reads at most, whatever their number */
     public static @NonNull List<Trouble> troubles(@NonNull Instant now) {
         Map<Integer, Row> places = new LinkedHashMap<>();
-        Set<Integer> removedFrom = new HashSet<>();
+        Map<Integer, Instant> removals = new HashMap<>();
         for (Row place : Models.get(BackupPlaceModel.class).find().noCache().where(Criteria.anyOf(List.of(
                 BackupPlaceModel.SILENT_TOLD_AT.isNotNull(), BackupPlaceModel.FULL_TOLD.eq(Fullness.FULL.token()),
                 BackupPlaceModel.DAMAGED_AT.isNotNull(), BackupPlaceModel.REMOVED_AT.isNotNull()))).all()) {
             places.put(place.get(BackupPlaceModel.INSTANCE_ID), place);
             if (place.get(BackupPlaceModel.REMOVED_AT) != null) {
-                removedFrom.add(place.get(BackupPlaceModel.INSTANCE_ID));
+                removals.put(place.get(BackupPlaceModel.INSTANCE_ID), place.get(BackupPlaceModel.REMOVED_AT));
             }
         }
         if (places.isEmpty()) {
             return List.of();
         }
-        Set<Integer> canGoBack = new HashSet<>();
-        if (!removedFrom.isEmpty()) {
+        Map<Integer, Row> goBackTo = new HashMap<>();
+        if (!removals.isEmpty()) {
             for (Row copy : Models.get(BackupPlaceCopyModel.class).find().noCache()
-                    .where(BackupPlaceCopyModel.INSTANCE_ID.in(removedFrom)).all()) {
+                    .where(BackupPlaceCopyModel.INSTANCE_ID.in(removals.keySet()))
+                    .orderBy(BackupPlaceCopyModel.ID, SortOrder.DESC).all()) {
                 int its = copy.get(BackupPlaceCopyModel.INSTANCE_ID);
                 if (isBeforeRemoval(copy, places.get(its))) {
-                    canGoBack.add(its);
+                    goBackTo.putIfAbsent(its, copy);
                 }
             }
         }
+        Set<Integer> addedSince = addedSince(goBackTo, removals);
         List<Trouble> troubles = new ArrayList<>();
         for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(places.keySet()))
                 .orderBy(InstanceModel.NAME, SortOrder.ASC).all()) {
@@ -601,7 +638,7 @@ public final class ComputerCare {
                 troubles.add(new Trouble(app, false, named("removed_title", app)
                     .withArg("removed", place.get(BackupPlaceModel.REMOVED_BYTES))
                     .withArg("of", place.get(BackupPlaceModel.REMOVED_OF)), removedDetail(removed,
-                    place.get(BackupPlaceModel.REMOVED_FROM), canGoBack.contains(id) ? removed.plus(COPIES_FOR) : null)));
+                    place.get(BackupPlaceModel.REMOVED_FROM), goBackTo.get(id), addedSince.contains(id))));
             }
             if (place.get(BackupPlaceModel.SILENT_TOLD_AT) != null) {
                 Instant last = place.get(BackupPlaceModel.LAST_BACKUP_AT);

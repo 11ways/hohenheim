@@ -9,6 +9,7 @@ import be.elevenways.zenit.notifications.server.NotificationInboxOwners;
 import be.elevenways.hohenheim.model.BackupConnectLinkModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.server.backup.computers.ComputerCare;
+import be.elevenways.hohenheim.server.backup.computers.ComputerConnectLinks;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.project.ProjectPeople;
@@ -90,6 +91,10 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
     private static final String OTHER_KEY =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHzlvi/wnoGhAUqCXAVwaPqIQR7bpDx1Dapg1AFCStsE replacement";
 
+    /** The key of a computer that only gets files back. */
+    private static final String FILES_KEY =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDXvXPQMPeNEUlOxybAhYTXJvtydiyLWSAjzjNoP+4v2 files";
+
     @Test
     void aServerTakesBackupsAPlaceIsMadeAndItsComputerConnected() throws Exception {
         Integer portBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sftp.PORT);
@@ -166,18 +171,11 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             HttpClient http = HttpClient.newHttpClient();
             Matcher address = Pattern.compile("(https?://\\S+/connect)/(\\S+) ").matcher(line);
             assertThat(address.find()).as("step 3b: " + line).isTrue();
-            String script = http.send(HttpRequest.newBuilder(URI.create(address.group(1) + "/" + address.group(2))).build(),
-                HttpResponse.BodyHandlers.ofString()).body();
+            String script = opened(http, address);
             page.locator("[data-computer-steps]").getByText("Line opened on the computer").waitFor();
             assertThat(page.locator("[data-computer-line]").count()).as("step 3b: used, so gone").isZero();
-            Matcher claim = Pattern.compile("(?m)^CLAIM='([^']+)'$").matcher(script);
-            assertThat(claim.find()).as("step 3b: the script holds a claim").isTrue();
             assertThat(script).as("step 3b: a value ends no quotes").contains("NAME='Jelle'\\''s ThinkPad'");
-            assertThat(http.send(HttpRequest.newBuilder(URI.create(address.group(1)))
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .POST(HttpRequest.BodyPublishers.ofString("claim=" + claim.group(1) + "&public_key="
-                    + URLEncoder.encode(COMPUTERS_KEY, StandardCharsets.UTF_8))).build(), HttpResponse.BodyHandlers.ofString())
-                .statusCode()).as("step 3b: the key is taken").isEqualTo(200);
+            giveKey(http, address, script, COMPUTERS_KEY, "step 3b");
             page.locator("[data-computer-steps]").getByText("Key received").waitFor();
             this.shoot("connect-steps", null);
 
@@ -283,6 +281,15 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             assertThat(ended.error()).as("step 6: " + ended.text()).isFalse();
             assertThat(ComputerBackups.keyOf(placeId)).as("step 6: ended").isNull();
 
+            // 6b. A key that only gets files back opens it too, and the page names it instead of saying that none does.
+            Matcher files = Pattern.compile("(https?://\\S+/connect)/(\\S+) ").matcher(ComputerConnectLinks.make(
+                Models.get(InstanceModel.class).findById(placeId), TenantConduits.operatorUser().get(UserModel.ID), true));
+            assertThat(files.find()).as("step 6b: a line for files alone").isTrue();
+            giveKey(http, files, opened(http, files), FILES_KEY, "step 6b");
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 6b: which key opens it")
+                .contains("No computer backs up here: connect it. A key that only gets files back opens this place until")
+                .doesNotContain("No key opens this place yet");
+
             McpHttpSession.Answer pasted = admin.call("app_computer_line_make", Map.of("code", code));
             assertThat(pasted.text()).as("step 6: a line to paste").contains("curl -fsS " + APP.baseUrl() + "/connect/");
 
@@ -311,6 +318,23 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, portBefore);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, bindBefore);
         }
+    }
+
+    /** @return the script a line answers with, the line spent */
+    private static String opened(HttpClient http, Matcher line) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create(line.group(1) + "/" + line.group(2))).build(),
+            HttpResponse.BodyHandlers.ofString()).body();
+    }
+
+    /** Hands the key of a computer over with the claim its script holds, as the script does. */
+    private static void giveKey(HttpClient http, Matcher line, String script, String key, String step) throws Exception {
+        Matcher claim = Pattern.compile("(?m)^CLAIM='([^']+)'$").matcher(script);
+        assertThat(claim.find()).as(step + ": the script holds a claim").isTrue();
+        assertThat(http.send(HttpRequest.newBuilder(URI.create(line.group(1)))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .POST(HttpRequest.BodyPublishers.ofString("claim=" + claim.group(1) + "&public_key="
+                + URLEncoder.encode(key, StandardCharsets.UTF_8))).build(), HttpResponse.BodyHandlers.ofString())
+            .statusCode()).as(step + ": the key is taken").isEqualTo(200);
     }
 
     /** Walks the page of a place that is nearly full, then full, of which most was removed, then put back. */
@@ -367,11 +391,27 @@ class ComputerBackupsPagesJourneyTest extends HohenheimTestBase {
         Models.get(BackupPlaceModel.class).save(known);
         this.open(placePage);
         assertThat(page.locator("[data-computer-removed]").textContent()).as("step 4a: a removal")
-            .contains("185.220.101.4").contains(english ? "removed 118" : "verwijderde 118");
+            .contains("185.220.101.4").contains(english ? "removed 118" : "verwijderde 118")
+            .contains(english ? "Nothing is gone" : "Er is niets weg");
         this.shoot("care-removed-" + language, null);
         page.locator("[data-computer-put-back]").first().click();
         page.locator("[data-computer-put-back-now]").waitFor();
         this.shoot("care-put-back-" + language, page.locator("[role=dialog]:visible").first());
+
+        // A backup the computer made after that copy, moments before the removal, is in no copy: so something is gone.
+        BackupConnectionModel connections = Models.get(BackupConnectionModel.class);
+        Row moments = connections.createEmptyRow();
+        moments.set(BackupConnectionModel.INSTANCE_ID, placeId);
+        moments.set(BackupConnectionModel.OUTCOME, BackupConnectionModel.Outcome.SERVED.token());
+        moments.set(BackupConnectionModel.ADDRESS, "81.82.10.44");
+        moments.set(BackupConnectionModel.BEGAN_AT, Now.instant().minus(Duration.ofHours(2).plusMinutes(5)));
+        moments.set(BackupConnectionModel.ENDED_AT, Now.instant().minus(Duration.ofHours(2).plusSeconds(40)));
+        connections.save(moments);
+        this.open(placePage);
+        assertThat(page.locator("[data-computer-removed]").textContent()).as("step 4a: a backup no copy holds")
+            .contains(english ? "what was backed up after that is not in it" : "wat daarna werd opgeslagen, zit daar niet in")
+            .doesNotContain(english ? "Nothing is gone" : "Er is niets weg");
+        connections.delete(moments);
 
         for (DateTimeField at : List.of(BackupPlaceModel.REMOVED_AT, BackupPlaceModel.CHECKED_AT,
                 BackupPlaceModel.OPENED_AT)) {
