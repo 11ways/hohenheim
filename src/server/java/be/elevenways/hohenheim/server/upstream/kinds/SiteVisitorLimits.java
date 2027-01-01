@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.security.CountryListField;
 import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.coerce.PrimitiveCoercion;
+import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.ListField;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -20,6 +21,7 @@ import be.elevenways.zenit.server.microcopy.RegionChoices;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -31,7 +33,8 @@ import java.util.stream.Stream;
 /**
  * THE home of how much one visitor may ask of one address: each number is a setting, and an address may hold its own
  * value for it, which wins. A verified crawler has limits of its own; a visitor from a watched network, or from a
- * country the address names, has stricter ones.
+ * country the address names, has stricter ones. Until a moment the address names, nothing asked there counts against
+ * whoever asks it: an evening with many people behind one connection would otherwise shut all of them out.
  *
  * AIDEV-NOTE: the address's values are settings keys declared on each kind that answers with content, as the sharing
  * settings are ({@link SiteSharing} says why): no column, so an address moved to another Hohenheim carries them. A
@@ -65,6 +68,9 @@ public final class SiteVisitorLimits {
 
     /** The stored key of the countries whose visitors are refused here, as two-letter codes. */
     public static final String REFUSED_COUNTRIES = "refused_countries";
+
+    /** The stored key of the moment until which nothing asked here counts against a visitor. */
+    public static final String UNCOUNTED_UNTIL = "uncounted_until";
 
     /** Past this the value is a mistake: 0 is the way to say "no limit". */
     private static final int MOST = 100_000;
@@ -156,6 +162,18 @@ public final class SiteVisitorLimits {
         return countriesOf(siteSettings, REFUSED_COUNTRIES);
     }
 
+    /**
+     * AIDEV-NOTE: a moment and no switch beside it, so it always ends by itself: nobody has to remember to switch the
+     * protection on again.
+     *
+     * @return until when nothing asked at an address with these settings counts against its visitors, null when
+     *         everything does
+     */
+    public static @Nullable Instant uncountedUntilOf(@Nullable Map<String, Object> siteSettings) {
+        return siteSettings == null ? null
+            : PrimitiveCoercion.toInstant(siteSettings.get(UNCOUNTED_UNTIL)).valueOr(null);
+    }
+
     private static @NonNull Set<String> countriesOf(@Nullable Map<String, Object> siteSettings, @NonNull String key) {
         Object stored = siteSettings == null ? null : siteSettings.get(key);
         Set<String> countries = new HashSet<>();
@@ -190,9 +208,14 @@ public final class SiteVisitorLimits {
         }
         schema.addField(countries(STRICTER_COUNTRIES));
         schema.addField(countries(REFUSED_COUNTRIES));
+        schema.addField(DateTimeField.builder().name(UNCOUNTED_UNTIL)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(UNCOUNTED_UNTIL))
+            .help(HohenheimMicrocopy.HELP.of(UNCOUNTED_UNTIL))
+            .build());
         schema.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.VISITOR_LIMITS,
             HohenheimMicrocopy.FORM_SECTION.of("visitor_limits_description"),
-            Stream.concat(LIMITS.stream().map(Limit::key), Stream.of(STRICTER_COUNTRIES, REFUSED_COUNTRIES)).toList())
+            Stream.concat(LIMITS.stream().map(Limit::key),
+                Stream.of(STRICTER_COUNTRIES, REFUSED_COUNTRIES, UNCOUNTED_UNTIL)).toList())
             .afterHostSections());
         return schema;
     }

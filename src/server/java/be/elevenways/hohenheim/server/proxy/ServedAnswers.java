@@ -62,7 +62,8 @@ final class ServedAnswers {
     }
 
     /**
-     * Judges the exchange once it is answered; never asked for a visitor whose address is this installation's own.
+     * Judges the exchange once it is answered; never asked for a visitor whose address is this installation's own, nor
+     * at an address that counts nothing for now ({@link VisitorLimit#countsNothing}).
      *
      * @param served whether a site serves the hostname: an answer to a name nobody serves never forgives
      */

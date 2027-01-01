@@ -22698,6 +22698,10 @@
     {"text": "Strenger voor bezoekers uit", "scope": "hohenheim_field"},
     {"text": "Bezoekers uit deze landen krijgen de strengere limieten van hostingnetwerken en worden er nooit om geweigerd. Vereist de spamservice.", "scope": "help"}
   ],
+  "uncounted_until": [
+    {"text": "Niets telt tegen bezoekers tot", "scope": "hohenheim_field"},
+    {"text": "Voor een evenement met veel mensen achter één verbinding: tot dit moment leidt niets wat op dit adres gevraagd wordt tot een blokkering, een melding of een limiet. Wie al geblokkeerd is, blijft buiten, en geweigerde landen blijven geweigerd. Leeg telt alles.", "scope": "help"}
+  ],
   "country_code_unknown": {"text": "{$code} is geen landcode: schrijf de twee letters, zoals CN", "scope": "violations"},
   "readable_by_websites": [
     {"text": "Andere websites die dit mogen lezen", "scope": "hohenheim_field"},

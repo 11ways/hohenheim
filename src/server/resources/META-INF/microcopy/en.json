@@ -22698,6 +22698,10 @@
     {"text": "Stricter for visitors from", "scope": "hohenheim_field"},
     {"text": "Visitors from these countries get the stricter limits of hosting networks and are never refused for it. Needs the spam service.", "scope": "help"}
   ],
+  "uncounted_until": [
+    {"text": "Nothing counts against visitors until", "scope": "hohenheim_field"},
+    {"text": "For an event with many people behind one connection: until this moment nothing asked at this address bans, reports or limits anybody. Who is blocked already stays out, and refused countries stay refused. Empty counts everything.", "scope": "help"}
+  ],
   "country_code_unknown": {"text": "{$code} is no country code: write its two letters, such as CN", "scope": "violations"},
   "readable_by_websites": [
     {"text": "Other websites that may read this", "scope": "hohenheim_field"},

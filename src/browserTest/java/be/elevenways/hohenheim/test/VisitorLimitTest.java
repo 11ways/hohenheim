@@ -49,6 +49,7 @@ import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -96,6 +97,8 @@ class VisitorLimitTest extends HohenheimTestBase {
     /** An address stricter for visitors from China, allowing a verified crawler three at once and four a minute. */
     private static final String CHOOSY = "choosy.limit.test";
     private static final String REFUSING = "refusing.limit.test";
+    /** As {@link #SINGLE} and refusing China, but counting nothing against its visitors for an hour. */
+    private static final String UNCOUNTED = "uncounted.limit.test";
 
     private static HeldApp app;
     private static ProxyServer proxy;
@@ -121,6 +124,8 @@ class VisitorLimitTest extends HohenheimTestBase {
         address(CHOOSY, app.port(), Map.of("stricter_countries", List.of("cn"), "crawler_limit_at_once", 3,
             "crawler_limit_per_minute", 4));
         address(REFUSING, app.port(), Map.of("refused_countries", List.of("CN")));
+        address(UNCOUNTED, app.port(), Map.of("limit_at_once", 1, "refused_countries", List.of("CN"),
+            SiteVisitorLimits.UNCOUNTED_UNTIL, Now.instant().plus(Duration.ofHours(1))));
         proxy = startProxy();
     }
 
@@ -250,7 +255,19 @@ class VisitorLimitTest extends HohenheimTestBase {
             asked.addAll(together(10, PLAIN, from("203.0.113.200")));
             until("step 8: the app holds all 20 past a limit of three", () -> app.holds() == 20);
             assertThat(VisitorLimit.visitorsInFlight()).as("step 8: and none is counted").isZero();
+            settle(asked);
+
+            // 9. Nor has anybody at an address that counts nothing for now, whose own limit is one; past its moment it
+            //    has again.
+            asked.addAll(together(10, UNCOUNTED, from(visitor)));
+            until("step 9: the app holds all ten", () -> app.holds() == 10);
+            assertThat(VisitorLimit.visitorsInFlight()).as("step 9: and none is counted").isZero();
+            settle(asked);
+            Now.setOffset(Duration.ofHours(2));
+            asked.addAll(together(2, UNCOUNTED, from(visitor)));
+            until("step 9: one at once again", () -> atTheAppAndWaiting(1, 1));
         } finally {
+            Now.setOffset(Duration.ZERO);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.VISITOR_LIMIT_AT_ONCE, 30);
             settle(asked);
         }
@@ -406,7 +423,10 @@ class VisitorLimitTest extends HohenheimTestBase {
             // 2. A country is ordinary, but at the address that is stricter for it.
             requireServed("step 2: from China", abroad, PLAIN, 30, asked);
             requireServed("step 2: from China, where that is stricter", abroad, CHOOSY, 20, asked);
-            assertThat(page(abroad, REFUSING)).as("step 2: from China, where that is refused").startsWith("HTTP/1.1 403");
+            for (String refusing : List.of(REFUSING, UNCOUNTED)) {
+                assertThat(page(abroad, refusing)).as("step 2: from China, where that is refused, counted or not")
+                    .startsWith("HTTP/1.1 403");
+            }
             assertThat(page(rented, REFUSING)).as("step 2: from elsewhere").startsWith("HTTP/1.1 200");
 
             // 3. A verified crawler has a limit of its own, at once and a minute, hosting network or not; whoever only
@@ -650,6 +670,11 @@ class VisitorLimitTest extends HohenheimTestBase {
             McpHttpSession.Answer negative = admin.call("address_proxy_set", Map.of("code", code, atOnce, -1));
             assertThat(negative.error()).as("step 1: " + negative.text()).isTrue();
             assertThat(negative.text()).as("step 1: refused by its name").contains(atOnce);
+            McpHttpSession.Answer quiet = admin.call("address_proxy_set", Map.of("code", code,
+                SiteVisitorLimits.UNCOUNTED_UNTIL, "2031-05-02 23:30"));
+            assertThat(quiet.error()).as("step 1: " + quiet.text()).isFalse();
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 1: in office time")
+                .contains("2031-05-02 23:30");
             McpHttpSession.Answer known = admin.call("address_proxy_set", Map.of("code", code,
                 "crawler_limit_at_once", 5, "crawler_limit_per_minute", 60, countries, List.of("CN", "RU")));
             assertThat(known.error()).as("step 1: " + known.text()).isFalse();
@@ -712,6 +737,8 @@ class VisitorLimitTest extends HohenheimTestBase {
             page.click(".cms-form-actions pl-button[type='submit']");
             page.waitForSelector("text=have been saved");
             assertThat(storedOf(siteId).get(atOnce)).as("step 4: left to the setting").isNull();
+            assertThat(SiteVisitorLimits.uncountedUntilOf(storedOf(siteId))).as("step 4: the moment nothing counts"
+                + " until stands through every other change").isEqualTo(Instant.parse("2031-05-02T21:30:00Z"));
             navigateToApp("/admin/sites/" + siteId);
             waitForHydration();
             assertThat(page.locator(own).getAttribute("placeholder")).as("step 4: the setting in force")

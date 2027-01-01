@@ -351,25 +351,21 @@ public class SiteDispatcher implements HttpHandler {
         //     scored, judged or limited. ---
         boolean ours = ProtectedVisitors.protects(clientIp);
 
-        // Not banned: let the reputation policy consider a (throttled, async)
-        // spamservice lookup -- an IP abusing hosted apps elsewhere gets a ban
-        // row here before it does more damage. Never blocks this request.
-        if (!ours) {
-            ReputationBanPolicy.INSTANCE.noteRequest(clientIp);
-        }
-
         // --- Git webhook and build hook intercepts (before hostname routing) ---
         if (GitWebhookHandler.matches(exchange)) {
+            lookUpUnless(ours, clientIp);
             GitWebhookHandler.handle(exchange);
             return;
         }
         if (BuildHookHandler.matches(exchange)) {
+            lookUpUnless(ours, clientIp);
             BuildHookHandler.handle(exchange);
             return;
         }
 
         // --- Loop detection: this dispatcher anywhere in the hop chain ---
         if (ForwardingHeaders.isLoop(exchange.getRequestHeaders(), instanceId)) {
+            lookUpUnless(ours, clientIp);
             exchange.setStatusCode(508);
             exchange.getResponseSender().send("Loop Detected");
             return;
@@ -399,6 +395,13 @@ public class SiteDispatcher implements HttpHandler {
             generation);
         RouteMatch match = resolution.match();
         RouteEntry entry = match != null ? match.entry() : null;
+
+        // --- Whether the address the name belongs to counts nothing against its visitors for now (an evening with many
+        //     people behind one connection): as for a visitor of our own, until the moment the address names. Who was
+        //     banned before stays out, above, and what the same visitor asks at another address counts there. ---
+        RouteEntry named = entry != null ? entry : resolution.knownBy();
+        boolean uncounted = ours || named != null && named.visitorLimit.countsNothing();
+        lookUpUnless(uncounted, clientIp);
 
         if (match != null && match.groups() != null && !match.groups().isEmpty()) {
             exchange.putAttachment(MATCHED_GROUPS, match.groups());
@@ -444,7 +447,7 @@ public class SiteDispatcher implements HttpHandler {
             if (knownBy != null) {
                 // The hostname IS configured, no path matched: a real 404 of the site serving the name,
                 // never the unknown-host answer.
-                answersFor(exchange, knownBy.siteId, hostname, clientIp, ours);
+                answersFor(exchange, knownBy.siteId, hostname, clientIp, uncounted);
                 ErrorPages.send404(exchange, hostname);
                 return;
             }
@@ -456,7 +459,7 @@ public class SiteDispatcher implements HttpHandler {
             }
             unknownHost = true;
         } else {
-            answersFor(exchange, entry.siteId, hostname, clientIp, ours);
+            answersFor(exchange, entry.siteId, hostname, clientIp, uncounted);
         }
 
         // --- Force SSL: redirect while HTTPS termination is up, REFUSE while it is not. ---
@@ -509,7 +512,7 @@ public class SiteDispatcher implements HttpHandler {
             return;
         }
         RouteEntry limited = entry;
-        entry.visitorLimit.admit(exchange, clientIp,
+        entry.visitorLimit.admit(exchange, clientIp, uncounted,
             admitted -> passGate(limited, admitted, hostname, clientIp));
     }
 
@@ -622,20 +625,33 @@ public class SiteDispatcher implements HttpHandler {
     }
 
     /**
+     * Lets the reputation policy consider a visitor that is not banned: a throttled, asynchronous look-up at the
+     * spamservice, so an address abusing hosted apps elsewhere gets a ban row here before it does more damage. Never
+     * blocks this request.
+     */
+    private static void lookUpUnless(boolean uncounted, String clientIp) {
+        if (!uncounted) {
+            ReputationBanPolicy.INSTANCE.noteRequest(clientIp);
+        }
+    }
+
+    /**
      * Gives the exchange's access log line and its traffic count the one owner the route's choice named, so the log
      * and the totals cover the same answers under the same site, and has the answer judged ({@link ServedAnswers});
      * a check's own ask that proves itself is none of the three (AskProofs), and is answered exactly as any request.
      *
      * @param siteId the site the answer belongs to, {@link AccessLog#NO_SITE} for a name nobody serves
-     * @param ours   whether the visitor is this installation's own, whose requests are never judged
+     * @param uncounted whether nothing the visitor asks counts against it: this installation's own, or at an address
+     *                  that counts nothing for now
      */
-    private void answersFor(HttpServerExchange exchange, int siteId, String hostname, String clientIp, boolean ours) {
+    private void answersFor(HttpServerExchange exchange, int siteId, String hostname, String clientIp,
+                            boolean uncounted) {
         if (AskProofs.proven(exchange, hostname)) {
             return;
         }
         accessLog.logAccess(exchange, hostname, clientIp, siteId);
         ProxyTraffic.record(exchange, HohenheimTraffic.sourceOf(siteId), hostname, clientIp);
-        if (!ours) {
+        if (!uncounted) {
             ServedAnswers.judgeWhenAnswered(exchange, hostname, clientIp, siteId != AccessLog.NO_SITE);
         }
     }

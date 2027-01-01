@@ -274,7 +274,8 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
     private static final List<String> VISITOR_LIMITS = List.of("limit_at_once at=%d" + NUMBER,
         "limit_per_minute at=%d" + NUMBER, "crawler_limit_at_once at=%d" + NUMBER,
         "crawler_limit_per_minute at=%d" + NUMBER, "stricter_countries at=%d" + countries(),
-        "refused_countries at=%d" + countries());
+        "refused_countries at=%d" + countries(), "uncounted_until at=%d kind=zenitforms:control/datetime input=datetime"
+            + " required=false readonly=false options= binding=");
 
     /** The rest of the control line of a list of countries: every one a reader may pick, by name in his language. */
     private static String countries() {
@@ -417,7 +418,8 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
         for (String site : List.of(sites + ".site", sites + ".disabled", sites + ".trash.trashed.sel")) {
             stored.addedTab(site, SurfaceFact.parse("tab migrate at=6 landing=false view=false"));
         }
-        // An address limits what one visitor asks of it: five settings of every kind that answers requests.
+        // An address limits what one visitor asks of it, and may count nothing for a while: the same settings of every
+        // kind that answers requests.
         String trashed = sites + ".trash.trashed.sel";
         for (String form : List.of(sites, sites + ".sel", sites + ".trash", sites + ".site", sites + ".disabled",
                 trashed)) {

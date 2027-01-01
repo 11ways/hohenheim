@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.hohenheim.server.security.KnownPeople;
 import be.elevenways.hohenheim.server.security.ProtectedVisitors;
+import be.elevenways.hohenheim.server.upstream.kinds.SiteVisitorLimits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.testsupport.time.Poll;
@@ -89,6 +90,8 @@ class ServedSiteGuardTest {
     private static final String DOOR = "door.test";
     /** A site whose app says itself how a sign-in ended, and what else somebody makes it say. */
     private static final String TELLING = "telling.test";
+    /** A site whose address counts nothing against its visitors for two hours. */
+    private static final String QUIZ = "quiz.test";
 
     private static HttpServer upstream;
     private static ProxyServer proxy;
@@ -105,6 +108,9 @@ class ServedSiteGuardTest {
         for (String host : List.of(WORDPRESS, PLAIN, GENEROUS, BROKEN, TELLING)) {
             setupSiteWithDomain("hohenheim:address", host, "exact", upstreamAt(upstream.getAddress().getPort()));
         }
+        Map<String, Object> uncounted = new LinkedHashMap<>(upstreamAt(upstream.getAddress().getPort()));
+        uncounted.put(SiteVisitorLimits.UNCOUNTED_UNTIL, Now.instant().plus(Duration.ofHours(2)));
+        setupSiteWithDomain("hohenheim:address", QUIZ, "exact", uncounted);
         setupSiteWithDomain("hohenheim:address", DEAD, "exact", upstreamAt(1));
         Row closed = setupSite("hohenheim:address", "Closed WordPress", "closed-wordpress",
             upstreamAt(upstream.getAddress().getPort()));
@@ -860,5 +866,40 @@ class ServedSiteGuardTest {
         // 5. Once the link is gone its address is a visitor's like any other.
         awaitProtected(linked, false);
         assertThat(BanService.protectionProblem(linked)).as("step 5: no longer linked").isNull();
+    }
+
+    @Test
+    void nothingAskedAtAnAddressCountsUntilTheMomentItNames() throws Exception {
+        Duration start = Now.offset();
+        List<SecurityEvent> reported = new CopyOnWriteArrayList<>();
+        SecurityEventSink sink = reported::add;
+        SecurityEvents.addSink(sink);
+        try (Visitor guest = new Visitor("203.0.113.100"); Visitor late = new Visitor("203.0.113.101")) {
+            // 1. Many people behind one connection ask whatever they like there: no points, no report, no ban.
+            guest.askTimes(5, "GET", QUIZ, "/.env", 404);
+            guest.askTimes(14, "POST", QUIZ, "/wp-login.php", 404);
+            assertThat(guest.score()).as("step 1: no points").isZero();
+            assertThat(guest.banned()).as("step 1: no ban").isNull();
+            assertThat(reported).as("step 1: and nobody is told").isEmpty();
+
+            // 2. What the same visitor asks at another address counts there, and a ban it earns there shuts it out of
+            //    this one too.
+            guest.askTimes(1, "GET", PLAIN, "/.env", 404);
+            guest.askTimes(1, "GET", PLAIN, "/shop/.git/config", 404);
+            guest.askTimes(1, "GET", PLAIN, "/backup.sql", 404);
+            assertThat(guest.banned()).as("step 2: banned by what it asked elsewhere")
+                .isEqualTo("Asked for 3 files no visitor asks for");
+            assertThat(guest.ask("GET", QUIZ, "/")).as("step 2: who is banned stays out").isEqualTo(403);
+
+            // 3. Past the moment everything counts again, by itself.
+            Now.setOffset(start.plusHours(3));
+            late.askTimes(1, "GET", QUIZ, "/.env", 404);
+            late.askTimes(1, "GET", QUIZ, "/shop/.git/config", 404);
+            late.askTimes(1, "GET", QUIZ, "/backup.sql", 404);
+            assertThat(late.banned()).as("step 3: counted again").isEqualTo("Asked for 3 files no visitor asks for");
+        } finally {
+            Now.setOffset(start);
+            SecurityEvents.removeSink(sink);
+        }
     }
 }

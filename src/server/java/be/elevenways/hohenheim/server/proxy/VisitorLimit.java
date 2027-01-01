@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.server.proxy.auth.ProxyAuthThrottle;
 import be.elevenways.hohenheim.server.security.CountryGate;
 import be.elevenways.hohenheim.server.security.VisitorFacts;
 import be.elevenways.hohenheim.server.upstream.kinds.SiteVisitorLimits;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.http.InFlightLimiter;
 import be.elevenways.zenit.common.http.RateLimitKeys;
 import be.elevenways.zenit.common.http.RateLimiter;
@@ -18,6 +19,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.IntSupplier;
@@ -76,6 +78,7 @@ public final class VisitorLimit {
     private final Allowance crawler;
     private final Set<String> stricterCountries;
     private final Set<String> refusedCountries;
+    private final @Nullable Instant uncountedUntil;
 
     /**
      * What one class of visitors may ask here, as the settings are now.
@@ -100,7 +103,13 @@ public final class VisitorLimit {
             SiteVisitorLimits.CRAWLER_PER_MINUTE.at(siteSettings));
         this.stricterCountries = SiteVisitorLimits.stricterCountriesOf(siteSettings);
         this.refusedCountries = SiteVisitorLimits.refusedCountriesOf(siteSettings);
+        this.uncountedUntil = SiteVisitorLimits.uncountedUntilOf(siteSettings);
         CountryGate.INSTANCE.need(this.refusedCountries);
+    }
+
+    /** @return whether nothing asked at the address now counts against whoever asks it, which ends by itself */
+    boolean countsNothing() {
+        return this.uncountedUntil != null && Now.instant().isBefore(this.uncountedUntil);
     }
 
     /** @return what a visitor of whom this is known may ask; one nothing is known of is an ordinary visitor */
@@ -121,13 +130,19 @@ public final class VisitorLimit {
      * address names, else the ordinary one. Never asked for this installation's own visitors (ProtectedVisitors), who
      * have no limit. A visitor from a country the address refuses is answered 403 before anything is counted.
      *
-     * @param admitted goes on with the request, in this call or, once it waited, on its own IO thread
+     * @param uncounted whether the request counts for nothing, as decided at the route's choice: the address counts
+     *                  nothing now ({@link #countsNothing}) and the name asked is its own
+     * @param admitted  goes on with the request, in this call or, once it waited, on its own IO thread
      */
-    void admit(@NonNull HttpServerExchange exchange, @NonNull String clientIp, @NonNull HttpHandler admitted)
-            throws Exception {
+    void admit(@NonNull HttpServerExchange exchange, @NonNull String clientIp, boolean uncounted,
+               @NonNull HttpHandler admitted) throws Exception {
         if (CountryGate.INSTANCE.refusesAt(clientIp, this.refusedCountries)) {
             exchange.setStatusCode(StatusCodes.FORBIDDEN);
             exchange.endExchange();
+            return;
+        }
+        if (uncounted) {
+            admitted.handleRequest(exchange);
             return;
         }
         Allowance allowance = this.allowanceOf(VisitorFacts.INSTANCE.of(clientIp));
