@@ -24,7 +24,7 @@ import java.util.Map;
 /**
  * The schema and data changes after M017_AppLinks, which is published, so every later need goes into this one file.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane of the round adds its own block to up() and down(), kept
+ * AIDEV-NOTE: PUBLISHED: never edited again. Each lane of the round added its own block to up() and down(), kept
  * separable, and down() undoes the blocks in the reverse order. Storage areas (lane hh-f41, S1-S3): every area of a
  * server is a row of {@code storage_areas}, its first one ({@code volume_root}) made here for every server, from the
  * volume root and kind the probe stored on the server row where it ran, under its planted default name

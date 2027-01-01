@@ -9,7 +9,8 @@ import java.util.List;
 /**
  * The schema changes after M032_BansOverEverything.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it. Each lane adds its own block to up() and down(), kept separable.
+ * AIDEV-NOTE: PUBLISHED (the live servers applied it on 2026-12-29): never edited again, its comments aside; a later
+ * schema change is a new migration.
  *
  * The operating system's updates (lane hh-system, 2026-12-28): what each machine last said of them (server_systems),
  * every install (system_update_runs), and on a server its nightly switch, its hour and what its last reading found.

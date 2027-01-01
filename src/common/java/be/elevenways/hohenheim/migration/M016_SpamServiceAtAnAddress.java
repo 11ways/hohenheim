@@ -16,7 +16,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * The schema and data changes after M015_FolderFirstFill, which is published (applied on Daystrom on 2026-12-02), so
  * every later need goes into this one file.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane of the round adds its own block to up() and down(), kept
+ * AIDEV-NOTE: PUBLISHED: never edited again. Each lane of the round added its own block to up() and down(), kept
  * separable; down() undoes the blocks in the reverse order. The spam service at an address (lane hh-spam, 2026-12-01,
  * board FO138): the installation row says which spam service is used ({@code use}: own or address, none without a
  * value), the address and when its key was set, and the app Hohenheim runs its own as; the child process's own

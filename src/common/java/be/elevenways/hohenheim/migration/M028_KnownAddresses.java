@@ -9,7 +9,7 @@ import java.util.List;
 /**
  * The schema changes after M027_SpeedMeasurements, which a deploy publishes.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block at the end of up() and its undo as the
+ * AIDEV-NOTE: PUBLISHED: never edited again. Each lane added its own block at the end of up() and its undo as the
  * first block of down(), kept separable, an added table or column only.
  *
  * How long automatic bans last (lane hh-guard, 2026-12-22): bans.step, the step of the ladder a ban was made on, null

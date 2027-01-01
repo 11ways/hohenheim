@@ -10,8 +10,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * AIDEV-NOTE: zenit chains every stream in version order (a115be18), so a migration declares
  * only its cross-stream edges, never its predecessor. The stream starts with ONE baseline, M001_HohenheimBaseline,
  * which squashed 001..019 on 2026-10-21 and is published (kuifje, robbedoes). The last published version is
- * M034_KeptServers (the live servers take it on 2026-12-31, the coordinator's word; pinned with the digest its unchanged
- * code computes), after M033_SystemUpdates and
+ * M035_BackupPlaces (the coordinator's word of 2027-01-01: all seven live servers run origin a707aa8e7, which
+ * carries it, since 21:38; pinned with the digest Robbedoes' ledger records, read that day), after
+ * M034_KeptServers (applied by the live servers on 2026-12-31; pinned with the digest Robbedoes' ledger records), after
+ * M033_SystemUpdates and
  * M032_BansOverEverything (the live servers take it on 2026-12-29 with origin b1b2c6c61, the coordinator's word;
  * pinned with the digest that commit's snapshot names), after
  * M031_UploadRefusals (applied by the six live servers on 2026-12-25 with origin cd7698031; pinned with the digest the
@@ -54,7 +56,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
  * day's join), after M011_SharedRowsRetakenWithoutSecrets, which two test servers applied with
  * M010_GamePagesAndProjects on 2026-11-29 (M009_StorageChoices, Jelle's approval of 2026-11-28, starfleet applied on
  * 2026-11-28 12:52); robbedoes and kuifje still hold M001 to M008 and apply the rest at their next deploy.
- * M035_BackupPlaces is the one open migration, which stays open until a live deploy publishes it.
+ * No migration is open: the next schema change starts M036, which stays open until a live deploy publishes it.
  * MigrationIntegrityTest pins the list and that a migration at or below MigrationIntegrityTest.DEPLOYED_THROUGH is
  * never edited: a deploy that applies a new open migration raises PUBLISHED and pins it in the same commit, or the
  * open migration stays editable while installs already recorded it.
@@ -68,9 +70,9 @@ public abstract class HohenheimMigration extends Migration {
     @NonNull
     public static final String STREAM = "be.elevenways.hohenheim";
 
-    /** The version a Hohenheim host recorded last (M034, on the live servers since 2026-12-31). */
+    /** The version a Hohenheim host recorded last (M035, on the live servers since 2027-01-01). */
     @NonNull
-    public static final String PUBLISHED = "2026_12_30_000001";
+    public static final String PUBLISHED = "2026_12_31_000001";
 
     protected HohenheimMigration(@NonNull String version, @NonNull String name) {
         super(version, name);

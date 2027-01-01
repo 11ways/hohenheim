@@ -12,7 +12,7 @@ import java.util.List;
 /**
  * The schema changes after M026_GuestAndNetworkNames, which a deploy publishes.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block at the end of up() and its undo as the
+ * AIDEV-NOTE: PUBLISHED: never edited again. Each lane added its own block at the end of up() and its undo as the
  * first block of down(), kept separable, an added table or column only.
  * How fast a machine is (lane hh-bh1, 2026-12-15, board FO178): speed_runs, one row per measurement of a machine
  * (by its key), holding from its start who follows it (the follower token, whose lease says whether that follower

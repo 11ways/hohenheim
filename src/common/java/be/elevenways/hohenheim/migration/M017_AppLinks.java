@@ -13,7 +13,7 @@ import java.util.List;
  * The schema changes after M016_SpamServiceAtAnAddress, which is published, so every later need goes into this one
  * file.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane of the round adds its own block to up() and down(), kept
+ * AIDEV-NOTE: PUBLISHED: never edited again. Each lane of the round added its own block to up() and down(), kept
  * separable, and down() undoes the blocks in the reverse order. App links (lane hh-f43, 2026-12-02): one app may reach
  * another app of its server on named ports of it (instance_links: the app that reaches, the app it reaches, the
  * ports), a new table, so nothing stored changes, and down drops it with every link; an app link is a shared kind

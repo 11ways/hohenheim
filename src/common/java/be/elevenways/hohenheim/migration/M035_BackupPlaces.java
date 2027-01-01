@@ -11,7 +11,8 @@ import java.util.List;
 /**
  * The schema changes after M034_KeptServers.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it. Each lane adds its own block to up() and down(), kept separable.
+ * AIDEV-NOTE: PUBLISHED (the live servers applied it on 2027-01-01): never edited again, its comments aside; a later
+ * schema change is a new migration.
  *
  * Backups of other computers (lane hh-backup, 2026-12-31): whether a server takes them, off on every server there is,
  * and on which storage area; what is known of each place and what was seen of each connection; the one drive of a pool

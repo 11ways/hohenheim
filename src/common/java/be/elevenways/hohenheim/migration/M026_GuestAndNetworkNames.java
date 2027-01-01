@@ -10,7 +10,7 @@ import java.util.List;
 /**
  * The schema changes after M025_SandboxesAndComputers, which a deploy publishes.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block at the end of up() and its undo as the
+ * AIDEV-NOTE: PUBLISHED: never edited again. Each lane added its own block at the end of up() and its undo as the
  * first block of down(), kept separable, an added table or column only.
  * The name server an operator set in an app's guest (lane hh-n2, 2026-12-08): guest_name_servers, the address
  * "Set it to" wrote and where the guest asked before it (the addresses and the resolver that set them), one row per

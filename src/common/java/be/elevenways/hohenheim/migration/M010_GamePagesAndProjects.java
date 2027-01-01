@@ -24,7 +24,7 @@ import java.util.Map;
  * The schema changes of the game-pages and projects round after M009 (Jelle 2026-11-29: every schema change of the
  * round in this one file).
  *
- * AIDEV-NOTE: OPEN until a deploy applies it. Each lane of the round adds its own block to up() and down(), kept
+ * AIDEV-NOTE: PUBLISHED: never edited again. Each lane of the round added its own block to up() and down(), kept
  * separable, and the coordinator joins them at the merge. Game proxies (lane game-tools): a proxy's backends are
  * records of their own (game_proxy_backends: the proxy, the backend app, its name on the proxy, its port, whether it
  * is tried and its place in the proxy's order), the port moves there from game_domains.backend_port, and a game

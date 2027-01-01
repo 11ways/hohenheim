@@ -19,7 +19,7 @@ import java.util.Set;
 /**
  * The schema changes after M014, which is published.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it. Each lane adds its own block to up() and down(), kept separable, so a
+ * AIDEV-NOTE: PUBLISHED: never edited again. Each lane added its own block to up() and down(), kept separable, so a
  * lane that lands second folds its block into the first one's M015 as M014's were folded. Folders filled once (lane
  * hh-k, 2026-12-02): a volume records when its folder's first use was settled ({@code instance_volumes.filled_at}),
  * so the first deploy that mounts it fills it whoever made the row, and a folder emptied on purpose stays empty; and

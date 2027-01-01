@@ -18,7 +18,7 @@ import java.util.Set;
  * The schema changes after M008 for the storage screens (board FO128, Jelle 2026-11-28): a storage's private-address
  * switch, whether everyone may use it and who added it, and a database's own storage and number of dumps kept.
  *
- * AIDEV-NOTE: OPEN until the next live deploy applies it (then PUBLISHED is raised and it is pinned). Before the switch
+ * AIDEV-NOTE: PUBLISHED: never edited again. Before the switch
  * existed every operator's storage reached private addresses under the boot's opt-in, so the data step turns it on
  * for each storage no manage grant names (auth_record_grants, read as zenit-auth stores it: the model id in plain
  * text, the record id as text): nothing that connects today stops. A storage a grant names, a live or an expired one,

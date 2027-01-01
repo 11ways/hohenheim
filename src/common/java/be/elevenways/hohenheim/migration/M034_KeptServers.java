@@ -9,7 +9,8 @@ import java.util.List;
 /**
  * The schema changes after M033_SystemUpdates.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it. Each lane adds its own block to up() and down(), kept separable.
+ * AIDEV-NOTE: PUBLISHED (the live servers applied it on 2026-12-31): never edited again, its comments aside; a later
+ * schema change is a new migration.
  *
  * Since when a linked server is kept to chosen people (lane hh-sight, 2026-12-30): empty for every server there is,
  * so an upgrade hides nothing. And the names of the servers that were kept when they were removed.
