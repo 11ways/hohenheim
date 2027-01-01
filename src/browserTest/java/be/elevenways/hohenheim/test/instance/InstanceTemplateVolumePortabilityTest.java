@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.server.instance.InsideFolders;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
@@ -62,11 +63,13 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
     void volumesRideTheDocumentAndAnUnhonourableDeclarationIsRefusedByName() {
 
         // 1. A template declaring two volumes: one quota'd, exclusive, overwritten in place and written by Hohenheim
-        //    alone, one plain.
+        //    alone, one plain, and one whose files never change but for two folders inside it.
         int templateId = template(PREFIX + "source");
         InstanceTemplates.declareVolume(templateId, new InstanceTemplates.VolumeDeclaration("data", "/var/lib/app",
             256L * 1024L * 1024L, true, true, true));
         volume(templateId, "cache", "/var/cache/app", null, false);
+        InstanceTemplates.declareVolume(templateId, new InstanceTemplates.VolumeDeclaration("photos", "/photos", null,
+            false, false, false, true, new InsideFolders(List.of("tmp"), List.of("images/small"))));
         TemplatePortability portability = new TemplatePortability();
 
         // 2. The export NAMES them. Before this contract the document carried variables,
@@ -83,7 +86,12 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
             resigned(document, body -> body.put("name", PREFIX + "imported")), "test");
         List<Row> imported = Models.get(InstanceTemplateVolumeModel.class)
             .findByTemplateId(importedId);
-        assertThat(imported).as("step 3: both declarations round-trip").hasSize(2);
+        assertThat(imported).as("step 3: every declaration round-trips").hasSize(3);
+        Row photos = byName(imported, "photos");
+        assertThat(List.of(photos.get(InstanceTemplateVolumeModel.LEFT_OUT),
+                photos.get(InstanceTemplateVolumeModel.CHANGING)))
+            .as("step 3: the folders left out and those that change round-trip")
+            .containsExactly(List.of("tmp"), List.of("images/small"));
         Row data = byName(imported, "data");
         assertThat((String) data.get(InstanceTemplateVolumeModel.CONTAINER_PATH))
             .as("step 3: the container path round-trips").isEqualTo("/var/lib/app");
@@ -148,7 +156,7 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
         assertThat(Models.get(InstanceTemplateVolumeModel.class).findByTemplateId(
                 portability.importDocument(
                     resigned(document, body -> body.put("name", PREFIX + "again")), "test")))
-            .as("step 7: the unedited document imports its volumes again").hasSize(2);
+            .as("step 7: the unedited document imports its volumes again").hasSize(3);
 
         // 8. A container template exported while it kept its volumes as named volumes in its settings imports them
         //    as volume rows beside the ones its document lists, a name already listed keeping its row, and its
@@ -160,8 +168,8 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
                 Map.of("world", "/srv/world", "data", "/elsewhere"))));
         }), "test");
         assertThat(InstanceTemplates.declaredPaths(legacyId)).as("step 8: the named volumes are rows")
-            .containsOnly(Map.entry("cache", "/var/cache/app"), Map.entry("data", "/var/lib/app"),
-                Map.entry("world", "/srv/world"));
+            .containsOnly(Map.entry("cache", "/var/cache/app"), Map.entry("photos", "/photos"),
+                Map.entry("data", "/var/lib/app"), Map.entry("world", "/srv/world"));
         assertThat(RawValues.map(Models.get(InstanceTemplateModel.class).findById(legacyId)
                 .get(InstanceTemplateModel.SETTINGS)))
             .as("step 8: its settings keep no named volume").doesNotContainKey("volumes").containsEntry("image",

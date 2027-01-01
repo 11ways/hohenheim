@@ -49,6 +49,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.DoubleConsumer;
@@ -86,18 +87,26 @@ public final class WriteOnceFolders {
             said.put("bytes", this.made.bytes());
             said.put("sent", this.made.sent());
             said.put("sent_bytes", this.made.sentBytes());
-            said.put("gone", this.made.gone().size());
-            said.put("changed", this.made.changed().size());
+            said.put("gone", this.unexpected(this.made.gone()).size());
+            said.put("changed", this.unexpected(this.made.changed()).size());
             return said;
+        }
+
+        /** @return those of the files that changed or went which the folder is declared not to have */
+        private @NonNull List<String> unexpected(@NonNull List<String> files) {
+            InsideFolders inside = InsideFolders.of(this.volume);
+            return files.stream().filter(file -> !inside.mayDiffer(file)).toList();
         }
 
         /** @return what changed or went in a folder declared to have no such file, null when nothing did */
         @Nullable Microcopy told() {
-            List<String> names = new ArrayList<>(this.made.changed());
-            names.addAll(this.made.gone());
+            List<String> changed = this.unexpected(this.made.changed());
+            List<String> gone = this.unexpected(this.made.gone());
+            List<String> names = new ArrayList<>(changed);
+            names.addAll(gone);
             return names.isEmpty() ? null : HohenheimMicrocopy.VIOLATIONS.of("volume_write_once_differs")
                 .withArg("name", String.valueOf((Object) this.volume.get(InstanceVolumeModel.NAME)))
-                .withArg("changed", this.made.changed().size()).withArg("gone", this.made.gone().size())
+                .withArg("changed", changed.size()).withArg("gone", gone.size())
                 .withArg("files", String.join(", ", names.subList(0, Math.min(NAMED, names.size()))));
         }
     }
@@ -354,9 +363,10 @@ public final class WriteOnceFolders {
                 InstanceVolumes.Located at = InstanceVolumes.locate(volume, server);
                 InstanceVolumes.makeOn(server, at.area(), volume, at.hostPath());
                 VolumeOperations operations = StorageAreas.operations(server, at.area());
-                this.feed(folder.getKey(), new ArrayList<>(folder.getValue().values()),
+                List<FileSetList.Entry> entries = heldFor(volume, folder.getValue());
+                this.feed(folder.getKey(), new ArrayList<>(entries),
                     tar -> operations.restore(at.hostPath(), tar, null, false));
-                requireSame(volume, operations, at.hostPath(), folder.getValue());
+                requireSame(volume, operations, at.hostPath(), entries);
             }
         }
 
@@ -382,7 +392,8 @@ public final class WriteOnceFolders {
                 Map<String, FileSource.Found> there = new HashMap<>();
                 for (FileSource.Found file : stands.list()) there.put(file.path(), file);
                 List<FileSetList.Entry> lacks = new ArrayList<>();
-                for (FileSetList.Entry entry : folder.getValue().values()) {
+                List<FileSetList.Entry> entries = heldFor(volume, folder.getValue());
+                for (FileSetList.Entry entry : entries) {
                     FileSource.Found file = there.get(entry.path());
                     // By size and the whole second, all a restored file's time keeps.
                     if (file == null || !entry.folder() && (file.size() != entry.size()
@@ -392,7 +403,7 @@ public final class WriteOnceFolders {
                 }
                 if (lacks.isEmpty()) continue;
                 this.feed(folder.getKey(), lacks, tar -> stands.operations.addFiles(stands.hostPath, tar));
-                requireSame(volume, stands.operations, stands.hostPath, folder.getValue());
+                requireSame(volume, stands.operations, stands.hostPath, entries);
                 written += (int) lacks.stream().filter(entry -> !entry.folder()).count();
             }
             return written;
@@ -497,12 +508,21 @@ public final class WriteOnceFolders {
         throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_write_once_not_declared").withArg("name", name));
     }
 
+    /** @return what of a backup's list goes back: nothing below a folder that is left out now, whatever an older one held */
+    private static @NonNull List<FileSetList.Entry> heldFor(@NonNull Row volume,
+                                                            @NonNull Map<String, FileSetList.Entry> listed) {
+        InsideFolders inside = InsideFolders.of(volume);
+        return listed.values().stream().filter(entry -> !inside.leavesOut(entry.path())).toList();
+    }
+
     /** @throws Violations naming the first file that does not stand there as the list says */
     private static void requireSame(@NonNull Row volume, @NonNull VolumeOperations operations, @NonNull String hostPath,
-                                    @NonNull Map<String, FileSetList.Entry> listed) throws IOException {
+                                    @NonNull List<FileSetList.Entry> listed) throws IOException {
         Map<String, Long> sizes = new HashMap<>();
-        for (Stands file : listing(operations, hostPath)) sizes.put(file.found().path(), file.found().size());
-        for (FileSetList.Entry entry : listed.values()) {
+        for (Stands file : listing(operations, hostPath, null, InsideFolders.of(volume))) {
+            sizes.put(file.found().path(), file.found().size());
+        }
+        for (FileSetList.Entry entry : listed) {
             Long size = sizes.get(entry.path());
             if (size == null || !entry.folder() && size != entry.size()) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_write_once_not_back")
@@ -530,20 +550,26 @@ public final class WriteOnceFolders {
 
         private final @NonNull VolumeOperations operations;
         private final @NonNull String hostPath;
+        private final @NonNull InsideFolders inside;
         private final @NonNull Map<String, Stands> stands = new HashMap<>();
 
         Folder(@NonNull Row volume) {
+            this(volume, InsideFolders.of(volume));
+        }
+
+        Folder(@NonNull Row volume, @NonNull InsideFolders inside) {
             Row server = serverOf(volume);
             InstanceVolumes.Located at = InstanceVolumes.locate(volume, server);
             this.operations = StorageAreas.operations(server, at.area());
             this.hostPath = at.hostPath();
+            this.inside = inside;
         }
 
         @Override
         public @NonNull List<Found> list() throws IOException {
             this.stands.clear();
             List<Found> found = new ArrayList<>();
-            for (Stands entry : listing(this.operations, this.hostPath)) {
+            for (Stands entry : listing(this.operations, this.hostPath, null, this.inside)) {
                 this.stands.put(entry.found().path(), entry);
                 found.add(entry.found());
             }
@@ -588,7 +614,7 @@ public final class WriteOnceFolders {
         @Override
         public @Nullable InputStream open(@NonNull String path) throws IOException {
             Stands now = null;
-            for (Stands entry : listing(this.operations, this.hostPath)) {
+            for (Stands entry : listing(this.operations, this.hostPath, null, this.inside)) {
                 if (entry.found().path().equals(path)) now = entry;
             }
             if (now == null) return null;
@@ -613,7 +639,7 @@ public final class WriteOnceFolders {
                 if (!found) pipe.readerEnded();
             }
             // Listed just now and not in what was read: gone only when a second look says so, never by its absence here.
-            for (Stands entry : listing(this.operations, this.hostPath)) {
+            for (Stands entry : listing(this.operations, this.hostPath, null, this.inside)) {
                 if (entry.found().path().equals(path)) {
                     throw new IOException("The file " + path + " stands there and could not be read");
                 }
@@ -636,17 +662,40 @@ public final class WriteOnceFolders {
     }
 
     /**
+     * Gives a folder on its server files of this volume, over those it holds under the same paths.
+     *
+     * @param paths  the files, by their path in the volume
+     * @param to     the storage of the folder that gets them, {@code hostPath} the volume it lies in and {@code below}
+     *               its path there
+     */
+    static void copyInto(@NonNull Row volume, @NonNull Set<String> paths, @NonNull VolumeOperations to,
+                         @NonNull String hostPath, @NonNull String below) throws IOException {
+        Folder from = new Folder(volume, InsideFolders.NONE);
+        List<FileSource.Found> wanted = from.list().stream().filter(file -> paths.contains(file.path())).toList();
+        if (wanted.isEmpty()) return;
+        piped(out -> {
+            Tar.Writer tar = new Tar.Writer(out);
+            from.read(wanted, (file, bytes) -> {
+                Access access = Access.of(file.access());
+                try (InputStream in = bytes.open()) {
+                    if (in != null) {
+                        tar.addFile("./" + below + "/" + file.path(), file.size(), access.mode(),
+                            file.modified().getEpochSecond(), in, access.owner());
+                    }
+                }
+            });
+            tar.finish();
+        }, in -> to.addFiles(hostPath, in));
+    }
+
+    /**
+     * @param below  a folder inside the volume, null for the volume itself
+     * @param inside what it leaves out: no file or folder below one is listed or judged
      * @return every file and folder there, the folder itself as {@code ./}
      * @throws BackupStorages.Failure naming a link, device or socket: no list holds one, and it is never left out unsaid
      */
-    private static @NonNull List<Stands> listing(@NonNull VolumeOperations operations, @NonNull String hostPath)
-            throws IOException {
-        return listing(operations, hostPath, null);
-    }
-
-    /** {@link #listing(VolumeOperations, String)} of a folder inside the volume, null for the volume itself. */
     static @NonNull List<Stands> listing(@NonNull VolumeOperations operations, @NonNull String hostPath,
-                                         @Nullable String below) throws IOException {
+                                         @Nullable String below, @NonNull InsideFolders inside) throws IOException {
         ByteArrayOutputStream listed = new ByteArrayOutputStream();
         operations.listFiles(hostPath, below, listed, LISTING_MOST_BYTES);
         List<Stands> found = new ArrayList<>();
@@ -655,6 +704,7 @@ public final class WriteOnceFolders {
             String[] parts = line.split("\t", 6);
             if (parts.length != 6) throw new IOException("The folder's listing is unreadable");
             String path = parts[5].equals(".") ? "" : parts[5].substring(2);
+            if (inside.leavesOut(path)) continue;
             boolean folder = parts[0].equals("d");
             if (!folder && !parts[0].equals("f")) {
                 throw new BackupStorages.Failure(HohenheimMicrocopy.VIOLATIONS.of("volume_write_once_no_file")

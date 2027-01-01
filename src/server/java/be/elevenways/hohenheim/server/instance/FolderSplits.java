@@ -6,7 +6,6 @@ import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.FolderSplitModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
@@ -34,8 +33,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * A folder inside an app's volume becomes a volume of its own: on the same storage, its files' data shared and never
@@ -142,15 +143,31 @@ public final class FolderSplits {
      */
     public static @NonNull Microcopy split(@NonNull Row volume, @NonNull String folder, @NonNull String name,
                                            @Nullable String area, @NonNull DeployTrigger trigger) {
+        return split(volume, folder, name, area, null, null, trigger);
+    }
+
+    /**
+     * {@link #split(Row, String, String, String, DeployTrigger)} naming the folders inside the new volume that are left
+     * out of its backups and those whose files do change ({@link InsideFolders}).
+     */
+    public static @NonNull Microcopy split(@NonNull Row volume, @NonNull String folder, @NonNull String name,
+                                           @Nullable String area, @Nullable List<String> leftOut,
+                                           @Nullable List<String> changing, @NonNull DeployTrigger trigger) {
         int instanceId = volume.get(InstanceVolumeModel.INSTANCE_ID);
+        String below = below(volume, folder);
+        InsideFolders inside = InsideFolders.asked(name, mountOf(volume) + "/" + below, true, leftOut, changing,
+            InsideFolders.NONE);
         return held(instanceId, () -> {
-            Sides sides = begin(volume, below(volume, folder), name, area);
+            Sides sides = begin(volume, below, name, area);
             fill(sides);
             Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(instanceId));
             if (InstanceVolumes.declaredNamed(instanceId, name) == null) {
                 InstanceVolumes.declareOnHost(instanceId, name, sides.mountedAt(), null, false,
                     Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)), null, null,
                     sides.to.root(), true, false, true);
+            }
+            if (!inside.equals(InsideFolders.NONE)) {
+                inside.mark(Objects.requireNonNull(InstanceVolumes.declaredNamed(instanceId, name)));
             }
             event(instanceId, HohenheimActivityAction.VOLUME_DECLARED, name);
             ReleaseEngine.remount(instanceId, trigger, null);
@@ -177,19 +194,33 @@ public final class FolderSplits {
                 throw said(sides.split, "volume_split_not_serving");
             }
             Map<String, FileSource.Found> old = sides.folder();
-            List<String> lacking = lacking(old, sides.volume());
+            Map<String, FileSource.Found> now = sides.volume();
+            // What differs in a folder whose files do change, or that no backup holds, is no file the volume lacks.
+            InsideFolders inside = InsideFolders.of(volume);
+            List<String> all = lacking(old, now);
+            List<String> lacking = all.stream().filter(path -> !inside.mayDiffer(path)).toList();
             if (!lacking.isEmpty() && !dropMissing) {
                 throw Violations.ofField("drop_missing", false, named(words(sides.split,
                     "volume_split_files_missing"), lacking));
             }
             ReleaseEngine.dropKeptWhere(instanceId, release -> !mounted(sides, release));
+            if (sides.elsewhere()) {
+                // There every byte of both sides is compared before the first file goes, those that do change too: the
+                // old folder is given them as they are now.
+                sides.takeOver(volume, all.stream().filter(path -> inside.mayDiffer(path) && now.containsKey(path))
+                    .collect(Collectors.toSet()));
+            }
             sides.run(VolumeOperations.SplitStep.CLEAR, null);
+            Models.get(InstanceVolumeModel.class).find()
+                .where(InstanceVolumeModel.ID.eq(volume.get(InstanceVolumeModel.ID)))
+                .assign(InstanceVolumeModel.SPLIT_KEPT_AT, Now.instant()).updateAll();
             forget(instanceId, volume.get(InstanceVolumeModel.NAME));
             event(instanceId, HohenheimActivityAction.VOLUME_REDECLARED, volume.get(InstanceVolumeModel.NAME));
             Microcopy kept = words(sides.split, "volume_split_kept").withArg("files", old.size());
-            Instant until = copiesUntil(instanceId);
-            return until == null ? kept
-                : Microcopy.sentences(List.of(kept, words(sides.split, "volume_split_copies").withArg("until", until)));
+            ReleaseCopies.countRoom(instanceId);
+            SplitCopies left = SplitCopies.of(Objects.requireNonNull(Models.get(InstanceVolumeModel.class).findById(
+                volume.get(InstanceVolumeModel.ID))));
+            return left == null ? kept : Microcopy.sentences(List.of(kept, left.words()));
         });
     }
 
@@ -205,7 +236,9 @@ public final class FolderSplits {
         int instanceId = volume.get(InstanceVolumeModel.INSTANCE_ID);
         return held(instanceId, () -> {
             Sides sides = Sides.of(requireOpen(volume));
-            List<String> changed = dropChanged ? List.of() : changedSince(sides.volume(), sides.folder());
+            InsideFolders inside = InsideFolders.of(volume);
+            List<String> changed = dropChanged ? List.of() : changedSince(sides.volume(), sides.folder()).stream()
+                .filter(path -> !inside.leavesOut(path)).toList();
             if (!changed.isEmpty()) {
                 throw Violations.ofField("drop_changed", false, named(words(sides.split, "volume_split_changed"),
                     changed));
@@ -228,7 +261,7 @@ public final class FolderSplits {
     }
 
     /** One act on an app's split under its operation claim, a stop of Hohenheim waiting for its end. */
-    private static <T> T held(int instanceId, @NonNull Supplier<T> work) {
+    static <T> T held(int instanceId, @NonNull Supplier<T> work) {
         try (InstanceMaintenanceWindow.Open open = InstanceMaintenanceWindow.opened()) {
             return ContainerVolumeMoves.exclusiveInOwnScope(new InstanceService(), instanceId, work);
         }
@@ -247,7 +280,25 @@ public final class FolderSplits {
 
     /** @return the folder's path inside the volume, from that or from its whole path in the app */
     private static @NonNull String below(@NonNull Row volume, @NonNull String folder) {
-        String mount = String.valueOf((Object) volume.get(InstanceVolumeModel.CONTAINER_PATH)).replaceAll("/+$", "");
+        String below = below(mountOf(volume), folder);
+        if (below == null) {
+            throw Violations.ofField("folder", folder, HohenheimMicrocopy.VIOLATIONS.of("volume_split_folder")
+                .withArg("name", String.valueOf((Object) volume.get(InstanceVolumeModel.NAME))));
+        }
+        return below;
+    }
+
+    private static @NonNull String mountOf(@NonNull Row volume) {
+        return String.valueOf((Object) volume.get(InstanceVolumeModel.CONTAINER_PATH)).replaceAll("/+$", "");
+    }
+
+    /**
+     * @param at     where a volume is mounted
+     * @param folder a folder inside it, by its path there or its whole path in the app
+     * @return its path inside the volume, null when it is no plain path of a folder inside one
+     */
+    static @Nullable String below(@NonNull String at, @NonNull String folder) {
+        String mount = at.replaceAll("/+$", "");
         String asked = folder.strip().replaceAll("/+$", "");
         String below = asked.startsWith(mount + "/") ? asked.substring(mount.length() + 1) : asked;
         String[] parts = below.split("/", -1);
@@ -255,11 +306,7 @@ public final class FolderSplits {
         for (String part : parts) {
             plain &= !part.isEmpty() && !part.equals(".") && !part.equals("..") && !part.startsWith("-");
         }
-        if (!plain) {
-            throw Violations.ofField("folder", folder, HohenheimMicrocopy.VIOLATIONS.of("volume_split_folder")
-                .withArg("name", String.valueOf((Object) volume.get(InstanceVolumeModel.NAME))));
-        }
-        return below;
+        return plain ? below : null;
     }
 
     /** Establishes everything that can refuse the split, then writes its row and makes the empty volume. */
@@ -495,23 +542,12 @@ public final class FolderSplits {
         return files.values().stream().mapToLong(FileSource.Found::size).sum();
     }
 
-    /** @return until when a release's copy taken before now is kept, null when the app has none */
-    public static @Nullable Instant copiesUntil(int instanceId) {
-        Instant newest = null;
-        for (Row copy : Models.get(InstanceSnapshotModel.class).find()
-                .where(InstanceSnapshotModel.INSTANCE_ID.eq(instanceId))
-                .where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true)).all()) {
-            Instant taken = copy.get(InstanceSnapshotModel.CREATED_AT);
-            if (taken != null && (newest == null || taken.isAfter(newest))) newest = taken;
-        }
-        return newest == null ? null : newest.plus(ReleaseCopies.KEPT_FOR);
-    }
-
     // -- words --------------------------------------------------------------------------------------------------------
 
     /**
      * @return what a volume's page and read say of the open split it is the new side of, or, on the volume the folder
-     *         lies in, of one that was cut off before the new volume was declared; null without one
+     *         lies in, of one that was cut off before the new volume was declared; of a kept one what the copies from before
+     *         releases still hold; null without any
      */
     public static @Nullable Microcopy standing(@NonNull Row volume) {
         Row split = openFor(volume);
@@ -523,7 +559,8 @@ public final class FolderSplits {
                     return words(open, "volume_split_filling");
                 }
             }
-            return null;
+            SplitCopies left = SplitCopies.of(volume);
+            return left == null ? null : left.words();
         }
         Instant since = split.get(FolderSplitModel.SERVES_SINCE);
         return since == null ? words(split, "volume_split_waits")
@@ -585,6 +622,17 @@ public final class FolderSplits {
             this.operations.split(step, this.source, this.split.get(FolderSplitModel.BELOW), this.target, copy);
         }
 
+        /** Gives the old folder these files of the volume as they are now. */
+        void takeOver(@NonNull Row volume, @NonNull Set<String> paths) {
+            if (paths.isEmpty()) return;
+            try {
+                WriteOnceFolders.copyInto(volume, paths, this.operations, this.source,
+                    this.split.get(FolderSplitModel.BELOW));
+            } catch (IOException unread) {
+                throw new UncheckedIOException(unread);
+            }
+        }
+
         /** @return the files of the old folder as it stands, by path */
         @NonNull Map<String, FileSource.Found> folder() {
             return files(this.operations, this.source, this.split.get(FolderSplitModel.BELOW));
@@ -599,7 +647,8 @@ public final class FolderSplits {
                                                                     @NonNull String hostPath, @Nullable String below) {
             try {
                 Map<String, FileSource.Found> files = new HashMap<>();
-                for (WriteOnceFolders.Stands entry : WriteOnceFolders.listing(operations, hostPath, below)) {
+                for (WriteOnceFolders.Stands entry : WriteOnceFolders.listing(operations, hostPath, below,
+                        InsideFolders.NONE)) {
                     if (!entry.found().path().endsWith("/")) files.put(entry.found().path(), entry.found());
                 }
                 return files;

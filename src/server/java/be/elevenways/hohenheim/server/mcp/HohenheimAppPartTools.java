@@ -32,6 +32,7 @@ final class HohenheimAppPartTools {
 
     private static final String KEEP = "keep";
     private static final String UNDO = "undo";
+    private static final String DROP_COPIES = "drop_copies";
 
     private HohenheimAppPartTools() {
     }
@@ -65,9 +66,11 @@ final class HohenheimAppPartTools {
             .code(HohenheimTools.words("mcp_code_volume_split"))
             .flag(KEEP, HohenheimTools.words("mcp_split_keep"))
             .flag(UNDO, HohenheimTools.words("mcp_split_undo"))
-            .route(VolumeOperations.SPLIT, null, KEEP, "false", UNDO, "false")
-            .route(VolumeOperations.KEEP_SPLIT, null, KEEP, "true", UNDO, "false")
-            .route(VolumeOperations.UNDO_SPLIT, null, KEEP, "false", UNDO, "true")
+            .flag(DROP_COPIES, HohenheimTools.words("mcp_split_drop_copies"))
+            .route(VolumeOperations.SPLIT, null, KEEP, "false", UNDO, "false", DROP_COPIES, "false")
+            .route(VolumeOperations.KEEP_SPLIT, null, KEEP, "true", UNDO, "false", DROP_COPIES, "false")
+            .route(VolumeOperations.UNDO_SPLIT, null, KEEP, "false", UNDO, "true", DROP_COPIES, "false")
+            .route(VolumeOperations.DROP_SPLIT_COPIES, null, KEEP, "false", UNDO, "false", DROP_COPIES, "true")
             .build();
         // A config file has no code: its owner's code (an app, a template or a stack service) and its path name it.
         McpHostTool configFileSet = McpCodeTool.builder("config_file_set",

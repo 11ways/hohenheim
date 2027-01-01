@@ -362,7 +362,7 @@ public final class VolumeParts {
         return new WidgetTree(cards);
     }
 
-    /** A folder of the volume made a volume of its own, and the two ways its split ends. */
+    /** A folder of the volume made a volume of its own, the two ways its split ends, and the copies a kept one leaves. */
     private static @NonNull List<PanelAction<Row>> splits() {
         return List.of(
             PanelAction.<Row, Void>placesRun(VolumeOperations.SPLIT, ActionPlacement.ROW).inlineInRow(false)
@@ -373,7 +373,11 @@ public final class VolumeParts {
                     HohenheimMicrocopy.INSTANCE_VOLUME.of("split_keep_confirm"), ActionStyle.DESTRUCTIVE)).build(),
             PanelAction.<Row, Void>placesRun(VolumeOperations.UNDO_SPLIT, ActionPlacement.ROW).inlineInRow(false)
                 .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_VOLUME.of("split_undo"),
-                    HohenheimMicrocopy.INSTANCE_VOLUME.of("split_undo_confirm"), ActionStyle.DESTRUCTIVE)).build());
+                    HohenheimMicrocopy.INSTANCE_VOLUME.of("split_undo_confirm"), ActionStyle.DESTRUCTIVE)).build(),
+            PanelAction.<Row, Void>placesRun(VolumeOperations.DROP_SPLIT_COPIES, ActionPlacement.ROW).inlineInRow(false)
+                .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_VOLUME.of("split_copies_drop"),
+                    HohenheimMicrocopy.INSTANCE_VOLUME.of("split_copies_drop_confirm"), ActionStyle.DESTRUCTIVE))
+                .build());
     }
 
     private static PanelAction<Row> destroy() {

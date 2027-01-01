@@ -2547,6 +2547,7 @@ public final class InstanceBackups {
                 declared.containerPath(), declared.quotaBytes(), declared.exclusive(), declared.inPlace(), true,
                 sourceFolders.get(declared.name()), declared.area(), true);
             InstanceVolumes.markManaged(landed.row(), declared.managed());
+            declared.inside().mark(landed.row());
             placed.add(landed.said());
         }
         if (!manifest.writeOnce().isEmpty()) {
@@ -5424,7 +5425,8 @@ public final class InstanceBackups {
             volume.get(InstanceVolumeModel.CONTAINER_PATH), volume.get(InstanceVolumeModel.QUOTA_BYTES),
             Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
             Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
-            Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)), InstanceVolumes.carriedAreaOf(volume));
+            Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)), InstanceVolumes.carriedAreaOf(volume),
+            InsideFolders.of(volume));
     }
 
     /** @return the owner's folders that are not kept, whose declarations a backup carries and none of their files */

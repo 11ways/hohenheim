@@ -1,5 +1,12 @@
 package be.elevenways.hohenheim.test.instance;
 
+import java.util.UUID;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
+import be.elevenways.zenit.common.operation.OperationRunModel;
+import java.time.Instant;
+import be.elevenways.hohenheim.server.instance.SplitCopies;
+import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DeployTrigger;
@@ -191,13 +198,49 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             assertThat(refusal(() -> FolderSplits.keep(volume(app), false))).as("step 6: named").contains("dd/four");
             assertThat(files(old)).as("step 6: untouched").hasSize(4);
             assertThat(say(FolderSplits.keep(volume(app), true))).as("step 6: kept")
-                .contains("4 files of the old folder").contains("still hold the old folder until");
+                .contains("4 files of the old folder").contains("still hold the old folder data/" + BELOW + ", until")
+                .contains("at the last count: SN");
             assertThat(files(old)).as("step 6: emptied").isEmpty();
             assertThat(owed(app)).as("step 6: nothing is owed").isEmpty();
             assertThat(Files.isDirectory(old)).as("step 6: itself the mount point").isTrue();
             assertThat(files(split)).as("step 6: the volume whole").containsExactly("aa/one", "bb/two", "cc/three");
             assertThat(ReleaseEngine.newestRetired(app)).as("step 6: no release reads the old folder").isNull();
             assertThat(serving(app)).as("step 6: the app ran on").isEqualTo(third);
+
+            //     The volume's page says that too, and that they can go once a backup holds the volume: refused before one
+            //     is complete, one that began before the split was kept among them, and done after it.
+            Row held = volume(app);
+            assertThat(say(Objects.requireNonNull(FolderSplits.standing(held)))).as("step 6: on its page")
+                .contains("They can go sooner once a backup of the app started after");
+            Instant kept = Objects.requireNonNull((Instant) held.get(InstanceVolumeModel.SPLIT_KEPT_AT));
+            //     A split kept before that moment was written down has it from the run that kept it; without either nothing is
+            //     said of it.
+            keptAt(held, null);
+            assertThat(FolderSplits.standing(volume(app))).as("step 6: nobody knows").isNull();
+            Row run = Models.get(OperationRunModel.class).createEmptyRow();
+            run.set(OperationRunModel.INVOCATION_ID, UUID.randomUUID());
+            run.set(OperationRunModel.OPERATION, "hohenheim:keep_split_volume");
+            run.set(OperationRunModel.SUBJECT_KEY, String.valueOf((Object) held.get(InstanceVolumeModel.ID)));
+            run.set(OperationRunModel.STATUS, OperationRunStatus.SUCCEEDED.storageKey());
+            run.set(OperationRunModel.STARTED_AT, kept.minusSeconds(1));
+            run.set(OperationRunModel.ENDED_AT, kept);
+            Models.get(OperationRunModel.class).save(run);
+            assertThat(FolderSplits.standing(volume(app))).as("step 6: THE ASSERTION, from its run").isNotNull();
+            Models.get(OperationRunModel.class).find().where(OperationRunModel.ID.eq(run.get(OperationRunModel.ID)))
+                .delete();
+            keptAt(held, kept);
+            int early = completeBackup(app, held, kept.minusSeconds(5));
+            assertThat(refusal(() -> SplitCopies.drop(held))).as("step 6: not yet").contains("no complete backup")
+                .contains("holds volume content");
+            assertThat(copies(app)).as("step 6: none gone").isNotZero();
+            int late = completeBackup(app, held, Now.instant().plusSeconds(1));
+            assertThat(say(SplitCopies.drop(held))).as("step 6: THE ASSERTION, gone on a person's word")
+                .contains("are gone").contains("holds volume content");
+            assertThat(copies(app)).as("step 6: every one that held it").isZero();
+            assertThat(FolderSplits.standing(volume(app))).as("step 6: nothing left to say").isNull();
+            for (int backup : List.of(early, late)) {
+                Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(backup)).delete();
+            }
 
             // 7. Another folder, to another storage area: without the room there nothing is made. A death of Hohenheim
             //    while it is filled leaves the app as it was, and what a volume's page says of it; one while the app
@@ -247,6 +290,28 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             assertThat(Files.readString(films.resolve("a"))).as("step 8: as it was").isEqualTo("a film");
             assertThat(List.of(Files.exists(madeAt), FolderSplits.anyOpen(app), mounts(serving(app)).size()))
                 .as("step 8: the volume is gone").containsExactly(false, false, 2);
+
+            // 9. Split off again with a folder whose files do change and one left out: what changed and went there
+            //    since is no question when the split is kept. A name that is no folder inside it is refused first.
+            write(films.resolve("small/a"), "small");
+            write(films.resolve("tmp/half"), "ha");
+            write(films.resolve("tmp/other"), "ot");
+            assertThat(refusal(() -> FolderSplits.split(data, "films", "films", "Fixed", List.of("../tmp"), null,
+                DeployTrigger.MANUAL))).as("step 9: no folder inside it").contains("../tmp is no folder inside");
+            FolderSplits.split(data, "films", "films", "Fixed", List.of("tmp"), List.of("/data/films/small"),
+                DeployTrigger.MANUAL);
+            drained();
+            write(madeAt.resolve("small/a"), "small, made anew");
+            delete(madeAt.resolve("tmp/half"));
+            write(madeAt.resolve("tmp/other"), "other bytes");
+            Row again = InstanceVolumes.declaredFor(app).stream().filter(v -> "films".equals(v.get(
+                InstanceVolumeModel.NAME))).findFirst().orElseThrow();
+            assertThat(again.get(InstanceVolumeModel.CHANGING)).as("step 9: by its path inside").containsExactly("small");
+            assertThat(say(FolderSplits.keep(again, false))).as("step 9: THE ASSERTION, kept without a question")
+                .contains("The split is kept");
+            assertThat(files(films)).as("step 9: emptied").isEmpty();
+            assertThat(Files.readString(madeAt.resolve("small/a"))).as("step 9: the volume's own stays")
+                .isEqualTo("small, made anew");
         } finally {
             if (appId != 0) ApplicationReleases.destroyFor(appId);
             if (fixedArea != null) {
@@ -265,6 +330,29 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
         FakeHostVolumes.DURING_SPLIT.set(at -> {
             if (at == step) throw new KilledController.Killed(step.name());
         });
+    }
+
+    /** A complete backup of the app that began then and holds the volume's files. */
+    private static int completeBackup(int app, Row volume, Instant began) {
+        Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
+        backup.set(InstanceBackupModel.INSTANCE_ID, app);
+        backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+        backup.set(InstanceBackupModel.STARTED_AT, began);
+        backup.set(InstanceBackupModel.SUMMARY, Map.of(InstanceBackupModel.SUMMARY_WRITE_ONCE,
+            List.of(Map.of("name", volume.get(InstanceVolumeModel.NAME)))));
+        Models.get(InstanceBackupModel.class).save(backup);
+        return backup.get(InstanceBackupModel.ID);
+    }
+
+    private static void keptAt(Row volume, Instant kept) {
+        Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.ID.eq(volume.get(InstanceVolumeModel.ID)))
+            .assign(InstanceVolumeModel.SPLIT_KEPT_AT, kept).updateAll();
+    }
+
+    /** @return how many copies from before releases the app has */
+    private static long copies(int app) {
+        return Models.get(InstanceSnapshotModel.class).find().where(InstanceSnapshotModel.INSTANCE_ID.eq(app))
+            .where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true)).count();
     }
 
     /** Waits until the superseded release was stopped and let go of the app. */

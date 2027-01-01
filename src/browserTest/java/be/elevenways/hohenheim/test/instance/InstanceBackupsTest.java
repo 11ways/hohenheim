@@ -3879,6 +3879,32 @@ class InstanceBackupsTest {
                     InstanceVolumes.writeOnceFor(withPhotos).size()))
                 .as("step 7b: THE ASSERTION, the photos of that backup and no later one")
                 .containsExactly("first photo", "third photo", "third photo", false, 0L, 1);
+            //     Folders inside it that are an exception: one left out holds even a link and comes back empty, one whose
+            //     files do change is held as it is, and no file of either that changed or went is told.
+            write(album.resolve("tmp/half"), "ha");
+            Files.createSymbolicLink(album.resolve("tmp/link"), Path.of("half"));
+            write(album.resolve("derived/small"), "small");
+            write(album.resolve("derived/old"), "old");
+            Row mixed = InstanceVolumes.writeOnceFor(liveId).getFirst();
+            mixed.set(InstanceVolumeModel.LEFT_OUT, List.of("tmp"));
+            mixed.set(InstanceVolumeModel.CHANGING, List.of("derived"));
+            Models.get(InstanceVolumeModel.class).save(mixed);
+            backups.backupNow(liveId, targetId, target);
+            write(album.resolve("derived/small"), "small, made anew");
+            Files.delete(album.resolve("derived/old"));
+            Files.delete(album.resolve("tmp/half"));
+            int mixedPhotos = backups.backupNow(liveId, targetId, target);
+            assertThat(photosSent(mixedPhotos)).as("step 7b: THE ASSERTION, sent anew and nothing to tell")
+                .endsWith(" 1 0 0");
+            int withMixed = backups.restoreToNew(mixedPhotos, "hv-mixed", spareId).instanceId();
+            restored.add(withMixed);
+            Path album3 = storage.directoryOf("backup-volume-spare",
+                InstanceVolumes.hostPathOrPlacement(withMixed, "photos"));
+            assertThat(List.of(Files.readString(album3.resolve("derived/small")),
+                    Files.isDirectory(album3.resolve("tmp")), Files.exists(album3.resolve("tmp/link")),
+                    InstanceVolumes.writeOnceFor(withMixed).getFirst().get(InstanceVolumeModel.LEFT_OUT)))
+                .as("step 7b: THE ASSERTION, as it was, the folder left out empty and said again")
+                .containsExactly("small, made anew", true, false, List.of("tmp"));
             //     A move and a copy would lose them: refused in words. One object missing refuses the restore.
             assertThat(Objects.requireNonNull(InstanceBackups.moveRefusal(Models.get(InstanceModel.class)
                 .findById(liveId))).key()).as("step 7b: no move without them")

@@ -209,6 +209,7 @@ public final class TemplatePortability {
             entry.put("in_place", Boolean.TRUE.equals(declared.get(InstanceTemplateVolumeModel.IN_PLACE)));
             entry.put("managed", Boolean.TRUE.equals(declared.get(InstanceTemplateVolumeModel.MANAGED)));
             entry.put("write_once", Boolean.TRUE.equals(declared.get(InstanceTemplateVolumeModel.WRITE_ONCE)));
+            InsideFolders.ofTemplate(declared).into(entry);
             volumes.add(entry);
         }
         body.put("volumes", volumes);
@@ -623,7 +624,8 @@ public final class TemplatePortability {
                 trimmed(entry.get("container_path")),
                 quota == null ? null : ((Number) quota).longValue(),
                 Boolean.TRUE.equals(entry.get("exclusive")), Boolean.TRUE.equals(entry.get("in_place")),
-                Boolean.TRUE.equals(entry.get("managed")), Boolean.TRUE.equals(entry.get("write_once"))));
+                Boolean.TRUE.equals(entry.get("managed")), Boolean.TRUE.equals(entry.get("write_once")),
+                InsideFolders.from(entry)));
         }
         return declared;
     }

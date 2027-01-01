@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.instance;
 
+import java.util.List;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -67,7 +68,8 @@ public final class VolumeOperations {
         .add(InstanceVolumeModel.NAME).add(InstanceVolumeModel.CONTAINER_PATH)
         .add(QUOTA_MB).add(InstanceVolumeModel.EXCLUSIVE).add(InstanceVolumeModel.IN_PLACE)
         .add(InstanceVolumeModel.OWNER_UID).add(InstanceVolumeModel.OWNER_GID).add(PLACED_ON)
-        .add(InstanceVolumeModel.KEPT).add(NOT_KEPT_CONFIRMED).add(InstanceVolumeModel.WRITE_ONCE).build();
+        .add(InstanceVolumeModel.KEPT).add(NOT_KEPT_CONFIRMED).add(InstanceVolumeModel.WRITE_ONCE)
+        .add(InstanceVolumeModel.LEFT_OUT).add(InstanceVolumeModel.CHANGING).build();
 
     /**
      * @param in_place  whether its files are overwritten in place; fixed once the volume is declared
@@ -77,12 +79,15 @@ public final class VolumeOperations {
      * @param kept      whether its files are kept; null keeps the stored fact (a new volume: kept)
      * @param confirm_not_kept whether the caller confirmed that a kept folder asked not to be kept becomes so
      * @param write_once whether its files never change once written; null keeps the stored fact (a new volume: not)
+     * @param left_out  the folders inside it that its backups leave empty, by their path there
+     * @param changing  the folders inside it whose files do change, by their path there
      */
     public record Declaration(@Nullable Integer instance_id, @Nullable String name,
                               @Nullable String container_path, @Nullable Integer size_limit_mb,
                               @Nullable Boolean exclusive, @Nullable Boolean in_place,
                               @Nullable Integer owner_uid, @Nullable Integer owner_gid, @Nullable String area,
-                              @Nullable Boolean kept, boolean confirm_not_kept, @Nullable Boolean write_once) {}
+                              @Nullable Boolean kept, boolean confirm_not_kept, @Nullable Boolean write_once,
+                              @Nullable List<String> left_out, @Nullable List<String> changing) {}
 
     private static final OperationInput<Declaration> INPUT = OperationInput.of(FORM, Declaration.class,
         values -> new Declaration(values.get(InstanceVolumeModel.INSTANCE_ID), values.get(InstanceVolumeModel.NAME),
@@ -90,7 +95,8 @@ public final class VolumeOperations {
             values.get(InstanceVolumeModel.EXCLUSIVE), values.get(InstanceVolumeModel.IN_PLACE),
             values.get(InstanceVolumeModel.OWNER_UID), values.get(InstanceVolumeModel.OWNER_GID),
             values.get(PLACED_ON), values.get(InstanceVolumeModel.KEPT),
-            Boolean.TRUE.equals(values.get(NOT_KEPT_CONFIRMED)), values.get(InstanceVolumeModel.WRITE_ONCE)));
+            Boolean.TRUE.equals(values.get(NOT_KEPT_CONFIRMED)), values.get(InstanceVolumeModel.WRITE_ONCE),
+            values.get(InstanceVolumeModel.LEFT_OUT), values.get(InstanceVolumeModel.CHANGING)));
     private static final SubjectType<Row> SUBJECT = SubjectType.record(InstanceVolumeModel.REF);
     public static final Operation<Void, Declaration, Integer> CREATE =
             Operation.declare(HohenheimIds.id("declare_volume"))
@@ -166,13 +172,19 @@ public final class VolumeOperations {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area"))
         .help(HohenheimMicrocopy.HELP.of("split_area")).build();
     public static final FormSpec SPLIT_FORM = FormSpec.builder().add(SPLIT_FOLDER).add(SPLIT_NAME).add(SPLIT_AREA)
-        .build();
+        .add(InstanceVolumeModel.LEFT_OUT).add(InstanceVolumeModel.CHANGING).build();
 
-    /** @param area the name or mount point of the storage area it goes to, null for the one the folder lies on */
-    public record SplitChoice(@Nullable String folder, @Nullable String name, @Nullable String area) {}
+    /**
+     * @param area     the name or mount point of the storage area it goes to, null for the one the folder lies on
+     * @param left_out the folders inside the new volume that its backups leave empty
+     * @param changing the folders inside the new volume whose files do change
+     */
+    public record SplitChoice(@Nullable String folder, @Nullable String name, @Nullable String area,
+                              @Nullable List<String> left_out, @Nullable List<String> changing) {}
 
     private static final OperationInput<SplitChoice> SPLIT_INPUT = OperationInput.of(SPLIT_FORM, SplitChoice.class,
-        values -> new SplitChoice(values.get(SPLIT_FOLDER), values.get(SPLIT_NAME), values.get(SPLIT_AREA)));
+        values -> new SplitChoice(values.get(SPLIT_FOLDER), values.get(SPLIT_NAME), values.get(SPLIT_AREA),
+            values.get(InstanceVolumeModel.LEFT_OUT), values.get(InstanceVolumeModel.CHANGING)));
 
     /**
      * Makes a folder inside a volume a volume of its own, whose files never change, and serves the app from it; the
@@ -214,6 +226,23 @@ public final class VolumeOperations {
         .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION))
         .background(OperationSteps.of(OperationSteps.step("keep",
             HohenheimMicrocopy.INSTANCE_VOLUME.of("split_keep_step"))))
+        .register();
+
+    /**
+     * The copies from before releases that hold the old folder of a kept split go now, not when their days are over;
+     * refused until a backup taken since holds the volume's files.
+     */
+    public static final Operation<Row, Void, Void> DROP_SPLIT_COPIES =
+            Operation.declare(HohenheimIds.id("drop_split_copies"))
+        .happened(OperationSentences.of("drop_split_copies"))
+        .label(HohenheimMicrocopy.INSTANCE_VOLUME.of("split_copies_drop"))
+        .description(HohenheimMicrocopy.HOHENHEIM.of("drop_split_copies_description"))
+        .icon(Icon.of("broom")).one(SUBJECT)
+        .gate(HohenheimSources.OPERATOR)
+        .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE)
+        .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .background(OperationSteps.of(OperationSteps.step("drop",
+            HohenheimMicrocopy.INSTANCE_VOLUME.of("split_copies_drop_step"))))
         .register();
 
     /** Consent to files changed in the new volume going with it. */

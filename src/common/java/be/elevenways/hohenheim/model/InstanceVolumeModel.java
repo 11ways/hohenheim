@@ -158,6 +158,40 @@ public class InstanceVolumeModel extends Model {
      */
     public static final BooleanField WRITE_ONCE = SCHEMA.addField(writeOnceField());
 
+    /**
+     * The folders inside a volume whose files never change that its backups leave empty (an upload's unfinished files),
+     * each by its path there; such a folder comes back empty.
+     */
+    public static final ListField<String> LEFT_OUT = SCHEMA.addField(leftOutField());
+
+    /**
+     * The folders inside a volume whose files never change that hold files which do (pictures made again), each by its
+     * path there: backed up as they are at each backup, and nobody is told when one changed or went.
+     */
+    public static final ListField<String> CHANGING = SCHEMA.addField(changingField());
+
+    /**
+     * When the folder this volume was split off was emptied for good (FolderSplits.keep); null for a volume that was not
+     * split off, that waits for a person's word, or that was kept before this was written down.
+     */
+    public static final DateTimeField SPLIT_KEPT_AT = SCHEMA.addField(
+        DateTimeField.builder().name("split_kept_at").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("split_kept_at"))
+            .build());
+
+    /** THE declaration of the folders left out of a backup, a volume's and a template volume's field alike. */
+    public static @NonNull ListField<String> leftOutField() {
+        return ListField.builder(StringField.builder().name("folder").build()).name("left_out")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_left_out"))
+            .help(HohenheimMicrocopy.HELP.of("volume_left_out")).build();
+    }
+
+    /** THE declaration of the folders whose files do change, a volume's and a template volume's field alike. */
+    public static @NonNull ListField<String> changingField() {
+        return ListField.builder(StringField.builder().name("folder").build()).name("changing")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_changing"))
+            .help(HohenheimMicrocopy.HELP.of("volume_changing")).build();
+    }
+
     /** THE declaration of the never-change-once-written fact, a volume's and a template volume's field alike. */
     public static @NonNull BooleanField writeOnceField() {
         return BooleanField.builder("write_once").defaultValue(false)
@@ -238,7 +272,8 @@ public class InstanceVolumeModel extends Model {
 
     /** Usage observations and the fill facts are bookkeeping; only declaration edits move the reviewed version. */
     public static final OptimisticLockingBehaviour LOCKING = SCHEMA.addBehaviour(
-        OptimisticLockingBehaviour.create().outsideVersion(USED_BYTES, OBSERVED_AT, FILLED_AT, FILL_BEGAN_AT));
+        OptimisticLockingBehaviour.create().outsideVersion(USED_BYTES, OBSERVED_AT, FILLED_AT, FILL_BEGAN_AT,
+            SPLIT_KEPT_AT));
     public static final IntegerField VERSION = LOCKING.versionField();
 
     /** @return this instance's volumes, name-ordered */
@@ -274,5 +309,5 @@ public class InstanceVolumeModel extends Model {
      * so a field the sweep writes every ten minutes must be excepted here or each folder makes a history line.
      */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .except(USED_BYTES, OBSERVED_AT).filedOn(InstanceModel.class, row -> row.get(INSTANCE_ID)));
+        .except(USED_BYTES, OBSERVED_AT, SPLIT_KEPT_AT).filedOn(InstanceModel.class, row -> row.get(INSTANCE_ID)));
 }

@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.backup;
 
+import be.elevenways.hohenheim.server.instance.InsideFolders;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import be.elevenways.hohenheim.server.runtime.IncusDefinitions;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
@@ -517,10 +518,18 @@ public record BackupManifest(int version,
      * @param managed whether Hohenheim alone writes it, absent (false) in a manifest written before the mark
      * @param area    the storage area it lay on, by the name a server carries it under (StorageAreas.carriedName);
      *                absent (null) in a manifest written before 2026-12-17 or of a folder whose owner was on no server
+     * @param inside  the folders inside one whose files never change that are left out or do change, absent (none) in a
+     *                manifest of a folder that names none
      */
     public record VolumeDeclaration(@NonNull String name, @NonNull String containerPath,
                                     @Nullable Long quotaBytes, boolean exclusive, boolean inPlace, boolean managed,
-                                    @Nullable String area) {
+                                    @Nullable String area, @NonNull InsideFolders inside) {
+
+        /** A declaration that names no folder inside it. */
+        public VolumeDeclaration(@NonNull String name, @NonNull String containerPath, @Nullable Long quotaBytes,
+                                 boolean exclusive, boolean inPlace, boolean managed, @Nullable String area) {
+            this(name, containerPath, quotaBytes, exclusive, inPlace, managed, area, InsideFolders.NONE);
+        }
 
         /** A declaration whose files are copied on write. */
         public VolumeDeclaration(@NonNull String name, @NonNull String containerPath, @Nullable Long quotaBytes,
@@ -1327,6 +1336,7 @@ public record BackupManifest(int version,
         if (volume.area() != null) {
             entry.put("area", volume.area());
         }
+        volume.inside().into(entry);
         return entry;
     }
 
@@ -1340,7 +1350,8 @@ public record BackupManifest(int version,
         return new VolumeDeclaration(name, requireText(volume.get("path"), what + " path"),
             volume.get("quota_bytes") instanceof Number quota ? quota.longValue() : null, exclusive,
             Boolean.TRUE.equals(volume.get("in_place")), Boolean.TRUE.equals(volume.get("managed")),
-            volume.get("area") instanceof String area && !area.isBlank() ? area : null);
+            volume.get("area") instanceof String area && !area.isBlank() ? area : null,
+            InsideFolders.from(volume));
     }
 
     /**

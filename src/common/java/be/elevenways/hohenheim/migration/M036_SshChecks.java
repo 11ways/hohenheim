@@ -12,6 +12,9 @@ import java.util.List;
  * What a model finds in what was started after an SSH sign-in (lane hh-trap, 2027-01-01): one row a look, its outcome
  * on the sign-in and on each line, and whether a linked server lets its lines be judged where the copy is.
  *
+ * The folders inside a volume of files that never change that are left out of its backups or do change, and when a split
+ * volume was kept (lane hh-countries, 2027-01-02).
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -59,10 +62,25 @@ public final class M036_SshChecks extends HohenheimMigration {
             table.addIndex("ssh_checks_sign_in_index", List.of("sign_in_id"));
             table.addIndex("ssh_checks_checked_at_index", List.of("checked_at"));
         });
+        for (String volumes : List.of("instance_volumes", "instance_template_volumes")) {
+            builder.alterTable(volumes, table -> {
+                table.addColumn("left_out", ColumnType.JSON, column -> column.nullable(true));
+                table.addColumn("changing", ColumnType.JSON, column -> column.nullable(true));
+            });
+        }
+        builder.alterTable("instance_volumes", table ->
+            table.addColumn("split_kept_at", ColumnType.DATETIME, column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        builder.alterTable("instance_volumes", table -> table.dropColumn("split_kept_at"));
+        for (String volumes : List.of("instance_volumes", "instance_template_volumes")) {
+            builder.alterTable(volumes, table -> {
+                table.dropColumn("changing");
+                table.dropColumn("left_out");
+            });
+        }
         builder.dropTable("ssh_checks");
         builder.alterTable("ssh_recorders", table -> table.dropColumn("may_be_checked"));
         builder.alterTable("ssh_programs", table -> {

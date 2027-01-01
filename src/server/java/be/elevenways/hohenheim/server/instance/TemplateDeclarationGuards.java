@@ -81,6 +81,19 @@ public final class TemplateDeclarationGuards {
         if (row.has(InstanceTemplateVolumeModel.WRITE_ONCE.getName())) draft.set(
                 InstanceTemplateVolumeModel.WRITE_ONCE,
             row.get(InstanceTemplateVolumeModel.WRITE_ONCE));
+        InsideFolders had = stored == null ? InsideFolders.NONE : InsideFolders.ofTemplate(stored);
+        InsideFolders inside = InsideFolders.asked(draft.get(InstanceTemplateVolumeModel.NAME),
+            draft.get(InstanceTemplateVolumeModel.CONTAINER_PATH),
+            Boolean.TRUE.equals(draft.get(InstanceTemplateVolumeModel.WRITE_ONCE)),
+            row.afterWrite(InstanceTemplateVolumeModel.LEFT_OUT, stored),
+            row.afterWrite(InstanceTemplateVolumeModel.CHANGING, stored),
+            had);
+        // Written only where it says something: a save of another setting is no change of these.
+        if (!inside.equals(had) || row.has(InstanceTemplateVolumeModel.LEFT_OUT.getName())
+                || row.has(InstanceTemplateVolumeModel.CHANGING.getName())) {
+            row.set(InstanceTemplateVolumeModel.LEFT_OUT, inside.leftOut());
+            row.set(InstanceTemplateVolumeModel.CHANGING, inside.changing());
+        }
         Integer templateId = draft.get(InstanceTemplateVolumeModel.TEMPLATE_ID);
         if (templateId == null) throw Violations.ofField("template_id", null,
                 HohenheimMicrocopy.VIOLATIONS.of("template_required"));

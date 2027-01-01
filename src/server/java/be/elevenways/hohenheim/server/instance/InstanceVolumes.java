@@ -963,6 +963,15 @@ public final class InstanceVolumes {
             said = HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_not_kept").withArg("read", said);
         } else if (writeOnce(volume)) {
             said = HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_write_once").withArg("read", said);
+            InsideFolders inside = InsideFolders.of(volume);
+            if (!inside.leftOut().isEmpty()) {
+                said = HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_left_out").withArg("read", said)
+                    .withArg("folders", String.join(", ", inside.leftOut()));
+            }
+            if (!inside.changing().isEmpty()) {
+                said = HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_changing").withArg("read", said)
+                    .withArg("folders", String.join(", ", inside.changing()));
+            }
         }
         // Who its folder itself is given to, where its declaration names one; a folder left as made says nothing.
         Owner owner = Owner.of(volume);

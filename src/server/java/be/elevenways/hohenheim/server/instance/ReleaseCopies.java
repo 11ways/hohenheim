@@ -488,7 +488,7 @@ public final class ReleaseCopies {
      * Counts onto each recorded copy of an app what it holds apart from its folders now: the sum of its folder copies'
      * exclusive bytes as their server's quota groups count them, none where one of them is not known.
      */
-    private static void countRoom(int owner) {
+    static void countRoom(int owner) {
         for (Row copy : Models.get(InstanceSnapshotModel.class).find()
                 .where(InstanceSnapshotModel.INSTANCE_ID.eq(owner))
                 .where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true)).all()) {

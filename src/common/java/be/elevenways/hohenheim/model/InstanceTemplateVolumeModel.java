@@ -99,6 +99,12 @@ public class InstanceTemplateVolumeModel extends Model {
     /** Whether the files of each app's folder never change once written. */
     public static final BooleanField WRITE_ONCE = SCHEMA.addField(InstanceVolumeModel.writeOnceField());
 
+    /** The folders inside each app's folder of it that its backups leave empty. */
+    public static final ListField<String> LEFT_OUT = SCHEMA.addField(InstanceVolumeModel.leftOutField());
+
+    /** The folders inside each app's folder of it whose files do change. */
+    public static final ListField<String> CHANGING = SCHEMA.addField(InstanceVolumeModel.changingField());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(

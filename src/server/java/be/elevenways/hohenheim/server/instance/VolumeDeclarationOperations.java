@@ -59,11 +59,13 @@ public final class VolumeDeclarationOperations {
             Declaration input = Objects.requireNonNull(call.input());
             int owner = requireOwner(input.instance_id());
             HohenheimAccess.requireOperationCapability(owner, HohenheimCapabilities.CONFIG);
+            InsideFolders inside = InsideFolders.asked(input, InsideFolders.NONE);
             Row volume = InstanceVolumes.declareOnHost(owner, Objects.requireNonNull(input.name()),
                 Objects.requireNonNull(input.container_path()), VolumeOperations.quotaBytes(input.size_limit_mb()),
                 Boolean.TRUE.equals(input.exclusive()), input.in_place(), null,
                 InstanceVolumes.Owner.declared(input.owner_uid(), input.owner_gid()), input.area(), input.kept(),
                 input.confirm_not_kept(), input.write_once());
+            inside.mark(volume);
             History.event(Models.get(InstanceModel.class), owner, Change.fact(HohenheimActivityAction.VOLUME_DECLARED,
                 Map.of(HohenheimActivityAction.VOLUME_KEY, input.name())));
             return volume.get(InstanceVolumeModel.ID);
@@ -89,14 +91,16 @@ public final class VolumeDeclarationOperations {
                 if (!Objects.equals(volume.get(InstanceVolumeModel.CONTAINER_PATH), input.container_path())) {
                     FolderSplits.requireNone(volume);
                 }
+                InsideFolders inside = InsideFolders.asked(input, InsideFolders.of(volume));
                 // Its folder made or kept with the new size limit and owner at once: a limit is a quota on the folder,
                 // which takes no deploy to reach it (R9 P6), and a host that cannot apply it refuses before the row
                 // changes.
-                InstanceVolumes.declareOnHost(owner, name, Objects.requireNonNull(input.container_path()),
+                Row declared = InstanceVolumes.declareOnHost(owner, name, Objects.requireNonNull(input.container_path()),
                     VolumeOperations.quotaBytes(input.size_limit_mb()), Boolean.TRUE.equals(input.exclusive()),
                     input.in_place(), call.expectedVersion(),
                     InstanceVolumes.Owner.declared(input.owner_uid(), input.owner_gid()), input.area(), input.kept(),
                     input.confirm_not_kept(), input.write_once());
+                inside.mark(declared);
                 History.event(Models.get(InstanceModel.class), owner, Change.fact(
                     HohenheimActivityAction.VOLUME_REDECLARED, Map.of(HohenheimActivityAction.VOLUME_KEY, name)));
                 return null;
@@ -134,6 +138,7 @@ public final class VolumeDeclarationOperations {
                     call.subject().get(InstanceVolumeModel.INSTANCE_ID)));
                 DeployFailure.inRun(call, app, () -> call.reportStepDone(FolderSplits.split(call.subject(),
                     Objects.requireNonNull(choice.folder()), Objects.requireNonNull(choice.name()), choice.area(),
+                    choice.left_out(), choice.changing(),
                     InstanceOperationHandlers.triggerOf(call.surface()))));
                 return null;
             });
@@ -158,6 +163,16 @@ public final class VolumeDeclarationOperations {
                 DeployFailure.inRun(call, app, () -> call.reportStepDone(FolderSplits.undo(call.subject(),
                     Objects.requireNonNull(call.input()).drop_changed(),
                     InstanceOperationHandlers.triggerOf(call.surface()))));
+                return null;
+            });
+        OperationHandlers.attach(VolumeOperations.DROP_SPLIT_COPIES)
+            .authorize((row, input, access) -> ownerRefusal(access, row.get(InstanceVolumeModel.INSTANCE_ID),
+                OWNER_CAPABILITY))
+            .applies(row -> SplitCopies.of(row) != null)
+            .handle(call -> {
+                Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(
+                    call.subject().get(InstanceVolumeModel.INSTANCE_ID)));
+                DeployFailure.inRun(call, app, () -> call.reportStepDone(SplitCopies.drop(call.subject())));
                 return null;
             });
         // A volume's list row and read say whose it is and where it is mounted, its use against its size limit or
@@ -248,7 +263,8 @@ public final class VolumeDeclarationOperations {
             VolumeOperations.quotaMegabytes(row.get(InstanceVolumeModel.QUOTA_BYTES)),
             row.get(InstanceVolumeModel.EXCLUSIVE), row.get(InstanceVolumeModel.IN_PLACE),
             row.get(InstanceVolumeModel.OWNER_UID), row.get(InstanceVolumeModel.OWNER_GID), null,
-            InstanceVolumes.kept(row), false, InstanceVolumes.writeOnce(row));
+            InstanceVolumes.kept(row), false, InstanceVolumes.writeOnce(row), InsideFolders.of(row).leftOut(),
+            InsideFolders.of(row).changing());
     }
 
     /**
