@@ -1320,17 +1320,6 @@
         }
     }
 
-    .hh-game-action button {
-        all: unset;
-        display: block;
-        inline-size: 100%;
-        cursor: pointer;
-    }
-
-    .hh-game-action-destructive {
-        color: var(--pl-color-destructive-text);
-    }
-
     // A template's Game page tab (template-game-page.hwk): its lead with Export, then how it asks beside its facts.
     .hh-game-page-lead {
         display: flex;

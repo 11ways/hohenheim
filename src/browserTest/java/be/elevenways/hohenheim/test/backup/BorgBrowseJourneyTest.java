@@ -239,7 +239,7 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
             assertThat(menu).as("step 6: THE ASSERTION, no whole backup's restore words under a path's entries")
                 .doesNotContain("Restores the backup", "Takes a fresh backup of the backup's app");
             shootColours("4e-menu");
-            page.locator("button.cms-menu-action:visible:has-text('Restore as a copy')").click();
+            page.locator(".cms-menu-action:visible:has-text('Restore as a copy')").click();
             page.locator("[data-cms-confirm-ok]").waitFor();
             assertThat(page.content()).as("step 6: the copy's dialog names sub and where it goes")
                 .contains("Restore sub as a copy", "From the backup of ", "/data/data/sub-",
@@ -268,7 +268,7 @@ class BorgBrowseJourneyTest extends HohenheimTestBase {
             navigateToApp(files(backupId, "/data/data"));
             waitForHydration();
             page.locator("[data-hh-backup-file='sub'] pl-dropdown-menu-trigger pl-button").click();
-            page.locator("button.cms-menu-action:visible:has-text('Restore this here')").click();
+            page.locator(".cms-menu-action:visible:has-text('Restore this here')").click();
             page.locator("[data-cms-confirm-ok]").waitFor();
             assertThat(page.content()).as("step 7: the dialog says the fresh backup first and the kept name")
                 .contains("Restore sub here", "First a fresh backup of ", "sub-before-",

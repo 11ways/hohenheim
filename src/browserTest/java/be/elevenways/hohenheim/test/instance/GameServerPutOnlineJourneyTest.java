@@ -88,6 +88,7 @@ import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.browser.BoundedAssertions;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -2221,7 +2222,22 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                             .evaluateAll("forms => forms.map(f => f.dataset.gameAction + '=' + f.player.value)")))
                         .as("step 2b: an online row's menu opened offers Kick for its player")
                         .contains("kick=skerit");
-                    page.keyboard().press("Escape");
+                    // Each row is the submit of its own form and says its name itself: Ban asks first and Cancel sends
+                    // nothing, Kick asks nothing and is sent once.
+                    String ban = "form[data-game-action=\"ban\"] pl-dropdown-menu-item:visible";
+                    BoundedAssertions.assertThat(page.locator(ban + " > button[role=menuitem]"))
+                        .hasAccessibleName("Ban");
+                    page.locator(ban).click();
+                    page.waitForSelector(".pl-alertdialog-modal[data-open]");
+                    page.locator("pl-button[data-cms-confirm-cancel]").click();
+                    page.waitForCondition(() -> page.locator(".pl-alertdialog-modal[data-open]").count() == 0);
+                    page.locator("button[aria-label=\"What to do with skerit\"]").first().click();
+                    waitForNavigationRendered(() ->
+                        page.locator("form[data-game-action=\"kick\"] pl-dropdown-menu-item:visible").click());
+                    Poll.until("step 2b: Kick's line was sent", Duration.ofSeconds(10), () ->
+                        server.commands().contains("kick skerit"));
+                    assertThat(server.commands()).as("step 2b: THE ASSERTION, Kick sent once and the cancelled Ban never")
+                        .containsOnlyOnce("kick skerit").doesNotContain("ban skerit");
 
                     // 2c. A press of the switch sends the package's line turning the whitelist off, by RCON, as the
                     //     game action every other row action posts.

@@ -416,7 +416,7 @@ class DnsListEditingTest extends HohenheimTestBase {
             page.locator(row + " .cms-row-action-more pl-dropdown-menu-trigger")
                 .first().evaluate("el => el.click()");
             String popup = "he-bottom .pl-dropdown-menu-content__popup:visible ";
-            String deleteItem = popup + "button.cms-menu-action"
+            String deleteItem = popup + ".cms-menu-action"
                 + "[formaction^='/admin/dns-records/invoke/hohenheim.delete_dns_record?ids=" + second + "']";
             page.waitForSelector(deleteItem);
             click(deleteItem);
@@ -463,8 +463,8 @@ class DnsListEditingTest extends HohenheimTestBase {
         // 2. That menu carries BOTH: the Edit link and the overflow's dyndns mint as a submitter associated with THIS
         //    page's form.
         String popup = "he-bottom .pl-dropdown-menu-content__popup:visible ";
-        String menuEdit = popup + "a.cms-menu-action[data-action-id='zenit:edit']";
-        String menuMint = popup + "button.cms-menu-action"
+        String menuEdit = popup + ".cms-menu-action[data-action-id='zenit:edit']";
+        String menuMint = popup + ".cms-menu-action"
             + "[formaction^='/admin/dns-records/invoke/hohenheim.dyndns_token?ids=" + recordId + "']";
         page.locator(row + ".cms-row-action-more pl-dropdown-menu-trigger")
             .first().evaluate("el => el.click()");

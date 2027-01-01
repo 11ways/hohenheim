@@ -160,7 +160,7 @@ class AccessRuleEditorTest extends HohenheimTestBase {
         int first = siblings.get(0).get(AccessRuleModel.ID);
         String firstRow = ".hh-rule-row[data-rule-id='" + first + "'] ";
         String trigger = firstRow + "cms-group-row-menu pl-dropdown-menu-trigger pl-button";
-        String menu = "he-bottom .pl-dropdown-menu-content__popup:visible button.cms-menu-action";
+        String menu = "he-bottom .pl-dropdown-menu-content__popup:visible .cms-menu-action";
         String moveDown = menu + "[data-action-id*='move_down']";
         String delete = menu + "[data-action-id*='delete']";
         assertThat(page.locator(firstRow + "pl-button[data-action-id*='move_']").count())

@@ -47,25 +47,23 @@
             </pl-dropdown-menu-trigger>
             <pl-dropdown-menu-content align="end">
                 {% each menu{:}.actions as action %}
-                <pl-dropdown-menu-item>
-                    {% if action.confirm %}
-                    <form use:Zenit.form={% menu{:}.target %} class="hh-game-action" data-game-action={% action.name %}
-                          use:CmsConfirm.destructive={% t("game_action_confirm", action: action.label, player: player{:}) %}>
-                        <input type="hidden" name={% menu{:}.returnParam %} value={% menu{:}.returnUrl %}>
-                        <input type="hidden" name="action" value={% action.name %}>
-                        <input type="hidden" name="player" value={% player{:} %}>
-                        <button type="submit" class="hh-game-action-destructive">{{ action.label }}</button>
-                    </form>
-                    {% else %}
-                    <form use:Zenit.form={% menu{:}.target %} class="hh-game-action" data-game-action={% action.name %}>
-                        <input type="hidden" name={% menu{:}.returnParam %} value={% menu{:}.returnUrl %}>
-                        <input type="hidden" name={% menu{:}.confirmParam %} value={% menu{:}.confirmProof %}>
-                        <input type="hidden" name="action" value={% action.name %}>
-                        <input type="hidden" name="player" value={% player{:} %}>
-                        <button type="submit">{{ action.label }}</button>
-                    </form>
-                    {% /if %}
-                </pl-dropdown-menu-item>
+                {% if action.confirm %}
+                <form role="none" use:Zenit.form={% menu{:}.target %} class="hh-game-action" data-game-action={% action.name %}
+                      use:CmsConfirm.destructive={% t("game_action_confirm", action: action.label, player: player{:}) %}>
+                    <input type="hidden" name={% menu{:}.returnParam %} value={% menu{:}.returnUrl %}>
+                    <input type="hidden" name="action" value={% action.name %}>
+                    <input type="hidden" name="player" value={% player{:} %}>
+                    <pl-dropdown-menu-item type="submit" variant="destructive" label={% action.label %}></pl-dropdown-menu-item>
+                </form>
+                {% else %}
+                <form role="none" use:Zenit.form={% menu{:}.target %} class="hh-game-action" data-game-action={% action.name %}>
+                    <input type="hidden" name={% menu{:}.returnParam %} value={% menu{:}.returnUrl %}>
+                    <input type="hidden" name={% menu{:}.confirmParam %} value={% menu{:}.confirmProof %}>
+                    <input type="hidden" name="action" value={% action.name %}>
+                    <input type="hidden" name="player" value={% player{:} %}>
+                    <pl-dropdown-menu-item type="submit" label={% action.label %}></pl-dropdown-menu-item>
+                </form>
+                {% /if %}
                 {% /each %}
             </pl-dropdown-menu-content>
         </pl-dropdown-menu>
