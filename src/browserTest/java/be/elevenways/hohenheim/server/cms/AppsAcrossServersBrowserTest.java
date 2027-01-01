@@ -35,6 +35,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.site.SiteHostnamesCell;
 import be.elevenways.hohenheim.site.SiteTls;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.auth.AuthEndpoints;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
@@ -213,6 +214,28 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
                     + " - parseFloat(getComputedStyle(row.querySelector('pl-table-cell[data-column=made_from]'))"
                     + ".paddingRight)")).doubleValue()).as("step 4a: THE ASSERTION -- the button's room to the edge")
                     .isBetween(-1.5, 1.5);
+                // 4aa. On the list of instances every row has a menu beside its buttons, and each opens whole where the
+                //      window has room for it, though the other rows end in submit buttons of their own.
+                page.setViewportSize(1440, 1600);
+                navigateToApp("/admin/" + HohenheimSlugs.INSTANCES);
+                waitForHydration();
+                Locator menus = rows.locator(".cms-row-action-more pl-dropdown-menu-trigger");
+                assertThat(menus.count()).as("step 4aa: rows with a menu").isGreaterThan(1);
+                for (int at = 0; at < menus.count(); at++) {
+                    menus.nth(at).click();
+                    Locator menu = page.locator(".pl-dropdown-menu-content__popup:visible");
+                    BoundedAssertions.assertThat(menu.locator(".cms-menu-action").first()).isVisible();
+                    waitForReactiveIdle();
+                    page.screenshot(new Page.ScreenshotOptions().setPath(OUT.resolve("apps-row-menu-" + at + ".png")));
+                    assertThat(((Number) menu.evaluate("menu => Math.max(...[menu, ...menu.querySelectorAll('*')]"
+                        + ".filter(part => ['auto', 'scroll'].includes(getComputedStyle(part).overflowY))"
+                        + ".map(part => part.scrollHeight - part.clientHeight), 0)")).intValue())
+                        .as("step 4aa: THE ASSERTION -- nothing of menu %d is scrolled out of sight", at)
+                        .isLessThanOrEqualTo(1);
+                    page.keyboard().press("Escape");
+                    BoundedAssertions.assertThat(menu).hasCount(0);
+                }
+                page.setViewportSize(1440, 900);
             } finally {
                 HardDeletes.row(Models.get(SiteModel.class), shopSite);
                 Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(shop.get(InstanceModel.ID))).delete();
@@ -260,7 +283,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             String held = page.locator("body").textContent();
             assertThat(held).as("step 6: Kuifje's workload by its told facts").contains("kuifje-api")
                 .contains("Kuifje").contains("kuifje").contains("Restart")
-                .contains("History and Access wait").doesNotContain("Console, logs, files");
+                .contains("and History wait").doesNotContain("Access wait").doesNotContain("Console, logs, files");
             //    Who reaches it, as board FO119 draws it: the path its site protects by the list Kuifje keeps (its one
             //    network rule, as Kuifje keeps it), and everything else open to anyone; no door to this server's pages.
             String main = page.locator("main").innerText();
@@ -272,7 +295,8 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             assertThat(main).as("step 6: the kept disk, volume, database and backup").contains("Volume uploads")
                 .contains("kuifje-api-db (").contains("Last one");
             //    Its tabs: the overview, the live Stats Kuifje streams, and the Variables, Volumes, Databases,
-            //    Backups and Provisioning Kuifje keeps of it, and the Move tab, which says a move between Kuifje's hosts is made on
+            //    Backups and Provisioning Kuifje keeps of it, Access, since who may do what with it is said here, and
+            //    the Move tab, which says a move between Kuifje's hosts is made on
             //    Kuifje's own panel and offers the move to another server (InstanceMigratePage.servesHeld); no tab that
             //    shows what only runs on Kuifje (deploys, console, files, history).
             Object linked = page.locator("a[href*='" + heldWorkloadPage + "/page/']").evaluateAll(
@@ -282,7 +306,8 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             assertThat(((List<?>) linked).stream().map(String::valueOf).toList())
                 .as("step 6: the served tabs and no other").containsExactlyInAnyOrder(RecordOverview.SLUG,
                     HohenheimSlugs.Tab.STATS, HohenheimSlugs.Tab.VARIABLES, HohenheimSlugs.Tab.VOLUMES, HohenheimSlugs.Tab.DATABASES,
-                    HohenheimSlugs.Tab.BACKUPS, HohenheimSlugs.Tab.PROVISIONING, HohenheimSlugs.Tab.MIGRATE);
+                    HohenheimSlugs.Tab.BACKUPS, HohenheimSlugs.Tab.PROVISIONING, HohenheimSlugs.Tab.MIGRATE,
+                    AuthEndpoints.RECORD_ACCESS_SLUG);
             shots("held-app-page");
             assertThat(page.navigate(baseUrl() + heldWorkloadPage + "/page/" + HohenheimSlugs.Tab.CONSOLE).status())
                 .as("step 6: a tab of what runs on Kuifje is not served").isEqualTo(404);
@@ -438,7 +463,7 @@ class AppsAcrossServersBrowserTest extends HohenheimTestBase {
             waitForHydration();
             assertThat(page.locator("main").innerText()).as("step 6: the site's waiting tabs, named from its tabs")
                 .contains("Protection, Traffic, Access log, "
-                    + TenantConduits.operator().text(CmsMicrocopy.of("revisions")) + ", History and Access wait")
+                    + TenantConduits.operator().text(CmsMicrocopy.of("revisions")) + " and History wait")
                 .doesNotContain("Console");
             //    A linked server's stack opens the page this server's stacks open, on its Overview: what Kuifje told,
             //    and the Deploy Kuifje tells it offers.

@@ -20,6 +20,7 @@ import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.data.DataItem;
 import be.elevenways.zenit.common.data.RecordSource;
+import be.elevenways.zenit.common.orm.RecordRef;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.widget.common.data.WidgetItem;
@@ -214,20 +215,15 @@ public final class AdminActivityResource {
      *
      * AIDEV-NOTE: the admin-panel walk (AdminRecordLinks): this list lives in /admin, so the record links into /admin
      * -- never into the /manage narrowing of the same model, which the panel-aware walk would fall back to. The record
-     * is the framework's (ActivityAdmin.recordTarget): the action's subject, else its one change's record, since only
-     * an operation stamps a subject and a plain save is no less a record's action.
+     * is the framework's (ActivityAdmin.linkedRecord), never one that is stored no more.
      */
     private static @Nullable Object cell(@NonNull Row action, @NonNull HistoryEntry entry, @NonNull ColumnSpec column,
                                          @NonNull AccessContext reader) {
         String name = column.name();
         if (column.source() == null && ActivityAdmin.SUMMARY_COLUMN.equals(name)) {
-            String model = action.get(ActionModel.SUBJECT_MODEL);
-            String record = action.get(ActionModel.SUBJECT_ID);
-            if ((model == null || record == null) && entry.changes().size() == 1) {
-                model = entry.changes().get(0).model().toString();
-                record = entry.changes().get(0).recordId();
-            }
-            return ActivityAdmin.sentenceCell(entry, reader, AdminRecordLinks.detailForToken(model, record));
+            RecordRef record = ActivityAdmin.linkedRecord(entry, reader);
+            return ActivityAdmin.sentenceCell(entry, reader,
+                record == null ? null : AdminRecordLinks.detail(record.model(), record.recordId()));
         }
         if (ActionModel.SUBJECT_MODEL.getName().equals(name)) {
             String model = action.get(ActionModel.SUBJECT_MODEL);

@@ -286,7 +286,7 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
 
     /** Where {@link #VISITOR_LIMITS} start in the make form of each kind of address that has them. */
     private static final Map<String, Integer> VISITOR_LIMITS_AT = Map.of("hohenheim:address", 14,
-        "hohenheim:dev_namespace", 1, "hohenheim:instance", 7, "hohenheim:static", 12);
+        "hohenheim:dev_namespace", 1, "hohenheim:instance", 7, "hohenheim:static", 14);
 
     /**
      * The settings other waves added to the template forms' kinds, by variant: guest options, pools, imports, the
@@ -314,7 +314,7 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
             "folder_allowed_mb at=45" + NUMBER, "folder_largest_mb at=46" + NUMBER, "shm_size_mb at=47" + NUMBER,
             "process_limit at=48" + NUMBER,
             "backup_while_running at=49" + SWITCH),
-        "hohenheim:database_container", List.of("connection_limit at=8" + NUMBER),
+        "hohenheim:database_container", List.of("connection_limit at=8" + NUMBER, "cache_mb at=9" + NUMBER),
         "hohenheim:release", List.of("shm_size_mb at=14" + NUMBER, "process_limit at=15" + NUMBER),
         "hohenheim:docker_container", List.of("swap_limit_mb at=18" + NUMBER, "start_order at=19" + NUMBER,
             "start_wait_seconds at=20" + DURATION, "capabilities at=21 kind=zenitforms:form/array input=text"
@@ -370,7 +370,8 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
      * image origin the guest-option, pool, import and capability waves gave the machine kinds' template forms.
      * Changed controls no addition declares are edited in place in the stored set: the stack service kind's
      * capabilities (chips over the allow-list, CapabilitiesField), every boolean drawn as a switch since zenit-forms
-     * made that the default, the kind choice that gained the VPN's way in, and that kind's own controls. A control that
+     * made that the default, the kind choice that gained the VPN's way in and the place other computers back up to,
+     * and those two kinds' own controls. A control that
      * left a form is struck from the stored set in place, its later siblings one position up: the release kind's
      * recorded facts (built_image_id, image_ref, source_fingerprint) are its read, in no form. The test kind
      * FakeDeviceDaemon.Kind once leaked into the kind choice here; it is package-private again, so no declaration
@@ -406,17 +407,30 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
                     + " relation=false"));
             }
         }
-        // An address of its own moves to another server, as an app does: its Move tab before Versions.
+        // An address of its own moves to another server, as an app does: its Move tab before Versions. And its own
+        // files are backed up: a Backups tab after the hostnames, which a record shows once it has own files.
         String sites = ADMIN + "." + SITES + ".operator";
-        Map.of(sites, 8, sites + ".sel", 8, sites + ".trash", 8, sites + ".site", 6, sites + ".disabled", 6,
-                sites + ".trash.trashed.sel", 6).forEach((site, at) -> stored.addedTab(site,
-            SurfaceFact.parse("tab migrate at=" + at + " landing=false view=false")));
+        for (String site : List.of(sites, sites + ".sel", sites + ".trash")) {
+            stored.addedTab(site, SurfaceFact.parse("tab backups at=3 landing=false view=false"))
+                .addedTab(site, SurfaceFact.parse("tab migrate at=9 landing=false view=false"));
+        }
+        for (String site : List.of(sites + ".site", sites + ".disabled", sites + ".trash.trashed.sel")) {
+            stored.addedTab(site, SurfaceFact.parse("tab migrate at=6 landing=false view=false"));
+        }
         // An address limits what one visitor asks of it: five settings of every kind that answers requests.
         String trashed = sites + ".trash.trashed.sel";
         for (String form : List.of(sites, sites + ".sel", sites + ".trash", sites + ".site", sites + ".disabled",
                 trashed)) {
             boolean edited = List.of(sites + ".site", sites + ".disabled", trashed).contains(form);
             for (String view : edited ? List.of("CREATE", "EDIT") : List.of("CREATE")) {
+                // Where a static address's own files are backed up to, before its folder.
+                String backups = "control " + view + "%20settings[hohenheim:static]/settings.";
+                String writable = " readonly=" + (view.equals("EDIT") && form.equals(trashed));
+                stored.addedControl(form, SurfaceFact.parse(backups + "backup_storage at=3 kind=zenitforms:form/select"
+                        + " input=text required=false" + writable + " options=hohenheim-site-files"
+                        + " binding=searchable:false,clearable:true,presentation:DEFAULT"))
+                    .addedControl(form, SurfaceFact.parse(backups + "backup_not_needed at=4"
+                        + SWITCH.replace(" readonly=false", writable)));
                 VISITOR_LIMITS_AT.forEach((kind, from) -> {
                     // The edit form of a kind with fields of its own before them has one field more there.
                     int first = view.equals("EDIT") && from > 1 ? from + 1 : from;

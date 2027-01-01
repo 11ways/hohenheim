@@ -138,16 +138,15 @@ column reinstall_policy at=5 shown=true hidden=false sortable=false filterable=f
 column approved_at at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column source at=7 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 filter name at=0 kind=leaf:variable%3Dname,key%3Dfilter.name,operators%3Dprotoblast:contains,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/text%2525252Cfilter.name%2525252Cprotoblast:text%2525252CTEXT%2525252C%25252525-%2525252Cfalse%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.name%3D%252525- facet=false param=filter.name
-filter kind at=1 kind=leaf:variable%3Dkind,key%3Dfilter.kind,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.kind%2525252Cprotoblast:text%2525252CENUM%2525252Chohenheim:database_container%252525252Chohenheim:release%252525252Chohenheim:application%252525252Chohenheim:docker_container%252525252Chohenheim:static_site%252525252Chohenheim:system_container%252525252Chohenheim:vm%252525252Chohenheim:workspace%252525252Chohenheim:stack_service%252525252Chohenheim:vpn_way_in%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.kind%3D%252525- facet=true param=filter.kind
+filter kind at=1 kind=leaf:variable%3Dkind,key%3Dfilter.kind,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.kind%2525252Cprotoblast:text%2525252CENUM%2525252Chohenheim:computer_backups%252525252Chohenheim:database_container%252525252Chohenheim:release%252525252Chohenheim:application%252525252Chohenheim:docker_container%252525252Chohenheim:static_site%252525252Chohenheim:system_container%252525252Chohenheim:vm%252525252Chohenheim:workspace%252525252Chohenheim:stack_service%252525252Chohenheim:vpn_way_in%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.kind%3D%252525- facet=true param=filter.kind
 link hohenheim:instance_templates_import at=0 lead=false target=/{panel}/instance-templates-import
 tab contents at=0 landing=false view=false
 tab game-page at=1 landing=false view=false
 tab history at=2 landing=false view=false
-tab access at=3 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20description at=1 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
-control CREATE%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
+control CREATE%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:computer_backups,hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:computer_backups%252Chohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
 control CREATE%20version at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20install_image at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20install_script at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
@@ -157,6 +156,13 @@ control CREATE%20readiness_kind at=9 kind=zenitforms:form/select input=select re
 control CREATE%20readiness_line at=10 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20readiness_target at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20stop_command at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.size_limit_gb at=0 kind=zenitforms:control/number input=number required=true readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.presence at=1 kind=zenitforms:form/select input=select required=false readonly=false options=often_off,usually_on binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:computer_backups]/settings.scope at=2 kind=zenitforms:form/select input=select required=false readonly=false options=home,whole,folders binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:computer_backups]/settings.folders at=3 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_daily at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_weekly at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_monthly at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.engine at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.image at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.ephemeral at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
@@ -535,7 +541,7 @@ column reinstall_policy at=5 shown=true hidden=false sortable=false filterable=f
 column approved_at at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column source at=7 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 filter name at=0 kind=leaf:variable%3Dname,key%3Dfilter.name,operators%3Dprotoblast:contains,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/text%2525252Cfilter.name%2525252Cprotoblast:text%2525252CTEXT%2525252C%25252525-%2525252Cfalse%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.name%3D%252525- facet=false param=filter.name
-filter kind at=1 kind=leaf:variable%3Dkind,key%3Dfilter.kind,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.kind%2525252Cprotoblast:text%2525252CENUM%2525252Chohenheim:database_container%252525252Chohenheim:release%252525252Chohenheim:application%252525252Chohenheim:docker_container%252525252Chohenheim:static_site%252525252Chohenheim:system_container%252525252Chohenheim:vm%252525252Chohenheim:workspace%252525252Chohenheim:stack_service%252525252Chohenheim:vpn_way_in%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.kind%3D%252525- facet=true param=filter.kind
+filter kind at=1 kind=leaf:variable%3Dkind,key%3Dfilter.kind,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.kind%2525252Cprotoblast:text%2525252CENUM%2525252Chohenheim:computer_backups%252525252Chohenheim:database_container%252525252Chohenheim:release%252525252Chohenheim:application%252525252Chohenheim:docker_container%252525252Chohenheim:static_site%252525252Chohenheim:system_container%252525252Chohenheim:vm%252525252Chohenheim:workspace%252525252Chohenheim:stack_service%252525252Chohenheim:vpn_way_in%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.kind%3D%252525- facet=true param=filter.kind
 link hohenheim:instance_templates_import at=0 lead=false target=/{panel}/instance-templates-import
 row hohenheim:template_create_instance at=0 verb=link band=inline style=DEFAULT disabled= confirm= target=/{panel}/put-online?template%3D{approved_template}
 row zenit:edit at=1 verb=link band=overflow style=DEFAULT disabled= confirm= target=/{panel}/{entry}/{record}
@@ -547,8 +553,8 @@ tab contents at=0 landing=false view=false
 tab history at=1 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20description at=1 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
-control CREATE%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
+control CREATE%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:computer_backups,hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:computer_backups%252Chohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
 control CREATE%20version at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20install_image at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20install_script at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
@@ -558,6 +564,13 @@ control CREATE%20readiness_kind at=9 kind=zenitforms:form/select input=select re
 control CREATE%20readiness_line at=10 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20readiness_target at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20stop_command at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.size_limit_gb at=0 kind=zenitforms:control/number input=number required=true readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.presence at=1 kind=zenitforms:form/select input=select required=false readonly=false options=often_off,usually_on binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:computer_backups]/settings.scope at=2 kind=zenitforms:form/select input=select required=false readonly=false options=home,whole,folders binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:computer_backups]/settings.folders at=3 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_daily at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_weekly at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_monthly at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.engine at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.image at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.ephemeral at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
@@ -710,8 +723,8 @@ control CREATE%20settings[hohenheim:stack_service]/settings.service_name at=15 k
 control CREATE%20settings[hohenheim:stack_service]/settings.stack_id at=16 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control EDIT%20description at=1 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
-control EDIT%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
-control EDIT%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
+control EDIT%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:computer_backups,hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:computer_backups%252Chohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
 control EDIT%20version at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20install_image at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20install_script at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
@@ -721,6 +734,13 @@ control EDIT%20readiness_kind at=9 kind=zenitforms:form/select input=select requ
 control EDIT%20readiness_line at=10 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20readiness_target at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20stop_command at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:computer_backups]/settings.size_limit_gb at=0 kind=zenitforms:control/number input=number required=true readonly=false options= binding=
+control EDIT%20settings[hohenheim:computer_backups]/settings.presence at=1 kind=zenitforms:form/select input=select required=false readonly=false options=often_off,usually_on binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20settings[hohenheim:computer_backups]/settings.scope at=2 kind=zenitforms:form/select input=select required=false readonly=false options=home,whole,folders binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20settings[hohenheim:computer_backups]/settings.folders at=3 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:computer_backups]/settings.keep_daily at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:computer_backups]/settings.keep_weekly at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:computer_backups]/settings.keep_monthly at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:database_container]/settings.engine at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:database_container]/settings.image at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:database_container]/settings.ephemeral at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
@@ -888,7 +908,7 @@ column reinstall_policy at=5 shown=true hidden=false sortable=false filterable=f
 column approved_at at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column source at=7 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 filter name at=0 kind=leaf:variable%3Dname,key%3Dfilter.name,operators%3Dprotoblast:contains,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/text%2525252Cfilter.name%2525252Cprotoblast:text%2525252CTEXT%2525252C%25252525-%2525252Cfalse%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.name%3D%252525- facet=false param=filter.name
-filter kind at=1 kind=leaf:variable%3Dkind,key%3Dfilter.kind,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.kind%2525252Cprotoblast:text%2525252CENUM%2525252Chohenheim:database_container%252525252Chohenheim:release%252525252Chohenheim:application%252525252Chohenheim:docker_container%252525252Chohenheim:static_site%252525252Chohenheim:system_container%252525252Chohenheim:vm%252525252Chohenheim:workspace%252525252Chohenheim:stack_service%252525252Chohenheim:vpn_way_in%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.kind%3D%252525- facet=true param=filter.kind
+filter kind at=1 kind=leaf:variable%3Dkind,key%3Dfilter.kind,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.kind%2525252Cprotoblast:text%2525252CENUM%2525252Chohenheim:computer_backups%252525252Chohenheim:database_container%252525252Chohenheim:release%252525252Chohenheim:application%252525252Chohenheim:docker_container%252525252Chohenheim:static_site%252525252Chohenheim:system_container%252525252Chohenheim:vm%252525252Chohenheim:workspace%252525252Chohenheim:stack_service%252525252Chohenheim:vpn_way_in%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.kind%3D%252525- facet=true param=filter.kind
 link hohenheim:instance_templates_import at=0 lead=false target=/{panel}/instance-templates-import
 row hohenheim:template_create_instance at=0 verb=link band=inline style=DEFAULT disabled= confirm= target=/{panel}/put-online?template%3D{unapproved_template}
 row zenit:edit at=1 verb=link band=overflow style=DEFAULT disabled= confirm= target=/{panel}/{entry}/{record}
@@ -900,8 +920,8 @@ tab contents at=0 landing=false view=false
 tab history at=1 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20description at=1 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
-control CREATE%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
+control CREATE%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:computer_backups,hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:computer_backups%252Chohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
 control CREATE%20version at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20install_image at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20install_script at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
@@ -911,6 +931,13 @@ control CREATE%20readiness_kind at=9 kind=zenitforms:form/select input=select re
 control CREATE%20readiness_line at=10 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20readiness_target at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20stop_command at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.size_limit_gb at=0 kind=zenitforms:control/number input=number required=true readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.presence at=1 kind=zenitforms:form/select input=select required=false readonly=false options=often_off,usually_on binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:computer_backups]/settings.scope at=2 kind=zenitforms:form/select input=select required=false readonly=false options=home,whole,folders binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:computer_backups]/settings.folders at=3 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_daily at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_weekly at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_monthly at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.engine at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.image at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.ephemeral at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
@@ -1063,8 +1090,8 @@ control CREATE%20settings[hohenheim:stack_service]/settings.service_name at=15 k
 control CREATE%20settings[hohenheim:stack_service]/settings.stack_id at=16 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control EDIT%20description at=1 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
-control EDIT%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
-control EDIT%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
+control EDIT%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:computer_backups,hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:computer_backups%252Chohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
 control EDIT%20version at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20install_image at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20install_script at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
@@ -1074,6 +1101,13 @@ control EDIT%20readiness_kind at=9 kind=zenitforms:form/select input=select requ
 control EDIT%20readiness_line at=10 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20readiness_target at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20stop_command at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:computer_backups]/settings.size_limit_gb at=0 kind=zenitforms:control/number input=number required=true readonly=false options= binding=
+control EDIT%20settings[hohenheim:computer_backups]/settings.presence at=1 kind=zenitforms:form/select input=select required=false readonly=false options=often_off,usually_on binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20settings[hohenheim:computer_backups]/settings.scope at=2 kind=zenitforms:form/select input=select required=false readonly=false options=home,whole,folders binding=searchable:false,clearable:true,presentation:DEFAULT
+control EDIT%20settings[hohenheim:computer_backups]/settings.folders at=3 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:computer_backups]/settings.keep_daily at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:computer_backups]/settings.keep_weekly at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:computer_backups]/settings.keep_monthly at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:database_container]/settings.engine at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:database_container]/settings.image at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:database_container]/settings.ephemeral at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
@@ -1826,16 +1860,15 @@ column reinstall_policy at=5 shown=true hidden=false sortable=false filterable=f
 column approved_at at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column source at=7 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 filter name at=0 kind=leaf:variable%3Dname,key%3Dfilter.name,operators%3Dprotoblast:contains,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/text%2525252Cfilter.name%2525252Cprotoblast:text%2525252CTEXT%2525252C%25252525-%2525252Cfalse%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.name%3D%252525- facet=false param=filter.name
-filter kind at=1 kind=leaf:variable%3Dkind,key%3Dfilter.kind,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.kind%2525252Cprotoblast:text%2525252CENUM%2525252Chohenheim:database_container%252525252Chohenheim:release%252525252Chohenheim:application%252525252Chohenheim:docker_container%252525252Chohenheim:static_site%252525252Chohenheim:system_container%252525252Chohenheim:vm%252525252Chohenheim:workspace%252525252Chohenheim:stack_service%252525252Chohenheim:vpn_way_in%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.kind%3D%252525- facet=true param=filter.kind
+filter kind at=1 kind=leaf:variable%3Dkind,key%3Dfilter.kind,operators%3Dprotoblast:equals,controls%3Dreadings%3D%25252Cbound%3Dfalse%25252Ccontrol%3Dzenitforms:rule-value/choice%2525252Cfilter.kind%2525252Cprotoblast:text%2525252CENUM%2525252Chohenheim:computer_backups%252525252Chohenheim:database_container%252525252Chohenheim:release%252525252Chohenheim:application%252525252Chohenheim:docker_container%252525252Chohenheim:static_site%252525252Chohenheim:system_container%252525252Chohenheim:vm%252525252Chohenheim:workspace%252525252Chohenheim:stack_service%252525252Chohenheim:vpn_way_in%2525252Ctrue%2525252C%25252525-%2525252C-1%2525252Cfalse%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%252525250%2525252C%25252525-,chooses%3Dfalse,defaultType%3Dabsent,default%3Dfilter.kind%3D%252525- facet=true param=filter.kind
 link hohenheim:instance_templates_import at=0 lead=false target=/{panel}/instance-templates-import
 tab contents at=0 landing=false view=false
 tab game-page at=1 landing=false view=false
 tab history at=2 landing=false view=false
-tab access at=3 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20description at=1 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
-control CREATE%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
+control CREATE%20kind at=2 kind=zenitforms:form/select input=select required=false readonly=false options=hohenheim:computer_backups,hohenheim:application,hohenheim:docker_container,hohenheim:static_site,hohenheim:system_container,hohenheim:vm,hohenheim:workspace binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:kind,sibling:kind,variants:hohenheim:computer_backups%252Chohenheim:database_container%252Chohenheim:release%252Chohenheim:application%252Chohenheim:docker_container%252Chohenheim:static_site%252Chohenheim:system_container%252Chohenheim:vm%252Chohenheim:workspace%252Chohenheim:stack_service%252Chohenheim:vpn_way_in
 control CREATE%20version at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20install_image at=5 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20install_script at=6 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
@@ -1845,6 +1878,13 @@ control CREATE%20readiness_kind at=9 kind=zenitforms:form/select input=select re
 control CREATE%20readiness_line at=10 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20readiness_target at=11 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20stop_command at=12 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.size_limit_gb at=0 kind=zenitforms:control/number input=number required=true readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.presence at=1 kind=zenitforms:form/select input=select required=false readonly=false options=often_off,usually_on binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:computer_backups]/settings.scope at=2 kind=zenitforms:form/select input=select required=false readonly=false options=home,whole,folders binding=searchable:false,clearable:true,presentation:DEFAULT
+control CREATE%20settings[hohenheim:computer_backups]/settings.folders at=3 kind=zenitforms:control/text input=multiline required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_daily at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_weekly at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:computer_backups]/settings.keep_monthly at=6 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.engine at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.image at=1 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:database_container]/settings.ephemeral at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
@@ -2043,7 +2083,6 @@ chrome - views=false advanced=false search=true columns=false rail=false selecti
 column name at=0 shown=true hidden=false sortable=false filterable=false copyable=false subtext=description relation=false
 column description at=1 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=false
 column version at=2 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-tab access at=0 landing=false view=false
 
 case manage.instance-templates.tenant-empty manage instance-templates tenant-empty v2
 admission - verdict=zenit:forbidden
@@ -2135,7 +2174,6 @@ chrome - views=false advanced=false search=true columns=false rail=false selecti
 column name at=0 shown=true hidden=false sortable=false filterable=false copyable=false subtext=description relation=false
 column description at=1 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=false
 column version at=2 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-tab access at=0 landing=false view=false
 
 case manage.sites.tenant-one.disabled manage sites tenant-one v2
 admission - verdict=admitted
@@ -2251,5 +2289,4 @@ chrome - views=false advanced=false search=true columns=false rail=false selecti
 column name at=0 shown=true hidden=false sortable=false filterable=false copyable=false subtext=description relation=false
 column description at=1 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=false
 column version at=2 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-tab access at=0 landing=false view=false
 

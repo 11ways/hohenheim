@@ -424,7 +424,6 @@ filter engine at=1 kind=SELECT facet=true param=filter.engine
 filter status at=2 kind=SELECT facet=true param=filter.status
 tab overview at=0 landing=false view=false
 tab history at=1 landing=false view=false
-tab access at=2 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20engine at=1 kind=zenitforms:form/select input=select required=false readonly=false options=mysql,postgres,mongo,redis binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20for_everyone at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=

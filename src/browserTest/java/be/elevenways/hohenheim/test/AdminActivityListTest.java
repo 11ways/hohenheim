@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.dns.DnsFederationTrace;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.panel.PanelRegistry;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
@@ -48,6 +49,7 @@ import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.net.http.HttpResponse;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -207,8 +209,11 @@ class AdminActivityListTest extends HohenheimTestBase {
 
         int operatorHost = host(operatorTitle);
         int backgroundHost = host(backgroundTitle);
+        // Made before the next host, so no later one is stored under its id once it is removed.
+        int removedHost = host("hh-activity-removed-subject-" + suffix);
         int narrowedHost = host(narrowedTitle);
         int siteId = site(siteTitle);
+        int trashedSite = site("hh-activity-trashed-subject-" + suffix);
         UUID unlinkableId = TestAccounts.create("unlinkable-" + suffix + "@example.com", unlinkableActor, true,
             false);
         String operatorAction = act(HistoryFixtureRows.action(datasource()).origin(AccountabilityOrigin.WEB.token()),
@@ -220,6 +225,14 @@ class AdminActivityListTest extends HohenheimTestBase {
             HostModel.MODEL_ID, narrowedHost, ChangeOp.UPDATE);
         String siteAction = act(HistoryFixtureRows.action(datasource()).origin(AccountabilityOrigin.WEB.token()),
             SiteModel.MODEL_ID, siteId, ChangeOp.UPDATE);
+        String removedAction = act(HistoryFixtureRows.action(datasource()).origin(AccountabilityOrigin.WEB.token()),
+            HostModel.MODEL_ID, removedHost, ChangeOp.UPDATE);
+        Models.get(HostModel.class).find().where(HostModel.ID.eq(removedHost)).delete();
+        act(HistoryFixtureRows.action(datasource()).origin(AccountabilityOrigin.WEB.token()), SiteModel.MODEL_ID,
+            trashedSite, ChangeOp.UPDATE);
+        Row trashing = Objects.requireNonNull(Models.get(SiteModel.class).findById(trashedSite), "the site to trash");
+        trashing.set(SiteModel.DELETED_AT, Now.instant());
+        Models.get(SiteModel.class).save(trashing);
         act(HistoryFixtureRows.action(datasource()).by(PrincipalRef.account(unlinkableId))
             .origin(AccountabilityOrigin.WEB.token()), SiteSessionModel.MODEL_ID, "hh-activity-unlinkable-" + suffix,
             ChangeOp.UPDATE);
@@ -300,6 +313,19 @@ class AdminActivityListTest extends HohenheimTestBase {
             .as("step 6b: and the rendered list carries the /admin site link")
             .contains("/admin/sites/" + siteId)
             .doesNotContain("/manage/sites/" + siteId);
+
+        // 6c. A record removed for good has no page: its action is told without a link, on the list and on its own
+        //     page. One in the trash is still stored, and its link opens it there.
+        HttpResponse<String> removedDetail = landed("/admin/activity/" + removedAction);
+        assertThat(removedDetail.statusCode()).as("step 6c: the action's own page renders").isEqualTo(200);
+        assertThat(defaultList.body()).as("step 6c: the action on a removed server is listed")
+            .contains("/admin/activity/" + removedAction);
+        assertThat(List.of(defaultList.body(), removedDetail.body())).as("step 6c: and links no page that is gone")
+            .noneMatch(body -> body.contains("/admin/hosts/" + removedHost + "/open"));
+        assertThat(defaultList.body()).as("step 6c: a record in the trash keeps its link")
+            .contains("/admin/sites/" + trashedSite + "/open");
+        assertThat(landed("/admin/sites/" + trashedSite + "/open").statusCode())
+            .as("step 6c: which opens it").isEqualTo(200);
 
         // 7. A record no resource serves stays plain text: named, but not linked.
         String unlinkable = adminGet("/admin/activity?filter.internal=true&filter.actor="
@@ -517,6 +543,13 @@ class AdminActivityListTest extends HohenheimTestBase {
     }
 
     // -- fixtures ---------------------------------------------------------------
+
+    /** @return the page a record's address leads to, which answers with one redirect to where the record opens */
+    private @NonNull HttpResponse<String> landed(@NonNull String path) throws Exception {
+        HttpResponse<String> answer = adminGet(path);
+        String location = answer.headers().firstValue("Location").orElse(null);
+        return location == null ? answer : adminGet(URI.create(location).getRawPath());
+    }
 
     private static @NonNull Datasource datasource() {
         return Models.get(HostModel.class).getResolvedDatasource();
