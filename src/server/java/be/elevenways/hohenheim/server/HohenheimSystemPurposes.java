@@ -39,6 +39,8 @@ public final class HohenheimSystemPurposes {
     public static final @NonNull SystemPurpose SSH_SIGN_INS = declare("ssh_sign_ins");
     public static final @NonNull SystemPurpose SSH_RECORDING = declare("ssh_recording");
     public static final @NonNull SystemPurpose SSH_CHECKS = declare("ssh_checks");
+    /** The SSH trap's own machine, and the rows of what happened there. */
+    public static final @NonNull SystemPurpose SSH_TRAP = declare("ssh_trap");
     public static final @NonNull SystemPurpose NFT_RESYNC = declare("nft_resync");
     public static final @NonNull SystemPurpose DNS_NOTIFY = declare("dns_notify");
     /** What was seen of a computer that backs up here, whose key opens its place and carries no rights. */

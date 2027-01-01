@@ -90,7 +90,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "settings_spam_set", "share_read", "share_set", "shared_folder_app_set", "shared_folder_set",
         "sign_in_provider_set", "snapshot_restore", "snapshot_set",
         "spam_client_set", "spam_key_set", "spam_reputation_read", "spam_sample_set", "spam_service_set",
-        "spam_service_test", "spam_word_set", "speed_read", "ssh_key_set", "stack_service_set", "stack_set",
+        "spam_service_test", "spam_word_set", "speed_read", "ssh_key_set", "ssh_trap_read", "stack_service_set", "stack_set",
         "stack_volumes_purge", "task_run_end", "task_run_pause", "template_database_set", "template_export",
         "template_import", "template_set", "template_variable_set", "template_volume_set", "test", "traffic_read",
         "tv_link_end", "tv_link_set", "undo", "usage_read", "variable_set", "volume_move", "volume_set",

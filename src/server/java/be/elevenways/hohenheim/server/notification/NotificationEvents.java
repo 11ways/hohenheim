@@ -217,6 +217,8 @@ public enum NotificationEvents {
     LINKED_SERVER_RECORDING_SILENT("linked_server_recording_silent", true),
     /** SshChecks raises this once for a sign-in in which a model is sure that somebody should look, while it may tell. */
     SSH_CHECK_ALARM("ssh_check_alarm"),
+    /** SshTrapBook raises this once for a name tried at the SSH trap with a password of ours. */
+    SSH_TRAP_OURS("ssh_trap_ours"),
     /** {@link #SSH_CHECK_ALARM} of a sign-in on a linked server whose copy is kept here. */
     LINKED_SERVER_SSH_CHECK_ALARM("linked_server_ssh_check_alarm", true);
 

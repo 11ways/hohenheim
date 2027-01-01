@@ -181,7 +181,9 @@ class SshRecorderJourneyTest extends HohenheimTestBase {
             navigateToApp("/admin/" + HohenheimSlugs.SSH_SIGN_INS);
             assertThat(page.locator("main").innerText()).as("step 7").contains("185.220.101.47", "new key", "New place",
                 "Feeny", "Where the records are kept");
-            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SSH_SIGN_INS, signIn.get(SshSignInModel.ID), HohenheimSlugs.SSH_PROGRAMS).toUrl());
+            String started = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SSH_SIGN_INS, signIn.get(SshSignInModel.ID), HohenheimSlugs.SSH_PROGRAMS).toUrl();
+            assertThat(page.locator("pl-table-body a[href='" + started + "']").count()).as("step 7: a sign-in opens").isPositive();
+            navigateToApp(started);
             assertThat(page.locator("main").innerText()).as("step 7").contains("What was started", "uname -a",
                 "3 times, last at", "/root/.ssh/authorized_keys was changed", "One of the files that say who gets in.",
                 "whoever is root on it could wipe it");

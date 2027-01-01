@@ -43,6 +43,7 @@ HELPER_ONLY="no"
 OFFLINE_ONLY="no"
 MOUNT_WAIT_ONLY="no"
 SSH_TRAP=""
+SSH_TRAP_MACHINE=""
 INCUS_POOLS=()
 LAN_BRIDGE_RAW=""
 LAN_BRIDGE_DNS_NAME=""
@@ -261,6 +262,8 @@ Options:
                             its own in a sealed unit (hohenheim-trap). on also starts it, now and at every
                             boot, and only where Hohenheim says this server is a trap
                             (hohenheim.ssh_trap.enabled); off stops it. Needs no --jar or --roles
+  --ssh-trap-machine <dir>  with --ssh-trap on, inside the sealed machine Hohenheim makes for the trap: the
+                            program and what it is told stand in <dir> (trap.jar, door)
   --help                    this text
 
 Root surface: the service user gets NO unrestricted root binary. Every nftables
@@ -525,7 +528,7 @@ trap_file() {
 }
 
 ssh_trap() {
-    local start java home jar needs body file port
+    local start java home jar needs body file port spool_group="$SERVICE_USER"
     case "$SSH_TRAP" in
         on|off) ;;
         *) fail "--ssh-trap takes on or off, got '$SSH_TRAP'" ;;
@@ -542,11 +545,20 @@ ssh_trap() {
         return 0
     fi
 
-    start="$(systemctl show "$SERVICE_NAME" -p ExecStart --value 2>/dev/null || true)"
-    java="$(printf '%s\n' "$start" | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1)"
-    jar="$(printf '%s\n' "$start" | sed -n 's/.* -jar \([^ ;]*\).*/\1/p' | head -n 1)"
-    [ -n "$java" ] && [ -n "$jar" ] \
-        || fail "the unit $SERVICE_NAME does not say which java and jar it runs; install Hohenheim here first"
+    if [ -n "$SSH_TRAP_MACHINE" ]; then
+        # A machine that holds nothing but the trap: Hohenheim made it and wrote the trap's program and door there.
+        java="$(command -v java || true)"
+        jar="$SSH_TRAP_MACHINE/trap.jar"
+        [ -n "$java" ] && [ -f "$jar" ] && [ -f "$SSH_TRAP_MACHINE/door" ] \
+            || fail "this machine holds no java, or $SSH_TRAP_MACHINE no trap.jar and door"
+        spool_group="root"
+    else
+        start="$(systemctl show "$SERVICE_NAME" -p ExecStart --value 2>/dev/null || true)"
+        java="$(printf '%s\n' "$start" | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1)"
+        jar="$(printf '%s\n' "$start" | sed -n 's/.* -jar \([^ ;]*\).*/\1/p' | head -n 1)"
+        [ -n "$java" ] && [ -n "$jar" ] \
+            || fail "the unit $SERVICE_NAME does not say which java and jar it runs; install Hohenheim here first"
+    fi
     java="$(readlink -f "$java")"
     home="$(dirname "$(dirname "$java")")"
     [ -f "$home/lib/server/libjvm.so" ] || fail "$java is not a JVM this installer knows ($home/lib/server/libjvm.so)"
@@ -556,7 +568,15 @@ ssh_trap() {
         | grep -v -F "$home/" | grep -v -E '/lib(X|x|asound|freetype|fontconfig|png|expat|brotli|bz2|md|bsd)' | sort -u)"
     [ -n "$needs" ] || fail "the libraries $java needs could not be read"
 
-    write_offline_command
+    if [ -n "$SSH_TRAP_MACHINE" ]; then
+        write_file /usr/local/sbin/hohenheim-offline 0755 root:root "#!/bin/sh
+# No Hohenheim runs in this machine: the door is what the one outside wrote.
+[ \"\$*\" = --ssh-trap-door ] && exec cat '$SSH_TRAP_MACHINE/door'
+exit 2
+"
+    else
+        write_offline_command
+    fi
     if id "$TRAP_NAME" >/dev/null 2>&1; then
         skip "user $TRAP_NAME exists"
     else
@@ -565,7 +585,7 @@ ssh_trap() {
     run install -d -o root -g root -m 0755 "$TRAP_HOME" "$TRAP_HOME/root" "$TRAP_LIBEXEC"
     run install -d -o "$TRAP_NAME" -g "$TRAP_NAME" -m 0700 "$TRAP_HOME/state"
     # The trap writes the spool, Hohenheim's user reads it: the folder hands its group to each file.
-    run install -d -o "$TRAP_NAME" -g "$SERVICE_USER" -m 2750 "$TRAP_HOME/spool"
+    run install -d -o "$TRAP_NAME" -g "$spool_group" -m 2750 "$TRAP_HOME/spool"
 
     TRAP_CHANGED="no"
     body="$(trap_door_program)"
@@ -631,6 +651,7 @@ while [ $# -gt 0 ]; do
         --helper-only) HELPER_ONLY="yes"; shift ;;
         --offline-command-only) OFFLINE_ONLY="yes"; shift ;;
         --mount-wait-only) MOUNT_WAIT_ONLY="yes"; MOUNT_WAIT_SERVICE="${2:-}"; shift 2 ;;
+        --ssh-trap-machine) SSH_TRAP_MACHINE="${2:-}"; [ -d "$SSH_TRAP_MACHINE" ] || fail "--ssh-trap-machine takes the folder that holds trap.jar and door"; shift 2 ;;
         --ssh-trap) SSH_TRAP="${2:-}"; [ -n "$SSH_TRAP" ] || fail "--ssh-trap takes on or off"; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) fail "Unknown option: $1 (--help for usage)" ;;

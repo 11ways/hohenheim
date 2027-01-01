@@ -51,7 +51,7 @@ public enum HohenheimSettingsSections {
         "notifications", HohenheimMicrocopy.SETTINGS_SECTION.of("section_notifications")),
     DNS("dns", HohenheimMicrocopy.SETTINGS_SECTION.of("section_dns"), HohenheimSettings.Dns.GROUP),
     BLOCKING("blocking", HohenheimMicrocopy.SETTINGS_SECTION.of("section_blocking"),
-        HohenheimSettings.Security.GROUP),
+        HohenheimSettings.Security.GROUP, HohenheimSettings.SshTrap.GROUP),
     APPS("apps", HohenheimMicrocopy.SETTINGS_SECTION.of("section_apps"),
         HohenheimSettings.Instances.GROUP, HohenheimSettings.Builds.GROUP, HohenheimSettings.Releases.GROUP,
         HohenheimSettings.Previews.GROUP, HohenheimSettings.Dev.GROUP, HohenheimSettings.Files.GROUP,
@@ -74,11 +74,10 @@ public enum HohenheimSettingsSections {
     BRAND(label -> SettingsPage.frameworkGroup("brand", label, Brands.BRAND), "brand",
         HohenheimMicrocopy.SETTINGS_SECTION.of("section_brand")),
     // The installation's own plumbing: its name among the servers it is linked to, its roles, where it keeps files,
-    // what it logs, how it confines host processes, whether it is a trap.
+    // what it logs, how it confines host processes.
     INSTALLATION("installation", HohenheimMicrocopy.SETTINGS_SECTION.of("section_installation"),
         HohenheimSettings.Cluster.GROUP, HohenheimSettings.Roles.GROUP, HohenheimSettings.Storage.GROUP,
-        HohenheimSettings.Logging.GROUP, HohenheimSettings.Traffic.GROUP, HohenheimSettings.Process.GROUP,
-        HohenheimSettings.SshTrap.GROUP);
+        HohenheimSettings.Logging.GROUP, HohenheimSettings.Traffic.GROUP, HohenheimSettings.Process.GROUP);
 
     private final String key;
     private final Microcopy label;

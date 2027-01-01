@@ -186,7 +186,7 @@ public final class SshSignInParts {
             .reads(ResourceReads.rows().pageBatch((rows, access) -> cells(rows)).titles(SshSignInParts::titles))
             .list(ResourceList.rows(table).chrome(CmsSupport.FILTERABLE_LIST).facets().ruleFilters()
                 .search(SshSignInModel.ACCOUNT, SshSignInModel.ADDRESS, SshSignInModel.KEY_NAME, SshSignInModel.WAY)
-                .widgetsBelow(SshSignInParts::whereKept).build())
+                .rowLinkToTab(HohenheimSlugs.SSH_PROGRAMS).widgetsBelow(SshSignInParts::whereKept).build())
             .actions(List.of(PanelAction.<Row, Void>places(FINE, ActionPlacement.ROW, (request, result) ->
                     CmsActionResult.refreshWithToast(words("check_called_fine")))
                 .label(words("check_fine")).description(words("check_fine_hint")).icon(Icon.of("check"))

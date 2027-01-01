@@ -97,9 +97,10 @@ final class CountryChains {
             return false;
         }
         StringBuilder turn = new StringBuilder(this.admittedLines(admitted));
-        this.chain(turn, CHAIN_REFUSED, "prerouting priority " + AFTER_TRACKING,
+        NftService.appendChain(turn, CHAIN_REFUSED, "filter hook prerouting priority " + AFTER_TRACKING,
             refused.isEmpty() ? List.of() : refusedRules(next, dns, true));
-        this.chain(turn, CHAIN_SSH, "input priority -10", ssh == null ? List.of() : sshRules(next, ports));
+        NftService.appendChain(turn, CHAIN_SSH, "filter hook input priority -10",
+            ssh == null ? List.of() : sshRules(next, ports));
         if (!this.nft.apply(turn.toString())) {
             this.empty(next);
             return false;
@@ -109,7 +110,7 @@ final class CountryChains {
         for (String card : this.nft.cards()) {
             // On its own: a kernel without that hook refuses it, which leaves the chain before routing in force.
             StringBuilder own = new StringBuilder();
-            this.chain(own, CHAIN_CARD + card, "ingress device " + card + " priority -500",
+            NftService.appendChain(own, CHAIN_CARD + card, "filter hook ingress device " + card + " priority -500",
                 refused.isEmpty() ? List.of() : refusedRules(next, dns, false));
             turned &= this.nft.apply(own.toString());
         }
@@ -215,14 +216,6 @@ final class CountryChains {
             NftService.appendElements(lines, set,
                 admitted.stream().filter(network -> network.indexOf(':') >= 0 == v6).toList());
         }
-    }
-
-    private void chain(@NonNull StringBuilder lines, @NonNull String chain, @NonNull String hook,
-                       @NonNull List<String> rules) {
-        String named = " inet " + NftService.table() + ' ' + chain;
-        lines.append("add chain").append(named).append(" { type filter hook ").append(hook)
-            .append(" ; policy accept ; }\nflush chain").append(named).append('\n');
-        rules.forEach(rule -> lines.append("add rule").append(named).append(' ').append(rule).append('\n'));
     }
 
     private static @NonNull List<String> admitting(@NonNull String set) {

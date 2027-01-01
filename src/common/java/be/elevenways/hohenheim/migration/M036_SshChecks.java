@@ -15,6 +15,8 @@ import java.util.List;
  * The folders inside a volume of files that never change that are left out of its backups or do change, and when a split
  * volume was kept (lane hh-countries, 2027-01-02).
  *
+ * The SSH trap of a server (lane hh-trap, 2027-01-02): how it stands, who got in, what they did and the names they tried.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -70,6 +72,68 @@ public final class M036_SshChecks extends HohenheimMigration {
         }
         builder.alterTable("instance_volumes", table ->
             table.addColumn("split_kept_at", ColumnType.DATETIME, column -> column.nullable(true)));
+        builder.createTable("ssh_traps", table -> {
+            table.addColumn("id", ColumnType.UUID, column -> column.primaryKey());
+            table.addColumn("standing", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.addColumn("since", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("made_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("program", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("door", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("read_file", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("read_offset", ColumnType.LONG, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("unreadable", ColumnType.LONG, column -> column.nullable(false).defaultValue(0));
+        });
+        builder.createTable("ssh_trap_visits", table -> {
+            table.addColumn("id", ColumnType.UUID, column -> column.primaryKey());
+            table.addColumn("session", ColumnType.STRING, column -> column.nullable(false).maxLength(64));
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(false).maxLength(64));
+            table.addColumn("name", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("client", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("tries", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("banned_since", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("began_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("last_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("ended_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("ended_why", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
+            table.addColumn("typed", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("fetched", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("passed", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("uploads", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("upload_bytes", ColumnType.LONG, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("planted", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("by_hand", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.unique("ssh_trap_visits_session_unique", List.of("session"));
+            table.addIndex("ssh_trap_visits_last_at_index", List.of("last_at"));
+        });
+        builder.createTable("ssh_trap_lines", table -> {
+            table.addColumn("id", ColumnType.UUID, column -> column.primaryKey());
+            table.addColumn("visit_id", ColumnType.UUID, column -> column.nullable(false));
+            table.addColumn("seq", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("kind", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.addColumn("text", ColumnType.TEXT, column -> column.nullable(false));
+            table.addColumn("answer", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("detail", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
+            table.addColumn("bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addIndex("ssh_trap_lines_visit_id_seq_index", List.of("visit_id", "seq"));
+            table.addIndex("ssh_trap_lines_at_index", List.of("at"));
+        });
+        builder.createTable("ssh_trap_tries", table -> {
+            table.addColumn("id", ColumnType.UUID, column -> column.primaryKey());
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(false).maxLength(64));
+            table.addColumn("name", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("way", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
+            table.addColumn("password", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("times", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("first_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("last_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("let_in", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.addColumn("ours", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("ours_told", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.addIndex("ssh_trap_tries_address_name_index", List.of("address", "name"));
+            table.addIndex("ssh_trap_tries_last_at_index", List.of("last_at"));
+        });
     }
 
     @Override
@@ -80,6 +144,9 @@ public final class M036_SshChecks extends HohenheimMigration {
                 table.dropColumn("changing");
                 table.dropColumn("left_out");
             });
+        }
+        for (String table : List.of("ssh_trap_tries", "ssh_trap_lines", "ssh_trap_visits", "ssh_traps")) {
+            builder.dropTable(table);
         }
         builder.dropTable("ssh_checks");
         builder.alterTable("ssh_recorders", table -> table.dropColumn("may_be_checked"));

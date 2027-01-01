@@ -209,6 +209,9 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, BanParts.admin(), Role.FIREWALL);
         addIf(peers, SshSignInParts.admin(), Role.FIREWALL);
         addIf(peers, SshSignInParts.programs(), Role.FIREWALL);
+        addIf(peers, SshTrapParts.admin(), Role.FIREWALL);
+        addIf(peers, SshTrapParts.lines(), Role.FIREWALL);
+        addIf(peers, SshTrapParts.tries(), Role.FIREWALL);
         // zenit-auth's generated admin resources, wired into THIS panel (the
         // module's own default panel is disabled via auth.cms.auto_panel).
         // AIDEV-NOTE: zenit-auth grew the description seam (a third constructor argument),

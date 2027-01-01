@@ -107,6 +107,10 @@ public final class HohenheimSecurity {
                 countries.addChangeListener((context, next, previous) ->
                     PROTECTED_REFRESH.offer(() -> inTheKernel(CountryGate.INSTANCE::refresh)));
             }
+            for (SettingDefinition<Boolean> trap : List.of(HohenheimSettings.SshTrap.ENABLED,
+                    HohenheimSettings.SshTrap.KEEP_PASSWORDS)) {
+                trap.addChangeListener((context, next, previous) -> SshTrap.INSTANCE.switched());
+            }
             // Nobody names their own addresses twice: what is never banned is never counted by a request limit either.
             OwnAddresses.Named.SEAM.install(ProtectedVisitors::named);
             // The spam service knows this server's client by its id: a connect gives it the name it has by now.

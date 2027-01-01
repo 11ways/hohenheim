@@ -2715,8 +2715,9 @@ public class HohenheimSettings {
     }
 
     // --- The SSH trap ---
-    // AIDEV-NOTE: ENABLED is Hohenheim's word that this server is a trap; SshTrapPlace alone reads it, and the trap's own
-    // unit asks before each start. Host-only: it opens a port of this host to guessers.
+    // AIDEV-NOTE: ENABLED is an administrator's word that this server has a trap; SshTrapPlace alone reads it. It opens no
+    // port of this server: server SshTrap makes the machine, and the kernel leads only blocked addresses there.
+    // The trap itself and its passwords are a person's choice, never an assistant's, which reads what attackers typed.
     public abstract class SshTrap {
         public static final SettingGroup GROUP = HOHENHEIM.createGroup("ssh_trap")
             .label(Microcopy.of("settings.hohenheim.ssh_trap.label"))
@@ -2725,18 +2726,27 @@ public class HohenheimSettings {
 
         public static final SettingDefinition<Boolean> ENABLED = GROUP.buildSetting("enabled", Boolean.class)
             .inputName("ssh_trap_enabled")
-            .hostOnly()
             .defaultValue(false)
-            .description("Whether this server is a trap: a pretend SSH server for guessers may run here. It starts only "
-                + "once tools/install-host.sh --ssh-trap on was run on this server, and asks this before each start")
+            .notForAssistants("it makes a machine on this server and turns attackers' traffic, which a person decides")
+            .description("Makes a small sealed virtual machine on this server that pretends to be an SSH server, and leads "
+                + "the SSH of addresses that are blocked here to it instead of dropping it; off removes the machine, its "
+                + "network and its firewall rules")
+            .build();
+
+        public static final SettingDefinition<Boolean> KEEP_PASSWORDS = GROUP.buildSetting("keep_passwords", Boolean.class)
+            .inputName("ssh_trap_keep_passwords")
+            .defaultValue(false)
+            .notForAssistants("keeping strangers' passwords readable is for a person to answer for")
+            .description("Keeps the passwords tried at the trap readable for 30 days; off forgets those kept, and only "
+                + "how often a name was tried stays")
             .build();
 
         public static final SettingDefinition<Integer> PORT = GROUP.buildSetting("port", Integer.class)
             .inputName("ssh_trap_port")
             .hostOnly()
             .defaultValue(22)
-            .description("TCP port the pretend SSH server listens on, read before each start; this server's own SSH must "
-                + "listen on another one")
+            .description("TCP port of a pretend SSH server installed with tools/install-host.sh --ssh-trap on, without a "
+                + "machine of its own; the trap in its own machine always answers at 22")
             .build();
     }
 }

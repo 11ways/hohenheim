@@ -322,6 +322,43 @@ class BansOverEverythingLiveTest {
             assertThat(gate.state().rules().get(CountryRules.Rule.REFUSED).stopped().packets()).as("step 13b").isPositive();
             assertThat(daystrom.guestRun(guest, "a=$(grep -c tick /tmp/goeson); sleep 2; b=$(grep -c tick /tmp/goeson);"
                 + " [ $b -gt $a ] && echo goes on", 30)).as("step 13b: opened before").contains("goes on");
+
+            // 13d. The SSH trap's way, its machine a namespace on a bridge of its own. A blocked address is led there whatever
+            //      country SSH is left to; one nobody blocked is dropped by that list, a country refused whole stays dropped
+            //      whole, and who may sign in reaches the real SSH. The machine begins nothing, and only the led reach it.
+            daystrom.guestRun(guest, """
+                ip netns add trap && ip link add incusbrtrap type bridge && ip link set incusbrtrap up
+                ip addr add 10.99.0.1/24 dev incusbrtrap
+                ip link add trp0 type veth peer name eth0 netns trap && ip link set trp0 master incusbrtrap up
+                ip -n trap link set lo up && ip -n trap addr add 10.99.0.2/24 dev eth0 && ip -n trap link set eth0 up
+                ip -n trap route add default via 10.99.0.1
+                iptables -I DOCKER-USER -i incusbrtrap -j ACCEPT && iptables -I DOCKER-USER -o incusbrtrap -j ACCEPT
+                systemd-run -q ip netns exec trap socat TCP-LISTEN:22,fork,reuseaddr SYSTEM:'echo trap'
+                sleep 1
+                """, 60);
+            String untouched = rules();
+            assertThat(lists.ledToTrap("incusbrtrap", "10.99.0.2")).as("step 13d").isTrue();
+            assertThat(ssh(SHARED)).as("step 13d: from elsewhere, not blocked").isEmpty();
+            for (String ip : List.of(SHARED, BANNED, ATTACKER)) {
+                now.createBan(ip, "trap", BanModel.SOURCE_MANUAL, null, BanScope.EVERYTHING, Duration.ofHours(1));
+            }
+            assertThat(ssh(SHARED)).as("step 13d: from elsewhere, blocked").isEqualTo("trap");
+            assertThat(ssh(BANNED)).as("step 13d: Belgium, blocked").isEqualTo("trap");
+            assertThat(ssh(ATTACKER)).as("step 13d: refused whole, blocked").isEmpty();
+            assertThat(ssh(OTHER)).as("step 13d: may sign in").isEqualTo("ok");
+            assertThat(ask(SHARED)).as("step 13d: its other ports").isEqualTo(NOTHING + "guest-");
+            gate.enforce();
+            assertThat(ssh(SHARED)).as("step 13d: the lists laid again").isEqualTo("trap");
+            assertThat(daystrom.guestRun(guest, "for to in 10.99.0.1:7000 " + SERVER + ":7000 " + GUEST + ":7000; do timeout 2"
+                + " ip netns exec trap socat -u TCP:$to,connect-timeout=1 - 2>/dev/null; done; timeout 2 socat -u"
+                + " TCP:10.99.0.2:22,connect-timeout=1 - 2>/dev/null; echo end", 60).trim())
+                .as("step 13d: it begins nothing, and the server does not reach it").isEqualTo("end");
+            assertThat(lists.closedToTrap()).as("step 13d").isTrue();
+            assertThat(ssh(SHARED)).as("step 13d: closed, blocked").isEmpty();
+            assertThat(rules()).as("step 13d: as without a trap").isEqualTo(untouched);
+            for (String ip : List.of(SHARED, BANNED, ATTACKER)) {
+                now.blockingNow(ip).forEach(ban -> now.lift(ban, "test"));
+            }
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dns.ENABLED, false);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dns.PORT, 53);
@@ -357,6 +394,20 @@ class BansOverEverythingLiveTest {
 
     private static String doors(String from) throws Exception {
         return daystrom.guestRun(guest, "doors " + from + " " + SERVER, 60).trim();
+    }
+
+    /** @return what answers an address of the outside at the server's port 22, empty for nothing */
+    private static String ssh(String from) throws Exception {
+        return daystrom.guestRun(guest, "timeout 2 ip netns exec out socat -u TCP:" + SERVER + ":22,bind=" + from
+            + ",connect-timeout=1 - 2>/dev/null || true", 30).trim();
+    }
+
+    /**
+     * @return the table's chains without what they counted and without who stands in its sets; the two homes a list of
+     *         countries takes in turn read as one
+     */
+    private static String rules() throws Exception {
+        return daystrom.guestRun(guest, "nft -s -t list table inet " + NftService.table(), 30).replace("_b_v", "_a_v");
     }
 
     private static String pull(int seconds) throws Exception {

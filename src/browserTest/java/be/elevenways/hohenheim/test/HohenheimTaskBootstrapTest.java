@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.server.task.KeepLocalNetworks;
 import be.elevenways.hohenheim.server.task.KeepSharedFolderAccess;
 import be.elevenways.hohenheim.server.task.ReportServerAddresses;
 import be.elevenways.hohenheim.server.task.KeepSshPenalties;
+import be.elevenways.hohenheim.server.task.KeepSshTrap;
 import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
 import be.elevenways.hohenheim.server.task.KeepSystemsUpdated;
 import be.elevenways.hohenheim.server.task.MeasureServersWeekly;
@@ -127,6 +128,7 @@ class HohenheimTaskBootstrapTest {
         KeepSystemsUpdated.class,
         MeasureServersWeekly.class,
         KeepSshPenalties.class,
+        KeepSshTrap.class,
         KeepVpnWayIns.class,
         MirrorDnsPeers.class,
         MonitorStacks.class,

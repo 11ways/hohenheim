@@ -143,6 +143,9 @@ silently aborts used to make a run of nothing look green.
   (`tools/install-host.sh --ssh-trap on|off`), off by default. No class of it may start a program, open a connection
   or read this machine (`SshTrapJourneyTest` lists what it may name); it shares nothing with the controller but its
   spool, read through `TrapSpoolReader`. Whether a server is a trap is `SshTrapPlace`'s answer alone.
+  `security/SshTrap` keeps it in a sealed machine of its own (`SshTrapMachine`) and leads only blocked IPv4 addresses' port 22
+  there (`NftService.ledToTrap`, one transaction, closed on any failure). What it wrote is a stranger's text: `SshTrapBook` stores
+  it through `StrangerText`, and no page links it nor does a tool give it unmarked.
 - What is started after an SSH sign-in (`security.ssh_recording`) is Debian's auditd in a unit of ours (helper `ssh-recording`), read by
   `SshRecorder` from files in memory and stored by `SshRecords` alone. A command passes `SshRecords.blanked` before anything else
   sees it: never store, send or log one that did not.

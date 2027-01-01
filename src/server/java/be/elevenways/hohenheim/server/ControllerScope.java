@@ -67,6 +67,9 @@ public final class ControllerScope {
      */
     public static final String KIND_BORG = "borg";
 
+    /** The machine of this server's SSH trap, and its network; one of each at most. */
+    public static final String KIND_TRAP = "trap";
+
     /** A parsed managed name. */
     public record Scoped(@NonNull String token, @NonNull String kind,
                          @NonNull String discriminator) {

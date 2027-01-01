@@ -116,6 +116,23 @@ public class NftService {
     static final String CHAIN_LISTED_CARD = "listed_card_";
     private static final List<String> LISTED_RULES = List.of("ip saddr @" + SET_LISTED_V4 + " counter drop",
         "ip6 saddr @" + SET_LISTED_V6 + " counter drop");
+    /**
+     * The way of a blocked address into the SSH trap: {@link #ledToTrap}.
+     *
+     * AIDEV-NOTE: the trap's machine stands on a bridge of its own. What the chains say together: only a packet to port
+     * 22 of an address in a blocked set goes there, whatever else that address sends is dropped after the turn as it
+     * was before it, and the machine may do nothing but answer. The chains of a country refused whole
+     * ({@link CountryChains}) and of the listed networks stand at priorities before the turn and drop as they did, so
+     * nothing of theirs comes here. The list of countries let in over SSH stands at {@code input}, which a turned packet
+     * never reaches: a blocked address from elsewhere is led here, one nobody blocked is dropped by that list as ever.
+     */
+    static final String CHAIN_TRAP_WAY = "trap_way";
+    static final String CHAIN_TRAP_REST = "trap_rest";
+    static final String CHAIN_TRAP_FORWARD = "trap_forward";
+    static final String CHAIN_TRAP_IN = "trap_in";
+    static final String CHAIN_TRAP_OUT = "trap_out";
+    private static final List<String> TRAP_CHAINS = List.of(CHAIN_TRAP_WAY, CHAIN_TRAP_REST, CHAIN_TRAP_FORWARD,
+        CHAIN_TRAP_IN, CHAIN_TRAP_OUT);
     private static final Pattern PACKETS = Pattern.compile("\\bcounter packets (\\d+) ");
 
     private final NftRunner runner;
@@ -183,6 +200,115 @@ public class NftService {
         this.dropEverythingAt(CHAIN_ALL, "prerouting priority " + BEFORE_TRACKING);
         for (String card : this.cards.get()) {
             this.dropEverythingAt(CHAIN_CARD + card, "ingress device " + card + " priority " + AT_THE_CARD);
+        }
+    }
+
+    /**
+     * Leads port 22 of the blocked IPv4 addresses to the trap's machine instead of dropping it; everything else of them
+     * goes on being dropped, and so do blocked IPv6 addresses whole.
+     *
+     * AIDEV-NOTE: one transaction, for the early chains let those packets past: with the turn or the rest missing, a
+     * blocked address would reach this server's own sshd. {@link #setup} puts the plain drops back, which closes the way
+     * until this runs again. A connection the address had with our own sshd before its ban is not turned, and is dropped
+     * after the turn: only what goes to the machine passes there.
+     *
+     * @param bridge  the machine's bridge
+     * @param machine its IPv4 address
+     * @return whether the kernel took all of it
+     */
+    public synchronized boolean ledToTrap(@NonNull String bridge, @NonNull String machine) {
+        if (!this.isEnabled()) {
+            return false;
+        }
+        String ssh = " tcp dport " + SSH_PORT;
+        String all = "ip saddr @" + SET_ALL_V4;
+        String sshAlone = "ip saddr @" + SET_SSH_V4;
+        StringBuilder lines = new StringBuilder();
+        appendChain(lines, CHAIN_TRAP_WAY, "nat hook prerouting priority -110", List.of(
+            all + ssh + " fib daddr type local dnat ip to " + machine + ':' + SSH_PORT,
+            sshAlone + ssh + " fib daddr type local dnat ip to " + machine + ':' + SSH_PORT));
+        appendChain(lines, CHAIN_TRAP_REST, "filter hook prerouting priority -90", List.of(
+            all + " ip daddr " + machine + ssh + " accept", all + " counter drop"));
+        appendChain(lines, CHAIN_TRAP_FORWARD, "filter hook forward priority -10", trapForwardRules(bridge, machine));
+        appendChain(lines, CHAIN_TRAP_IN, "filter hook input priority -10",
+            List.of("iifname " + bridge + " counter drop"));
+        appendChain(lines, CHAIN_TRAP_OUT, "filter hook output priority -10",
+            List.of("oifname " + bridge + " counter drop"));
+        List<String> early = new ArrayList<>(List.of(CHAIN_ALL));
+        this.cards.get().stream().map(card -> CHAIN_CARD + card).filter(this::holds).forEach(early::add);
+        for (String chain : early) {
+            String named = " inet " + table() + ' ' + chain;
+            lines.append("flush chain").append(named).append('\n');
+            for (String rule : List.of(all + ssh + " accept", all + " counter drop",
+                    "ip6 saddr @" + SET_ALL_V6 + " counter drop")) {
+                lines.append("add rule").append(named).append(' ').append(rule).append('\n');
+            }
+        }
+        return this.run(List.of("-f", "-"), lines.toString());
+    }
+
+    private static @NonNull List<String> trapForwardRules(@NonNull String bridge, @NonNull String machine) {
+        String toIt = "oifname " + bridge + " ip daddr " + machine + " tcp dport " + SSH_PORT + " ip saddr @";
+        return List.of(
+            "iifname " + bridge + " ip saddr " + machine + " tcp sport " + SSH_PORT + " ct state established ct direction"
+                + " reply accept",
+            "iifname " + bridge + " counter drop",
+            toIt + SET_ALL_V4 + " accept",
+            toIt + SET_SSH_V4 + " accept",
+            "oifname " + bridge + " counter drop");
+    }
+
+    /** @return whether the way into the trap stands, as the kernel tells it: both halves, or it is no way */
+    synchronized boolean leadsToTrap(@NonNull String machine) {
+        List<String> way;
+        List<String> early;
+        try {
+            way = this.chainLines(CHAIN_TRAP_WAY);
+            early = this.chainLines(CHAIN_ALL);
+        } catch (IOException unreadable) {
+            return false;   // laid again, which costs nothing
+        }
+        return way != null && early != null && way.stream().anyMatch(line -> line.contains(machine + ':' + SSH_PORT))
+            && early.stream().anyMatch(line -> line.contains("dport " + SSH_PORT + " accept"));
+    }
+
+    /**
+     * Closes the way into the trap: a blocked address is dropped whole again, before the turn goes.
+     *
+     * @return whether the kernel took it, true where there was no way
+     */
+    public synchronized boolean closedToTrap() {
+        if (!this.isEnabled() || TRAP_CHAINS.stream().noneMatch(this::holds)) {
+            return true;
+        }
+        StringBuilder lines = new StringBuilder();
+        List<String> early = new ArrayList<>(List.of(CHAIN_ALL));
+        this.cards.get().forEach(card -> early.add(CHAIN_CARD + card));
+        for (String chain : early) {
+            if (!this.holds(chain)) {
+                continue;
+            }
+            String named = " inet " + table() + ' ' + chain;
+            lines.append("flush chain").append(named).append('\n');
+            for (String set : List.of("ip saddr @" + SET_ALL_V4, "ip6 saddr @" + SET_ALL_V6)) {
+                lines.append("add rule").append(named).append(' ').append(set).append(" counter drop\n");
+            }
+        }
+        for (String chain : TRAP_CHAINS) {
+            if (this.holds(chain)) {
+                String named = " inet " + table() + ' ' + chain + '\n';
+                lines.append("flush chain").append(named).append("delete chain").append(named);
+            }
+        }
+        return this.run(List.of("-f", "-"), lines.toString());
+    }
+
+    /** @return whether the kernel holds the chain; one that cannot be read is taken for there, so what follows is refused */
+    private boolean holds(@NonNull String chain) {
+        try {
+            return this.chains.exists(chain);
+        } catch (IOException unreadable) {
+            return true;
         }
     }
 
@@ -301,6 +427,19 @@ public class NftService {
             appendElements(lines, set, members);
         });
         return lines.toString();
+    }
+
+    /**
+     * Adds the commands that hook a chain of our table, or empty the one that stands, and give it these rules.
+     *
+     * @param hook its type, hook and priority
+     */
+    static void appendChain(@NonNull StringBuilder lines, @NonNull String chain, @NonNull String hook,
+                            @NonNull List<String> rules) {
+        String named = " inet " + table() + ' ' + chain;
+        lines.append("add chain").append(named).append(" { type ").append(hook).append(" ; policy accept ; }\nflush chain")
+            .append(named).append('\n');
+        rules.forEach(rule -> lines.append("add rule").append(named).append(' ').append(rule).append('\n'));
     }
 
     static void appendElements(@NonNull StringBuilder lines, @NonNull String set, @NonNull List<String> members) {

@@ -24,6 +24,9 @@ import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SshProgramModel;
 import be.elevenways.hohenheim.model.SshSignInModel;
+import be.elevenways.hohenheim.model.SshTrapLineModel;
+import be.elevenways.hohenheim.model.SshTrapTryModel;
+import be.elevenways.hohenheim.model.SshTrapVisitModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
@@ -95,6 +98,9 @@ public final class RoleGatedKindReads {
         // Who signed in over SSH: operators read it of the servers they are shown, as its pages and lists do.
         operatorsReadWithin(SshSignInModel.REF, SshSignInParts.SIGN_INS);
         operatorsReadWithin(SshProgramModel.REF, SshSignInParts.PROGRAMS);
+        operatorsRead(SshTrapVisitModel.REF);
+        operatorsRead(SshTrapLineModel.REF);
+        operatorsRead(SshTrapTryModel.REF);
         // A zone is read where its records are: a tenant reaches the zones holding his names (TenantScopes.DNS_ZONES).
         scopeReads(DnsZoneModel.REF, TenantScopes.DNS_ZONES);
         scopeReads(BuildHookModel.REF, TenantScopes.BUILD_HOOKS);

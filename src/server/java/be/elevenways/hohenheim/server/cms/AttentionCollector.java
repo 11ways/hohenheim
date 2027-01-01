@@ -154,6 +154,7 @@ public final class AttentionCollector {
         traffic(items);
         proteusSignIn(items);
         sshChecks(items);
+        SshTrapParts.attention(items);
         borgPassphrasesNeverShown(items);
         BorgAttention.repositories(items, Now.instant());
         BorgAttention.pinnedBorg(items, Now.instant());

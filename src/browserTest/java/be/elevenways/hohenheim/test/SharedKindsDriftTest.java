@@ -55,6 +55,10 @@ import be.elevenways.hohenheim.model.SshCheckModel;
 import be.elevenways.hohenheim.model.SshProgramModel;
 import be.elevenways.hohenheim.model.SshRecorderModel;
 import be.elevenways.hohenheim.model.SshSignInModel;
+import be.elevenways.hohenheim.model.SshTrapLineModel;
+import be.elevenways.hohenheim.model.SshTrapModel;
+import be.elevenways.hohenheim.model.SshTrapTryModel;
+import be.elevenways.hohenheim.model.SshTrapVisitModel;
 import be.elevenways.hohenheim.model.SystemUpdateRunModel;
 import be.elevenways.hohenheim.server.cluster.ClusterHandlers;
 import be.elevenways.hohenheim.server.cms.AppStates;
@@ -177,6 +181,10 @@ class SharedKindsDriftTest {
         entry(SshSignInModel.class, "produced: a sign-in over SSH, handed to another server by the link's own call recorded"),
         entry(SshProgramModel.class, "produced: a program started after such a sign-in, handed over with it"),
         entry(SshCheckModel.class, "produced: what a model here made of such programs, kept where it was asked"),
+        entry(SshTrapModel.class, "the install itself: how this server's own SSH trap stands"),
+        entry(SshTrapVisitModel.class, "produced: who got into that trap, read from its spool"),
+        entry(SshTrapLineModel.class, "produced: what such a visitor did there"),
+        entry(SshTrapTryModel.class, "produced: the names tried at that trap"),
         entry(SshRecorderModel.class, "produced: how far each server's recording of its sign-ins has come"),
         entry(SpeedWeeklyModel.class, "the install itself: the weekly hour a server measures its own machine at,"
             + " kept where the measuring runs"),

@@ -43,7 +43,8 @@ final class TrapSpool implements Closeable {
     /** The digits of the milliseconds a file is named by, so names sort as their files' ages do. */
     private static final int DIGITS = 15;
 
-    private static final Duration A_DAY = Duration.ofDays(1);
+    /** How long one file is written to: Hohenheim removes a file it read whole once another was begun. */
+    private static final Duration AN_HOUR = Duration.ofHours(1);
 
     /** A file of the folder. */
     private record Segment(@NonNull Path file, long since, long bytes) {
@@ -111,7 +112,7 @@ final class TrapSpool implements Closeable {
 
         long millis = now.toEpochMilli();
         if (this.open != null && (this.openBytes + bytes.length > this.limits.segmentBytes()
-                || millis - this.openSince >= A_DAY.toMillis())) {
+                || millis - this.openSince >= AN_HOUR.toMillis())) {
             this.closeSegment();
         }
         this.forget();

@@ -13,9 +13,9 @@ import java.util.Objects;
 /**
  * THE answer to "may the SSH trap run on this server", and what it is told before each start.
  *
- * AIDEV-TODO: where the trap will stand is not decided (Jelle, 2026-12-30), so the one condition is the
- * administrator's own word ({@code hohenheim.ssh_trap.enabled}, off by default). A rule about the place (what else the
- * server may hold or reach) belongs in {@link #refusal} and nowhere else.
+ * AIDEV-NOTE: which of our servers has one is an administrator's switch ({@code hohenheim.ssh_trap.enabled}, off by
+ * default); what the machine itself asks of a server is {@link SshTrapMachine#refusal}. A rule about the place belongs
+ * in {@link #refusal} and nowhere else.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -38,5 +38,10 @@ public final class SshTrapPlace {
     public static @NonNull TrapDoor door() {
         return new TrapDoor(Objects.requireNonNull(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.SshTrap.PORT)),
             ProtectedVisitors.ranges());
+    }
+
+    /** @return {@link #door()} for the trap in a machine of its own, which always answers at port 22 */
+    static @NonNull TrapDoor machineDoor() {
+        return new TrapDoor(NftService.SSH_PORT, ProtectedVisitors.ranges());
     }
 }

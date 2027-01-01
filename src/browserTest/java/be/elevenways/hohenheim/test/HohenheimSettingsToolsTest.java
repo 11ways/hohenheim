@@ -122,6 +122,17 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
             assertThat(port.error()).as("step 5: " + port.text()).isTrue();
             assertThat(port.text()).as("step 5: names it and why").contains("http_port")
                 .contains("Only the host's operator can change this setting.");
+            // 5b. One kept to people reads, says so, and is refused by its name: the SSH trap and the passwords tried there.
+            String blocking = admin.call("settings_read", Map.of("section", "blocking")).text();
+            for (String name : List.of("ssh_trap_enabled", "ssh_trap_keep_passwords")) {
+                assertThat(line(blocking, name)).as("step 5b: read").contains("Only a person changes this setting");
+                McpHttpSession.Answer kept = admin.call("settings_blocking_set", Map.of(name, true));
+                assertThat(kept.error()).as("step 5b: " + kept.text()).isTrue();
+                assertThat(kept.text()).as("step 5b: names it and why").contains(name)
+                    .contains("Only a person changes this setting");
+            }
+            assertThat(HohenheimSettings.isOn(HohenheimSettings.SshTrap.ENABLED)).as("step 5b: unchanged").isFalse();
+
 
             // 6. A revision read before another change is refused, naming the revision.
             String before = revisionIn(admin.call("settings_read", Map.of("section", "https")).text());
@@ -243,8 +254,8 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * Drift: every setting a section of the settings page shows is reached by exactly one argument of its tool, and a
-     * setting only the host sets by none; the spam service's section, whose settings it declares itself, has none.
+     * Drift: every setting a section of the settings page shows is reached by exactly one argument of its tool, and one
+     * only the host or only a person sets by none; the spam service's section, whose settings it declares itself, has none.
      */
     @Test
     void everySettingASectionShowsIsOneArgumentOfItsTool() {
@@ -271,18 +282,19 @@ class HohenheimSettingsToolsTest extends HohenheimHttpTestBase {
             Map<String, SettingDefinition<?>> declared = new HashMap<>();
             collect(snapshot.rootGroup(), snapshot.rootGroup(), declared);
             List<String> taken = new ArrayList<>();
-            List<String> hostOnly = new ArrayList<>();
+            List<String> kept = new ArrayList<>();
             snapshot.settings().forEach((path, state) -> {
-                String name = Objects.requireNonNull(declared.get(path), path).getInputName();
-                (state.writeRefusal() == SettingsBackend.RefusalKind.HOST_ONLY ? hostOnly : taken).add(name);
+                SettingDefinition<?> setting = Objects.requireNonNull(declared.get(path), path);
+                (state.writeRefusal() == SettingsBackend.RefusalKind.HOST_ONLY || setting.notForAssistants() != null
+                    ? kept : taken).add(setting.getInputName());
             });
             TreeSet<String> offered = new TreeSet<>(Objects.requireNonNull(schemas.get(tool), tool));
             assertThat(offered).as("step 2: " + tool + " takes its revision").contains(SettingsOperations.REVISION);
             offered.removeAll(REVIEW);
             assertThat(offered).as("step 2: " + tool + " takes each setting its section shows, once")
                 .containsExactlyInAnyOrderElementsOf(taken);
-            assertThat(offered).as("step 2: " + tool + " takes no setting only the host sets")
-                .noneMatch(hostOnly::contains);
+            assertThat(offered).as("step 2: " + tool + " takes no setting only the host or a person sets")
+                .noneMatch(kept::contains);
             arguments += taken.size();
         }
         assertThat(arguments).as("step 3: the sections' settings were read").isGreaterThan(80);

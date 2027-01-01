@@ -810,14 +810,35 @@ Two prerequisites, both handled by the installer:
 The setting is `restartRequired`: the watcher starts at boot, behind the
 firewall role.
 
-### The SSH trap (a decoy for guessers)
+### The SSH trap (a decoy for blocked addresses)
 
-`tools/install-host.sh --ssh-trap on` installs `hohenheim-trap`, a pretend SSH server that lets a guesser in at a
-password between the 2nd and 5th try of its address, answers a made-up shell from memory and writes down what it does.
-It runs from the installed jar as a user of its own. Off by default: it starts only where Hohenheim says this server is
-a trap (`hohenheim.ssh_trap.enabled`, asked again before every start with `--ssh-trap-door`), and refuses while
-something else listens on its port (`hohenheim.ssh_trap.port`, 22): move this server's own SSH first.
-`--ssh-trap off` stops it; its spool stays.
+Settings, Blocking, "SSH trap on this server" (`hohenheim.ssh_trap.enabled`, off by default; a person's choice, no
+assistant's tool switches it). On, Hohenheim makes a small virtual machine on this server's own Incus, seals it on a
+bridge of its own, and leads port 22 of the blocked IPv4 addresses there instead of dropping it. Off takes the machine,
+its network, its firewall chains and the copy of what it wrote away; what was seen stays listed for 30 days.
+
+- It needs `/dev/kvm`, an Incus that answers, `net.ipv4.ip_forward=1`, nftables and bans on, beside Docker the
+  forwarding exception `install-host.sh --incus-pool` installs, and 1.5 GB of free memory to begin (the machine has
+  768 MB, one processor and a disk of at most 4 GB). Where one is missing the page of the trap and the dashboard say
+  which, and blocked addresses are dropped as ever.
+- Measured on a test server: 660 to 770 MB of the server's memory, 1.6 GB of its disk, beside the 350 MB of Debian's
+  image that Incus keeps a while, and two to five minutes to make.
+- Making it takes some minutes: it fetches Debian 13 and its Java on the ordinary bridge, and only then is moved to its
+  own (`incusbr<token>`: no address translation, DHCP or name server) and given the trap. It is made anew with every
+  new Hohenheim and after 30 days; meanwhile the way there is closed. One that is restarted gets four minutes to come up.
+- Who is led there: an address in the kernel's sets of blocked ones, its port 22 alone; everything else of it stays
+  dropped. Where SSH is open to some countries only, a blocked address from elsewhere is led there too and one nobody
+  blocked is dropped by the list. A country refused whole, a listed network and a blocked IPv6 address stay dropped whole.
+- The firewall lets the machine answer and nothing else: it begins no connection, to elsewhere or to this server.
+  `nft list table inet hohenheim_<token>` shows it in the `trap_*` chains.
+- It lets a guesser in at a password between the 2nd and 5th try of its address, answers a made-up shell from memory and
+  writes down what it does, which Hohenheim fetches every minute. What it wrote, the passwords tried included, lies in
+  the machine and in Hohenheim's `data/ssh-trap` for up to two hours after it was read, also while no password is kept.
+
+In the machine, and by hand on a server that is nothing but a trap, `tools/install-host.sh --ssh-trap on` installs
+`hohenheim-trap`, which runs as a user of its own. By hand it starts only where that setting is on (asked again before
+every start with `--ssh-trap-door`), and refuses while something else listens on its port (`hohenheim.ssh_trap.port`,
+22): move this server's own SSH first. `--ssh-trap off` stops it; its spool stays.
 
 What keeps it in, each on its own:
 
