@@ -28,6 +28,7 @@ import be.elevenways.hohenheim.server.task.CleanOldReleaseCopies;
 import be.elevenways.hohenheim.server.task.KeepLocalNetworks;
 import be.elevenways.hohenheim.server.task.KeepSharedFolderAccess;
 import be.elevenways.hohenheim.server.task.ReportServerAddresses;
+import be.elevenways.hohenheim.server.task.KeepRecoveryArchive;
 import be.elevenways.hohenheim.server.task.KeepSshPenalties;
 import be.elevenways.hohenheim.server.task.KeepSshTrap;
 import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
@@ -127,6 +128,7 @@ class HohenheimTaskBootstrapTest {
         CleanOrphanCertificates.class,
         KeepSystemsUpdated.class,
         MeasureServersWeekly.class,
+        KeepRecoveryArchive.class,
         KeepSshPenalties.class,
         KeepSshTrap.class,
         KeepVpnWayIns.class,

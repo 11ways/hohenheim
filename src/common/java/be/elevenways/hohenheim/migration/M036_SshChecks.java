@@ -17,6 +17,8 @@ import java.util.List;
  *
  * The SSH trap of a server (lane hh-trap, 2027-01-02): how it stands, who got in, what they did and the names they tried.
  *
+ * The newest recovery archive on a storage (lane hh-trap, 2027-01-02): when it was made, its name and its seal.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -136,10 +138,20 @@ public final class M036_SshChecks extends HohenheimMigration {
             table.addIndex("ssh_trap_tries_address_name_index", List.of("address", "name"));
             table.addIndex("ssh_trap_tries_last_at_index", List.of("last_at"));
         });
+        builder.alterTable("backup_targets", table -> {
+            table.addColumn("recovery_made_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("recovery_key", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("recovery_sealed", ColumnType.BOOLEAN, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        builder.alterTable("backup_targets", table -> {
+            table.dropColumn("recovery_sealed");
+            table.dropColumn("recovery_key");
+            table.dropColumn("recovery_made_at");
+        });
         builder.alterTable("instance_volumes", table -> table.dropColumn("split_kept_at"));
         for (String volumes : List.of("instance_volumes", "instance_template_volumes")) {
             builder.alterTable(volumes, table -> {

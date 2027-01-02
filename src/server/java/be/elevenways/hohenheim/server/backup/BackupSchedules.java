@@ -57,14 +57,8 @@ public final class BackupSchedules {
         if (schedules.isEmpty()) {
             return backing;
         }
-        Set<Integer> backingUp = new LinkedHashSet<>();
-        for (Row step : Models.get(RecordScheduleStepModel.class).find().noCache()
-                .where(RecordScheduleStepModel.SCHEDULE_ID.in(schedules.stream()
-                    .map(schedule -> (Integer) schedule.get(RecordScheduleModel.ID)).toList()))
-                .where(RecordScheduleStepModel.ACTION.eq(InstanceOperations.BACKUP.id().toString()))
-                .all()) {
-            backingUp.add(step.get(RecordScheduleStepModel.SCHEDULE_ID));
-        }
+        Set<Integer> backingUp = backingUp(schedules.stream()
+            .map(schedule -> (Integer) schedule.get(RecordScheduleModel.ID)).toList());
         for (Row schedule : schedules) {
             if (backingUp.contains((Integer) schedule.get(RecordScheduleModel.ID))) {
                 backing.computeIfAbsent(Integer.valueOf(schedule.get(RecordScheduleModel.RECORD_ID)),
@@ -72,6 +66,18 @@ public final class BackupSchedules {
             }
         }
         return backing;
+    }
+
+    /** @return the ids among these schedules that hold a back up step */
+    private static @NonNull Set<Integer> backingUp(@NonNull List<Integer> scheduleIds) {
+        Set<Integer> backingUp = new LinkedHashSet<>();
+        for (Row step : Models.get(RecordScheduleStepModel.class).find().noCache()
+                .where(RecordScheduleStepModel.SCHEDULE_ID.in(scheduleIds))
+                .where(RecordScheduleStepModel.ACTION.eq(InstanceOperations.BACKUP.id().toString()))
+                .all()) {
+            backingUp.add(step.get(RecordScheduleStepModel.SCHEDULE_ID));
+        }
+        return backingUp;
     }
 
     /**
@@ -89,6 +95,17 @@ public final class BackupSchedules {
             }
         }
         return soonest;
+    }
+
+    /** @return whether a switched-on schedule that backs an app up has its next run between the two instants */
+    public static boolean anyBetween(@NonNull Instant from, @NonNull Instant until) {
+        List<Integer> due = Models.get(RecordScheduleModel.class).find().noCache().only(RecordScheduleModel.ID)
+            .where(RecordScheduleModel.MODEL.eq(InstanceModel.MODEL_ID.toString()))
+            .where(RecordScheduleModel.ENABLED.eq(true))
+            .where(RecordScheduleModel.NEXT_FIRE_AT.gte(from))
+            .where(RecordScheduleModel.NEXT_FIRE_AT.lte(until))
+            .all().stream().map(schedule -> (Integer) schedule.get(RecordScheduleModel.ID)).toList();
+        return !due.isEmpty() && !backingUp(due).isEmpty();
     }
 
     /**

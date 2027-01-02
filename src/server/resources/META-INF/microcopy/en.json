@@ -2091,6 +2091,12 @@
       "target": "task_description"
     }
   ],
+  "keep_recovery_archive": [
+    {"text": "Keep the recovery archive up to date", "scope": "hohenheim", "target": "task_label"},
+    {"text": "Makes it again once newer backups are done, so a server brought back from it knows them", "scope": "hohenheim", "target": "task_description"}
+  ],
+  "recovery_archive_waits": {"text": "Waits until the backups under way are done", "scope": "hohenheim"},
+  "recovery_archive_waited": {"text": "A backup was still under way after three hours: the recovery archive was made without it", "scope": "hohenheim"},
   "backup_control_plane": [
     {
       "text": "Back up the control panel",
@@ -15939,7 +15945,7 @@
   "settings.hohenheim.database.backup_path.label": "Backup path",
   "settings.hohenheim.database.backup_path.help": "Directory dumps are staged in before they go to the backup target; dumps written before the target existed stay here.",
   "settings.hohenheim.database.backup_retention.label": "Backup retention",
-  "settings.hohenheim.database.backup_retention.help": "Number of dumps kept per managed database on the backup target.",
+  "settings.hohenheim.database.backup_retention.help": "Number of dumps kept per managed database on its storage, and the number of days the recovery archive is kept.",
   "settings.hohenheim.database.backup_target.label": "Database backup target",
   "settings.hohenheim.database.backup_target.help": "Required backup target that receives every managed-database dump, encrypted; a filesystem target keeps them on this machine.",
   "settings.hohenheim.database.control_plane_backup_target.label": "The recovery archive goes to",

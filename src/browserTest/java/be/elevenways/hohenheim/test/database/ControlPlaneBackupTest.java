@@ -118,7 +118,7 @@ class ControlPlaneBackupTest {
         });
 
         // 2. The archive is UPLOADED to the storage, and the storage's own re-hash is what
-        //    "verified" means. Two older archives are already there, written as the folder target
+        //    "verified" means. Three older archives of two days are already there, written as the folder target
         //    of before laid them out, so retention has something to prune -- ON THE STORAGE, which
         //    is the only place they exist; an interrupted SSH-era upload's staged name beside them
         //    is no archive and is neither counted nor pruned. The storage is a folder of this server,
@@ -130,6 +130,8 @@ class ControlPlaneBackupTest {
             "old-1");
         Files.writeString(targetRoot.resolve("control-plane/control-plane-20200102-000000.zrec"),
             "old-2");
+        Files.writeString(targetRoot.resolve("control-plane/control-plane-20200102-033000.zrec"),
+            "old-2, made again after the night's last backup");
         Files.writeString(targetRoot.resolve("control-plane/control-plane-20200103-000000.zrec.part"),
             "half an upload");
 
@@ -153,9 +155,9 @@ class ControlPlaneBackupTest {
             .as("step 2: and the bytes the TARGET holds hash to what was recorded")
             .isEqualTo(archive.sha256());
         assertThat(BackupStorages.list(target, ControlPlaneBackups.KEY_PREFIX))
-            .as("step 2: retention keeps the newest 2 archives ON THE TARGET")
+            .as("step 2: retention keeps 2 days ON THE TARGET, of a day before this one its last archive alone")
             .containsExactlyInAnyOrder(
-                "control-plane/control-plane-20200102-000000.zrec", archive.key());
+                "control-plane/control-plane-20200102-033000.zrec", archive.key());
 
         // 2b. With the operator's passphrase the archive leaves sealed: the storage holds no SQLite page and no key
         //     of the keyring, only the seal's header and its segments. (Another storage: an archive's key names its

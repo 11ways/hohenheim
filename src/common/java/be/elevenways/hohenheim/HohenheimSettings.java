@@ -819,7 +819,8 @@ public class HohenheimSettings {
                 Integer.class)
             .inputName("dump_retention")
             .defaultValue(7)
-            .description("Number of dumps kept per managed database on the backup target")
+            .description("Number of dumps kept per managed database on the backup target, and of how many days"
+                + " the recovery archive is kept there")
             .build();
 
         /**

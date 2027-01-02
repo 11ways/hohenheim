@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -37,9 +38,12 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Control-plane recovery archives: hohenheim's OWN database plus the field-encryption keyring
@@ -102,12 +106,31 @@ public final class ControlPlaneBackups {
         }
         int retention = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_RETENTION);
         Row storage = requireDestinationRow(name);
-        if (BorgBackups.isBorg(storage)) {
-            return backupToRepository(HohenheimDatabase.datasource(), FieldEncryption.requireKeyring(), storage,
-                stagingDirectory(), configuredPassphrase());
-        }
-        return backupNow(HohenheimDatabase.datasource(), FieldEncryption.requireKeyring(),
-            BackupStorages.of(storage), stagingDirectory(), retention, name, configuredPassphrase());
+        char[] passphrase = configuredPassphrase();
+        // Before the database is read: a backup that ends while it is being read may be missing from the archive.
+        Instant began = Now.instant();
+        Archive archive = BorgBackups.isBorg(storage)
+            ? backupToRepository(HohenheimDatabase.datasource(), FieldEncryption.requireKeyring(), storage,
+                stagingDirectory(), passphrase)
+            : backupNow(HohenheimDatabase.datasource(), FieldEncryption.requireKeyring(), BackupStorages.of(storage),
+                stagingDirectory(), retention, name, passphrase);
+        // No record hook runs: what Hohenheim made is no change a person made of the storage.
+        Models.get(BackupTargetModel.class).find().where(BackupTargetModel.ID.eq(storage.get(BackupTargetModel.ID)))
+            .assign(BackupTargetModel.RECOVERY_MADE_AT, began)
+            .assign(BackupTargetModel.RECOVERY_KEY, archive.key())
+            .assign(BackupTargetModel.RECOVERY_SEALED, passphrase != null).updateAll();
+        return archive;
+    }
+
+    /**
+     * @return when the newest archive on the configured storage read the database, so it knows every backup that had
+     *         ended by then; null when that storage got none (or none since this was kept)
+     */
+    public static @Nullable Instant newestMadeAt() {
+        String name = configuredDestinationName();
+        Row storage = name == null ? null : Models.get(BackupTargetModel.class).find().noCache()
+            .where(BackupTargetModel.NAME.eq(name)).first();
+        return storage == null ? null : storage.get(BackupTargetModel.RECOVERY_MADE_AT);
     }
 
     /**
@@ -196,7 +219,7 @@ public final class ControlPlaneBackups {
      * first and the keyring read second, so the archived keyring is never older than the
      * archived database.
      *
-     * @param retention  how many archives to keep on the target; 0 or less keeps everything
+     * @param retention  of how many days to keep archives on the target ({@link #prune}); 0 or less keeps everything
      * @param passphrase what the archive is sealed with before it is uploaded, null to upload it in the clear
      * @return the created archive, re-hashed by the target before this returns
      */
@@ -261,24 +284,42 @@ public final class ControlPlaneBackups {
     }
 
     /**
-     * Delete the oldest archives beyond the retention count.
+     * Keeps every archive of the newest day that has one and the last of each day before it, {@code days} days in all,
+     * and deletes the others.
+     *
+     * AIDEV-NOTE: by the day and no longer by the archive since several are made in one night (KeepRecoveryArchive): a
+     * count of 7 would have kept three nights. The day is the key's own, in UTC.
      *
      * The keys are timestamp-suffixed, so lexicographic order IS chronological order.
      *
      * @return how many were removed
      */
-    private static int prune(@NonNull StorageAdapter target, int retention) throws IOException {
-        if (retention <= 0) {
+    private static int prune(@NonNull StorageAdapter target, int days) throws IOException {
+        if (days <= 0) {
             return 0;
         }
         List<String> keys = new ArrayList<>(BackupStorages.list(target, KEY_PREFIX));
         keys.sort(Comparator.reverseOrder());
         int pruned = 0;
-        for (int index = retention; index < keys.size(); index++) {
-            BackupStorages.delete(target, keys.get(index));
+        Set<String> kept = new LinkedHashSet<>();
+        for (String key : keys) {
+            String day = dayOf(key);
+            boolean newestDay = kept.isEmpty() || (kept.size() == 1 && kept.contains(day));
+            if (newestDay || (kept.size() < days && !kept.contains(day))) {
+                kept.add(day);
+                continue;
+            }
+            BackupStorages.delete(target, key);
             pruned++;
         }
         return pruned;
+    }
+
+    /** @return the day in an archive's key; a key of another form is a day of its own */
+    private static @NonNull String dayOf(@NonNull String key) {
+        String start = KEY_PREFIX + ARCHIVE_NAME;
+        int end = key.indexOf('-', Math.min(start.length(), key.length()));
+        return key.startsWith(start) && end > 0 ? key.substring(start.length(), end) : key;
     }
 
     /** @return the archives the configured target currently holds, newest first */

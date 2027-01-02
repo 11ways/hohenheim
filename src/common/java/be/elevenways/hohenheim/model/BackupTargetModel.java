@@ -111,6 +111,18 @@ public class BackupTargetModel extends Model {
      */
     public static final SchemaField REPOSITORY = SCHEMA.addField(SchemaField.builder("repository").build());
 
+    /**
+     * When the newest recovery archive sent here read the database, its name on the storage and whether a passphrase
+     * seals it; null while none was sent. What a restored server lists ends there, so it says whether a later backup
+     * asks for another archive (KeepRecoveryArchive).
+     */
+    public static final DateTimeField RECOVERY_MADE_AT = SCHEMA.addField(
+        DateTimeField.builder().name("recovery_made_at").build());
+    public static final StringField RECOVERY_KEY = SCHEMA.addField(
+        StringField.builder().name("recovery_key").nullable(true).filterable(false).build());
+    public static final BooleanField RECOVERY_SEALED = SCHEMA.addField(
+        BooleanField.builder("recovery_sealed").nullable(true).build());
+
     static {
         SCHEMA.setDisplayFields(NAME);
         // Deleting a target used to succeed while COMPLETE backup rows still pointed at

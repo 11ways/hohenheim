@@ -21,6 +21,7 @@ import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
+import be.elevenways.zenit.server.orm.crypto.KeyringGuard;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -72,6 +73,8 @@ public final class BackupLaneFixture {
         targetRoot.toFile().deleteOnExit();
         FieldEncryption.installKeyring(EncryptionKeyring.loadOrCreate(
             staging.resolve("test-ring.keys")));
+        // The database may have recorded the key of its boot, and a recovery archive is refused for a pair that differs.
+        KeyringGuard.syncMarkerToActiveKey(datasource);
 
         FakeNativeDaemons.register();
         int[] ids = new int[2];

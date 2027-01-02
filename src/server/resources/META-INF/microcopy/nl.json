@@ -2091,6 +2091,12 @@
       "target": "task_description"
     }
   ],
+  "keep_recovery_archive": [
+    {"text": "Het herstelarchief bijhouden", "scope": "hohenheim", "target": "task_label"},
+    {"text": "Maakt het opnieuw zodra nieuwere back-ups klaar zijn, zodat een server die eruit terugkomt ze kent", "scope": "hohenheim", "target": "task_description"}
+  ],
+  "recovery_archive_waits": {"text": "Wacht tot de lopende back-ups klaar zijn", "scope": "hohenheim"},
+  "recovery_archive_waited": {"text": "Na drie uur was er nog een back-up bezig: het herstelarchief werd zonder die back-up gemaakt", "scope": "hohenheim"},
   "backup_control_plane": [
     {
       "text": "Het controlepaneel back-uppen",
@@ -15939,7 +15945,7 @@
   "settings.hohenheim.database.backup_path.label": "Back-uppad",
   "settings.hohenheim.database.backup_path.help": "Map waarin dumps klaargezet worden voor ze naar het back-updoel gaan; dumps van voor het doel blijven hier staan.",
   "settings.hohenheim.database.backup_retention.label": "Bewaarde back-ups",
-  "settings.hohenheim.database.backup_retention.help": "Aantal dumps dat per beheerde database op het back-updoel bewaard blijft.",
+  "settings.hohenheim.database.backup_retention.help": "Aantal dumps dat per beheerde database in de opslag bewaard blijft, en aantal dagen dat het herstelarchief bewaard blijft.",
   "settings.hohenheim.database.backup_target.label": "Back-updoel van databases",
   "settings.hohenheim.database.backup_target.help": "Verplicht back-updoel dat elke dump van een beheerde database versleuteld ontvangt; een bestandssysteemdoel houdt ze op deze machine.",
   "settings.hohenheim.database.control_plane_backup_target.label": "Het herstelarchief gaat naar",

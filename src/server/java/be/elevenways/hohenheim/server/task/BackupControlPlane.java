@@ -5,12 +5,14 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
+import be.elevenways.hohenheim.server.host.system.NightWaits;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -23,6 +25,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
@@ -42,6 +45,15 @@ public class BackupControlPlane extends ScheduledTask {
     /** The task's catalog id, also the {@code system_task_history.task_type} its runs are stored under. */
     public static final Identifier ID = HohenheimIds.id("backup_control_plane");
 
+    /**
+     * How long an archive waits for backups under way: one that runs longer, or hangs, is not waited for. Below
+     * CheckBackupsDue's grace, so a night that waited is never told as one without an archive.
+     */
+    static final Duration WAITS_AT_MOST = Duration.ofHours(3);
+
+    /** How often an archive that waits looks whether the backups ended. */
+    private static final Duration LOOKS_AGAIN = Duration.ofSeconds(20);
+
     @Override
     public @NonNull Identifier id() {
         return ID;
@@ -59,7 +71,7 @@ public class BackupControlPlane extends ScheduledTask {
 
     @Override
     public @NonNull List<ScheduleDeclaration> schedules() {
-        // 02:30 UTC: before the 03:00 tenant dumps, so both land in the same nightly window.
+        // What makes one a day; the one after the night's last backup is KeepRecoveryArchive's.
         return List.of(ScheduleDeclaration.fallback("30 2 * * *"));
     }
 
@@ -93,6 +105,9 @@ public class BackupControlPlane extends ScheduledTask {
         if (missing != null) {
             throw Violations.ofForm(missing);
         }
+        if (!waitForBackups(ctx)) {
+            return;
+        }
         String target = ControlPlaneBackups.configuredDestinationName();
         try {
             ControlPlaneBackups.backupNow();
@@ -107,6 +122,41 @@ public class BackupControlPlane extends ScheduledTask {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("control_plane_backup_failed")
                 .withArg("target", target));
         }
+    }
+
+    /**
+     * Waits while backups are made or sent, for {@link #WAITS_AT_MOST}: an archive made meanwhile would not know them.
+     *
+     * @param ctx the run, null for none
+     * @return false when the run was asked to stop meanwhile
+     */
+    private static boolean waitForBackups(@Nullable TaskContext ctx) {
+        Now.Stopwatch waited = Now.stopwatch();
+        boolean told = false;
+        while (NightWaits.backingUp()) {
+            if (ctx != null && ctx.stopAtCheckpoint()) {
+                return false;
+            }
+            if (waited.elapsedNanos() >= WAITS_AT_MOST.toNanos()) {
+                Blast.log("TASK: BackupControlPlane waited", WAITS_AT_MOST, "for a backup that did not end: the"
+                    + " archive is made without it");
+                if (ctx != null) {
+                    ctx.report(HohenheimMicrocopy.HOHENHEIM.of("recovery_archive_waited"));
+                }
+                return true;
+            }
+            if (!told && ctx != null) {
+                ctx.report(HohenheimMicrocopy.HOHENHEIM.of("recovery_archive_waits"));
+            }
+            told = true;
+            try {
+                Pace.sleep(LOOKS_AGAIN, () -> ctx != null && ctx.shouldStop());
+            } catch (InterruptedException ended) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
