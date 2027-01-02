@@ -18,6 +18,7 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.setting.ContentLocales;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -70,11 +71,26 @@ public final class BorgSheet {
 
     /** @return the sheet's text in the reader's words: everything that opens the repository without Hohenheim */
     public static @NonNull String sheetOf(@NonNull Row storage, @NonNull AccessContext reader) {
+        return reader.text(wordsOf(storage)) + "\n";
+    }
+
+    /** @return {@link #sheetOf} for an offline command, which has no reader: in this installation's own language */
+    public static @NonNull String sheetOffline(@NonNull Row storage) {
+        return ContentLocales.forSender(wordsOf(storage), null) + "\n";
+    }
+
+    /** @return the private key this Hohenheim signs in to the repository's server with, as its file holds it */
+    public static @NonNull String signInKeyOf(@NonNull Row storage) {
+        return Objects.requireNonNull(BorgStorageKind.textOf(HohenheimStorages.readableSettings(storage)
+            .get(BorgStorageKind.PRIVATE_KEY.getName())), "a Borg storage is saved with its key");
+    }
+
+    private static @NonNull Microcopy wordsOf(@NonNull Row storage) {
         Map<String, Object> settings = HohenheimStorages.readableSettings(storage);
         BorgAddress address = BorgStorageKind.addressOf(settings);
         String hostKey = BorgStorageKind.textOf(settings.get(BorgStorageKind.HOST_KEY.getName()));
         Map<String, Object> repository = RawValues.map(storage.get(BackupTargetModel.REPOSITORY));
-        Microcopy words = HohenheimMicrocopy.BACKUP_TARGET.of("borg_sheet")
+        return HohenheimMicrocopy.BACKUP_TARGET.of("borg_sheet")
             .withArg("name", String.valueOf((Object) storage.get(BackupTargetModel.NAME)))
             .withArg("at", Now.instant())
             .withArg("address", address.spelled())
@@ -86,7 +102,6 @@ public final class BorgSheet {
                 settings.get(BorgStorageKind.PASSPHRASE.getName()))))
             .withArg("key", Objects.requireNonNullElse(BorgStorageKind.textOf(
                 settings.get(BorgStorageKind.REPOSITORY_KEY.getName())), "").strip());
-        return reader.text(words) + "\n";
     }
 
     /**

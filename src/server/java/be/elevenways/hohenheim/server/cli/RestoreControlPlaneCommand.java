@@ -2,12 +2,14 @@ package be.elevenways.hohenheim.server.cli;
 
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
+import be.elevenways.hohenheim.server.recovery.KeptSettings;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.server.cli.OfflineCommand;
 import be.elevenways.zenit.server.cli.OfflineCommandContext;
 import be.elevenways.zenit.server.cli.OfflineCommandException;
 import be.elevenways.zenit.server.orm.backup.RecoveryArchive;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.Console;
 import java.io.IOException;
@@ -43,6 +45,9 @@ public final class RestoreControlPlaneCommand implements OfflineCommand {
     /** Names a file holding the passphrase of a sealed archive, for a restore run without a console. */
     public static final String PASSPHRASE_FILE = "--passphrase-file";
 
+    /** Says beforehand that the server the archive is of is off for good, for a restore run without a console. */
+    public static final String OLD_SERVER_IS_OFF = "--old-server-is-off";
+
     @Override
     public @NonNull String flag() {
         return FLAG;
@@ -50,8 +55,8 @@ public final class RestoreControlPlaneCommand implements OfflineCommand {
 
     @Override
     public @NonNull String describe() {
-        return "<path|archive key> [--passphrase-file=<path>]  restore a control-plane archive over this host's"
-            + " database and keyring (offline only, verified before anything is replaced; a sealed archive asks its"
+        return "<path|archive key> [--passphrase-file=<path>] [--old-server-is-off]  restore a control-plane archive over"
+            + " this host's database and keyring (offline only, verified before anything is replaced; a sealed archive asks its"
             + " passphrase)";
     }
 
@@ -101,9 +106,18 @@ public final class RestoreControlPlaneCommand implements OfflineCommand {
         char[] passphrase = null;
         try {
             if (ControlPlaneBackups.isSealed(archive)) {
-                passphrase = passphrase(context);
+                passphrase = ArchiveArguments.passphrase(context);
             }
-            return ControlPlaneBackups.restore(archive, passphrase);
+            // This machine's keyring holds the archive's own key: it is that server, as at the way back from an update.
+            boolean own = ControlPlaneBackups.isOfThisInstallation(archive, passphrase);
+            if (!own) {
+                requireOldServerOff(context);
+            }
+            RecoveryArchive.Restored restored = ControlPlaneBackups.restore(archive, passphrase);
+            if (!own) {
+                KeptSettings.putBack(ControlPlaneBackups.keyringFile(), context::print);
+            }
+            return restored;
         } catch (IOException unreadable) {
             throw new OfflineCommandException("The recovery archive cannot be read: " + unreadable.getMessage());
         } catch (IllegalStateException refused) {
@@ -115,21 +129,31 @@ public final class RestoreControlPlaneCommand implements OfflineCommand {
         }
     }
 
-    /** @return the passphrase from {@link #PASSPHRASE_FILE}, else asked on the console */
-    private static char @NonNull [] passphrase(@NonNull OfflineCommandContext context) throws IOException {
-        String file = context.option(PASSPHRASE_FILE);
-        if (file != null) {
-            // Only the file's line end goes: the passphrase is the setting's value exactly, spaces included.
-            return Files.readString(Path.of(file)).replaceFirst("\\r?\\n$", "").toCharArray();
+    /**
+     * Says what the restored Hohenheim does from its first start and asks whether the server it is of is off for good.
+     *
+     * AIDEV-NOTE: asked here and not at the start, so it is asked once, before anything is replaced, by whoever is
+     * there to answer. Two that run as one server harm each other: they move the same dynamic names, order the same
+     * certificates, answer one master, drive the same other servers and remove each other's backups by their keep rules.
+     *
+     * @throws OfflineCommandException when it is not said, nothing restored then
+     */
+    private static void requireOldServerOff(@NonNull OfflineCommandContext context) {
+        if (context.has(OLD_SERVER_IS_OFF)) {
+            return;
         }
+        context.print("This archive is of another machine. From its first start, the Hohenheim you put back here acts as"
+            + " that server: it reports to its master, sends its alerts and mails, asks for certificates, answers for its"
+            + " domains and moves its dynamic names to this machine, runs its schedules and deploys, drives its other"
+            + " servers, and writes to and cleans up the same backup storages.");
+        context.print("If the old server still runs, or starts again later, the two harm each other. Switch it off and"
+            + " keep it off: disconnect its disk, or its network, if it could start by itself.");
         Console console = System.console();
-        char[] typed = console == null ? null : console.readPassword("Passphrase of the recovery archive: ");
-        if (typed == null || typed.length == 0) {
-            throw new OfflineCommandException("This recovery archive is sealed with a passphrase: run the restore"
-                + " on a console to type it, or name a file holding it with " + PASSPHRASE_FILE + "=<path>."
-                + " Nothing was restored.");
+        String said = console == null ? null : console.readLine("Is the old server off for good? Type yes: ");
+        if (said == null || !said.trim().equalsIgnoreCase("yes")) {
+            throw new OfflineCommandException("Nothing was restored. Once the old server is off for good, run this again"
+                + " and answer yes, or add " + OLD_SERVER_IS_OFF + " where there is no console to answer on.");
         }
-        return typed;
     }
 
     /** A pointer that is not a readable local file is treated as a key on the target, unless it is a full path. */
@@ -153,13 +177,13 @@ public final class RestoreControlPlaneCommand implements OfflineCommand {
      * AIDEV-NOTE: the command runs as the service's user (hohenheim-offline), to whom a folder of root's is closed: a
      * file put in /root, where root lands, read as "no such backup on the storage" (test of 2026-12-31).
      */
-    private static @NonNull String cannotOpen(@NonNull String file) {
+    static @NonNull String cannotOpen(@NonNull String file) {
         String user = System.getProperty("user.name");
         String folder = System.getProperty("java.io.tmpdir");
         return "This command runs as " + user + ", who cannot open " + file + ": there is no such file, or it or its"
             + " folder is closed to " + user + ", as /root is. Put the file where " + user + " can read it, for instance: cp "
             + file + " " + folder + "/recovery.zrec && chown " + user + ": " + folder + "/recovery.zrec, and give that"
-            + " path. Nothing was restored.";
+            + " path. Nothing was done.";
     }
 
     /**
@@ -177,7 +201,8 @@ public final class RestoreControlPlaneCommand implements OfflineCommand {
         if (warning != null) {
             context.warn(warning);
         }
-        context.print("Start the server to boot on the restored database.");
+        context.print("Start the server to boot on the restored database. From its first start it acts as the server the"
+            + " archive is of, and looks through the backup storages for backups made after the archive.");
         context.print("On a new or reinstalled server, or a new disk, its apps stay stopped until you say so once: open"
             + " the server in the panel and press \"This disk is new and empty\". Then restore each app's newest backup"
             + " as a new app; the attention list names them. docs/recover-a-server.md says it step by step.");

@@ -109,6 +109,12 @@ public final class ControlPlaneBackups {
         int retention = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_RETENTION);
         Row storage = requireDestinationRow(name);
         char[] passphrase = configuredPassphrase();
+        try {
+            KeptSettings.keep();
+        } catch (IOException | RuntimeException unkept) {
+            // An archive with older settings, or none, still brings every app back.
+            Blast.log("TASK: the settings could not be kept for the recovery archive -", unkept.getMessage());
+        }
         // Before the database is read: a backup that ends while it is being read may be missing from the archive.
         Instant began = Now.instant();
         Archive archive = BorgBackups.isBorg(storage)
@@ -477,51 +483,90 @@ public final class ControlPlaneBackups {
     }
 
     /**
-     * {@link #restore(Path)} of an archive that may be sealed: opened with the passphrase into a private file in the
-     * JVM's own temporary folder, never beside the archive, whose folder may be closed to this user; it is removed
-     * whatever happens, before anything is replaced.
+     * An archive ready to be read: the file itself when it is in the clear, else what its passphrase opened, in a
+     * private file that goes when this is closed.
+     *
+     * @param copy whether the file is such a private one
+     */
+    public record Opened(@NonNull Path file, boolean copy) implements AutoCloseable {
+        @Override
+        public void close() {
+            if (this.copy) {
+                deleteQuietly(this.file);
+            }
+        }
+    }
+
+    /**
+     * Opens an archive that may be sealed: with the passphrase into a private file in the JVM's own temporary folder,
+     * never beside the archive, whose folder may be closed to this user.
      *
      * @param passphrase what the archive was sealed with; null for an archive in the clear
      * @throws IllegalStateException in plain words when the archive is sealed and no passphrase or a wrong one was
-     *         given, or it cannot be opened; nothing is replaced then
+     *         given, or it cannot be opened
+     */
+    public static @NonNull Opened open(@NonNull Path archive, char @Nullable [] passphrase) {
+        Path opened = null;
+        boolean whole = false;
+        try {
+            if (!isSealed(archive)) {
+                return new Opened(archive, false);
+            }
+            if (passphrase == null) {
+                throw new IllegalStateException("This recovery archive is sealed with a passphrase: give it to"
+                    + " restore. Nothing was restored.");
+            }
+            opened = Files.createTempFile("hohenheim-opened-", ".zrec");
+            try (InputStream in = Files.newInputStream(archive);
+                 OutputStream out = Files.newOutputStream(opened)) {
+                PassphraseSeal.open(passphrase, in, out);
+            } catch (PassphraseSeal.WrongPassphraseException wrong) {
+                throw new IllegalStateException("The passphrase does not open this recovery archive."
+                    + " Nothing was restored.");
+            }
+            whole = true;
+            return new Opened(opened, true);
+        } catch (IOException unreadable) {
+            throw new IllegalStateException("The recovery archive cannot be opened: " + unreadable.getMessage()
+                + ". Nothing was restored.", unreadable);
+        } finally {
+            if (!whole) {
+                deleteQuietly(opened);
+            }
+        }
+    }
+
+    /**
+     * @return whether the archive is of the installation on this machine: the keyring here holds the key the archive
+     *         was made under, as at the way back from an update; never true where there is no keyring yet
+     */
+    public static boolean isOfThisInstallation(@NonNull Path archive, char @Nullable [] passphrase) {
+        Path keyring = keyringFile();
+        if (!Files.isRegularFile(keyring)) {
+            return false;
+        }
+        try (Opened opened = open(archive, passphrase)) {
+            return EncryptionKeyring.loadOrCreate(keyring).containsKey(
+                RecoveryArchive.verify(opened.file()).activeKeyId());
+        }
+    }
+
+    /**
+     * {@link #restore(Path)} of an archive that may be sealed ({@link #open}); nothing is replaced when it does not
+     * open.
+     *
+     * @param passphrase what the archive was sealed with; null for an archive in the clear
+     * @throws IllegalStateException in plain words as {@link #open} says
      */
     public static RecoveryArchive.@NonNull Restored restore(@NonNull Path archive, char @Nullable [] passphrase) {
         DatasourceFactory.Resolution configured = HohenheimDatabase.resolution();
         boolean file = DatabaseEngine.forUrl(configured.url()) == DatabaseEngine.SQLITE;
         Path database = file ? databaseFile() : null;
         Path keyring = keyringFile();
-        Path opened = null;
-        Path source = archive;
-        try {
-            if (isSealed(archive)) {
-                if (passphrase == null) {
-                    throw new IllegalStateException("This recovery archive is sealed with a passphrase: give it to"
-                        + " restore. Nothing was restored.");
-                }
-                opened = Files.createTempFile("hohenheim-opened-", ".zrec");
-                try (InputStream in = Files.newInputStream(archive);
-                     OutputStream out = Files.newOutputStream(opened)) {
-                    PassphraseSeal.open(passphrase, in, out);
-                } catch (PassphraseSeal.WrongPassphraseException wrong) {
-                    throw new IllegalStateException("The passphrase does not open this recovery archive."
-                        + " Nothing was restored.");
-                }
-                source = opened;
-            }
-        } catch (IOException unreadable) {
-            deleteQuietly(opened);
-            throw new IllegalStateException("The recovery archive cannot be opened: " + unreadable.getMessage()
-                + ". Nothing was restored.", unreadable);
-        } catch (RuntimeException refused) {
-            deleteQuietly(opened);
-            throw refused;
-        }
         RecoveryArchive.Restored restored;
-        try {
-            restored = database != null ? RecoveryArchive.restore(source, database, keyring)
-                : restoreInto(source, configured, keyring);
-        } finally {
-            deleteQuietly(opened);
+        try (Opened opened = open(archive, passphrase)) {
+            restored = database != null ? RecoveryArchive.restore(opened.file(), database, keyring)
+                : restoreInto(opened.file(), configured, keyring);
         }
         RecoveryArchive.Manifest manifest = restored.manifest();
         try {

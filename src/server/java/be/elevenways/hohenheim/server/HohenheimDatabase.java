@@ -123,6 +123,20 @@ public class HohenheimDatabase {
     }
 
     /**
+     * Opens a database file that is not this machine's own as the default datasource and brings it to this program's
+     * schema: the copy a recovery archive was opened to (ArchivedStorages), in an offline command's process.
+     */
+    public static void openApart(@NonNull Path file) {
+        if (datasource != null) {
+            Datasources.unregister(Datasources.DEFAULT, datasource);
+        }
+        SqliteDatasource apart = new SqliteDatasource("jdbc:sqlite:" + file);
+        Datasources.register(Datasources.DEFAULT, apart);
+        datasource = apart;
+        new MigrationRunner(apart).migrateAndReconcile().requireSuccess();
+    }
+
+    /**
      * THE resolution of the control-plane database url: zenit's precedence over hohenheim's
      * fallback. The file a restore replaces and the file a rehearsal refuses are read from
      * here too, so they can never name a different database than the one the server opens.

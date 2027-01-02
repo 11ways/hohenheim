@@ -146,6 +146,8 @@ public final class M036_SshChecks extends HohenheimMigration {
             table.addColumn("recovery_sealed", ColumnType.BOOLEAN, column -> column.nullable(true));
             table.addColumn("looked", ColumnType.JSON, column -> column.nullable(true));
         });
+        builder.alterTable("controller_identity", table ->
+            table.addColumn("kept_settings", ColumnType.TEXT, column -> column.nullable(true)));
         for (String backups : List.of("instance_backups", "database_dumps", "site_file_backups")) {
             builder.alterTable(backups, table ->
                 table.addColumn("found_at", ColumnType.DATETIME, column -> column.nullable(true)));
@@ -154,6 +156,7 @@ public final class M036_SshChecks extends HohenheimMigration {
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        builder.alterTable("controller_identity", table -> table.dropColumn("kept_settings"));
         for (String backups : List.of("instance_backups", "database_dumps", "site_file_backups")) {
             builder.alterTable(backups, table -> table.dropColumn("found_at"));
         }

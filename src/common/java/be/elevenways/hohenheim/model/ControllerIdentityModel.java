@@ -54,6 +54,10 @@ public class ControllerIdentityModel extends Model {
     public static final TextField NEXT_REPOSITORY_PASSPHRASES = SCHEMA.addField(TextField.builder()
         .name("next_repository_passphrases").nullable(true).secret().encrypted().build());
 
+    /** This server's settings files as the newest recovery archive holds them, a JSON object by path (KeptSettings). */
+    public static final TextField KEPT_SETTINGS = SCHEMA.addField(TextField.builder().name("kept_settings")
+        .nullable(true).secret().encrypted().build());
+
     private static final Noun NOUN = new Noun(Map.of(
         "en", new Noun.Forms("controller identity", "controller identities", Map.of(NounFact.ARTICLE, "a")),
         "nl", new Noun.Forms("controlleridentiteit", "controlleridentiteiten", Map.of(NounFact.GENDER, "common"))));

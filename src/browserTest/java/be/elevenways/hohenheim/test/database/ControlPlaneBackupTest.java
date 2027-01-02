@@ -257,9 +257,19 @@ class ControlPlaneBackupTest {
             Path passphraseFile = workspace.resolve("passphrase.txt");
             Files.writeString(passphraseFile, new String(passphrase) + "\n");
             List<String> said = new ArrayList<>();
+            String[] asked = {RestoreControlPlaneCommand.FLAG, sealedThere.toString(),
+                RestoreControlPlaneCommand.PASSPHRASE_FILE + "=" + passphraseFile};
+            // On a machine that is not the archive's own it says what starting it does, and restores nothing until
+            // somebody said that the old server is off.
+            assertThat(catchThrowable(() -> RestoreControlPlaneCommand.restore(OfflineCommandContext.parse(asked,
+                    said::add), sealedThere))).as("step 5: nobody said that the old server is off")
+                .isInstanceOf(OfflineCommandException.class).hasMessageStartingWith("Nothing was restored.");
+            assertThat(said).as("step 5: what it does is said first").anyMatch(line -> line.contains("acts as that"
+                + " server: it reports to its master")).anyMatch(line -> line.contains("the two harm each other"));
+            assertThat(Files.exists(keyringFile)).as("step 5: THE ASSERTION, nothing replaced").isFalse();
+            String[] answered = {asked[0], asked[1], asked[2], RestoreControlPlaneCommand.OLD_SERVER_IS_OFF};
             RecoveryArchive.Restored restored = RestoreControlPlaneCommand.restore(OfflineCommandContext.parse(
-                new String[] {RestoreControlPlaneCommand.FLAG, sealedThere.toString(),
-                    RestoreControlPlaneCommand.PASSPHRASE_FILE + "=" + passphraseFile}, said::add), sealedThere);
+                answered, said::add), sealedThere);
             Files.setPosixFilePermissions(closed, PosixFilePermissions.fromString("rwx------"));
             assertThat(restored.manifest().activeKeyId())
                 .as("step 5: the restored archive names the key it was made under")
@@ -352,7 +362,7 @@ class ControlPlaneBackupTest {
                     RestoreControlPlaneCommand.FLAG + "=/root/recovery.zrec"}, line -> { })))
                     .as("step 4: a file in a closed folder").isInstanceOf(OfflineCommandException.class)
                     .hasMessageContaining("who cannot open /root/recovery.zrec").hasMessageContaining("as /root is")
-                    .hasMessageContaining("Nothing was restored");
+                    .hasMessageContaining("Nothing was done");
                 assertThatThrownBy(() -> new RestoreControlPlaneCommand().run(OfflineCommandContext.parse(new String[] {
                     RestoreControlPlaneCommand.FLAG + "=recovery.zrec"}, line -> { })))
                     .as("step 4: a bare name").isInstanceOf(OfflineCommandException.class)
