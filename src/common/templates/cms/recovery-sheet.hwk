@@ -1,0 +1,111 @@
+{#- A server's recovery sheet (RecoverySheetTab): where its storage is, its keys behind a recorded press, and each step
+    that brings it back, on one page a person prints or saves and keeps outside that server. -#}
+{% default t(scope: "recovery_sheet") %}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare sheet: RecoverySheetView %}
+{% declare keep: InvokeActionState = null %}
+{% extend "zenitcms:shell" var:title %}
+
+{% block "main" %}
+<style>
+    .hh-recovery-sheet {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-lg);
+        max-width: 60rem;
+    }
+
+    .hh-recovery-sheet p {
+        margin: 0;
+    }
+
+    .hh-recovery-sheet__facts {
+        display: grid;
+        grid-template-columns: minmax(10rem, max-content) 1fr;
+        gap: var(--pl-space-2xs) var(--pl-space-lg);
+        margin: 0;
+    }
+
+    .hh-recovery-sheet__facts dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .hh-recovery-sheet__facts .pl-secret-reveal__value {
+        white-space: pre-wrap;
+    }
+
+    .hh-recovery-sheet__steps {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-lg);
+        margin: 0;
+        padding-inline-start: var(--pl-space-lg);
+    }
+
+    .hh-recovery-sheet__step {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-sm);
+    }
+
+    .hh-recovery-sheet__row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--pl-space-md);
+    }
+
+    @media (max-width: 40rem) {
+        .hh-recovery-sheet__facts {
+            grid-template-columns: 1fr;
+        }
+
+        .hh-recovery-sheet__facts dd {
+            margin-block-end: var(--pl-space-sm);
+        }
+    }
+</style>
+<section class="cms-resource-list-page cms-record-tab-page" data-hh-recovery-sheet>
+    {% if head != null %}{% render "zenitcms:record-head" var:head %}{% /if %}
+    <div class="hh-recovery-sheet">
+        <p class="text-muted">{{ t("lead") }}</p>
+        {% each sheet.warnings as warning %}
+        <pl-alert variant="warning" data-hh-recovery-warning><pl-alert-description>{{ warning }}</pl-alert-description></pl-alert>
+        {% /each %}
+        {% if sheet.download != null %}
+        <div class="hh-recovery-sheet__row" data-hh-recovery-keep>
+            <pl-button variant="secondary" href={% sheet.download %} data-hh-recovery-download>{{ t("download") }}</pl-button>
+            {% if keep != null %}{% render "zenitcms:action/invoke" var:action=keep %}{% /if %}
+            <span class="text-muted">{% if sheet.kept != null %}{{ sheet.kept }}{% else %}{{ t("not_kept") }}{% /if %}</span>
+        </div>
+        {% /if %}
+        {% if !sheet.facts.isEmpty() %}
+        <dl class="hh-recovery-sheet__facts">
+            {% each sheet.facts as fact %}
+            <dt class="text-muted">{{ fact.label }}</dt><dd>{{ fact.value }}</dd>
+            {% /each %}
+            {% each sheet.secrets as secret %}
+            <dt class="text-muted">{{ secret.label }}</dt><dd data-hh-recovery-key><pl-secret-reveal secret={% secret.ref %} copyLabel={% t("copy_key") %}></pl-secret-reveal></dd>
+            {% /each %}
+        </dl>
+        {% /if %}
+        {% if sheet.keyNote != null %}<p data-hh-recovery-key-note>{{ sheet.keyNote }}</p>{% /if %}
+        {% if !sheet.steps.isEmpty() %}
+        <ol class="hh-recovery-sheet__steps">
+            {% each sheet.steps as step %}
+            <li data-hh-recovery-step>
+                <div class="hh-recovery-sheet__step">
+                    <strong>{{ step.title }}</strong>
+                    <p>{{ step.text }}</p>
+                    {% if step.commands != null %}<pl-code value={% step.commands %} wrap="wrap" copy={% true %} label={% step.title %}></pl-code>{% /if %}
+                    {% if step.after != null %}<p class="text-muted">{{ step.after }}</p>{% /if %}
+                </div>
+            </li>
+            {% /each %}
+        </ol>
+        {% /if %}
+    </div>
+</section>
+{% /block %}

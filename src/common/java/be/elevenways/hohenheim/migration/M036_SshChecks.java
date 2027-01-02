@@ -145,6 +145,9 @@ public final class M036_SshChecks extends HohenheimMigration {
             table.addColumn("recovery_key", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
             table.addColumn("recovery_sealed", ColumnType.BOOLEAN, column -> column.nullable(true));
             table.addColumn("looked", ColumnType.JSON, column -> column.nullable(true));
+            table.addColumn("sheet_kept_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("sheet_kept_by", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("sheet_kept_of", ColumnType.TEXT, column -> column.nullable(true));
         });
         builder.alterTable("controller_identity", table ->
             table.addColumn("kept_settings", ColumnType.TEXT, column -> column.nullable(true)));
@@ -161,6 +164,9 @@ public final class M036_SshChecks extends HohenheimMigration {
             builder.alterTable(backups, table -> table.dropColumn("found_at"));
         }
         builder.alterTable("backup_targets", table -> {
+            table.dropColumn("sheet_kept_of");
+            table.dropColumn("sheet_kept_by");
+            table.dropColumn("sheet_kept_at");
             table.dropColumn("looked");
             table.dropColumn("recovery_sealed");
             table.dropColumn("recovery_key");

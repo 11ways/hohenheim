@@ -126,6 +126,18 @@ public class BackupTargetModel extends Model {
     /** What the newest look for backups without a record found here (FoundBackups.Looked); null before one. */
     public static final SchemaField LOOKED = SCHEMA.addField(SchemaField.builder("looked").build());
 
+    /**
+     * When somebody last said they keep the recovery sheet of this storage, who, and a digest of what stood on it: a
+     * storage or key changed since is asked for again (RecoverySheet). The digest is of its keys too, so it is stored
+     * as they are and never told to a master.
+     */
+    public static final DateTimeField SHEET_KEPT_AT = SCHEMA.addField(
+        DateTimeField.builder().name("sheet_kept_at").build());
+    public static final StringField SHEET_KEPT_BY = SCHEMA.addField(
+        StringField.builder().name("sheet_kept_by").nullable(true).filterable(false).build());
+    public static final StringField SHEET_KEPT_OF = SCHEMA.addField(
+        StringField.builder().name("sheet_kept_of").nullable(true).secret().encrypted().build());
+
     static {
         SCHEMA.setDisplayFields(NAME);
         // Deleting a target used to succeed while COMPLETE backup rows still pointed at

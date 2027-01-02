@@ -35,6 +35,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import be.elevenways.zenit.common.session.SessionToken;
 import be.elevenways.zenit.common.flash.FlashNotice;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -480,6 +481,25 @@ public abstract class HohenheimTestBase extends ZenitBrowserTestBase {
             .header("X-Api-Key", key)
             .header("Content-Type", "application/dry")
             .POST(HttpRequest.BodyPublishers.ofString(body)));
+    }
+
+    /** Whether pages are photographed: for a look beside a board, never in an ordinary run, which it doubles. */
+    private static final boolean PHOTOGRAPHS = Boolean.getBoolean("hohenheim.photographs");
+
+    /**
+     * Nothing of the page stands past its edge, wide or on a phone; photographed so into {@code shots} with
+     * -Dhohenheim.photographs=true.
+     */
+    protected void photographed(@NonNull Path shots, @NonNull String name) {
+        for (int width : new int[] {390, 1280}) {
+            page.setViewportSize(width, width == 390 ? 844 : 900);
+            assertThat(((Number) page.evaluate("() => document.documentElement.scrollWidth - innerWidth")).intValue())
+                .as("%s at %s px: nothing past the edge", name, width).isLessThanOrEqualTo(0);
+            if (PHOTOGRAPHS) {
+                page.screenshot(new Page.ScreenshotOptions().setPath(shots.resolve(name + "-" + width + ".png"))
+                    .setFullPage(true));
+            }
+        }
     }
 
     /** THE transport: redirects are answers here, never followed. */

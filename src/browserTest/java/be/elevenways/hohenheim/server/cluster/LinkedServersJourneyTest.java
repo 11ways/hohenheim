@@ -2401,6 +2401,17 @@ class LinkedServersJourneyTest {
             assertThat(shown(keys)).as("step 2b: named at Kuifje").contains("Jelle, laptop", "Change the name")
                 .doesNotContain("No name");
 
+            // 2c. Kuifje's recovery sheet on the master, drawn from what it remembers, so it is there when Kuifje is not:
+            //     where its storage is and how it is brought back, and that its key is told to no other server.
+            assertThat(kuifje.ask("recovery-storage offsite-kuifje secret-of-kuifje")).isEqualTo("ok");
+            settle(kuifje);
+            assertThat(shown("/admin/" + HohenheimSlugs.HOSTS + "/" + listKey + "/page/"
+                    + HohenheimSlugs.Tab.RECOVERY_SHEET)).as("step 2c")
+                .contains("https://s3.example.test", "offsite-kuifje", "control-plane/control-plane-20270101-033000.zrec",
+                    "rclone --config /root/recovery.conf lsf", "tells its secrets to no other server", "allow_private_networks")
+                .doesNotContain("secret-of-kuifje").doesNotContain("data-hh-recovery-key=")
+                .doesNotContain("data-hh-recovery-download");
+
             // 3. The master's operator measures Kuifje from the master: the run is the master's own, carried to
             //    Kuifje, which measures itself and keeps the run; Kuifje's tab and row on the master then show that
             //    run and its numbers (one core 200 on the stand-in's scale), the disk part left out staying empty.

@@ -1967,6 +1967,21 @@ public class HohenheimEndpoints {
         .rateLimit(DOWNLOAD_LIMIT)
         .build();
 
+    /**
+     * This server's recovery sheet as one text file, its storage's keys in it, which a person keeps outside the server.
+     *
+     * AIDEV-NOTE: the body IS a credential: interactive only, as BORG_SHEET_DOWNLOAD, each key recorded as shown.
+     */
+    public static final Endpoint<Object> RECOVERY_SHEET_DOWNLOAD = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("recovery_sheet_download"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
+            .addStatic(HohenheimSlugs.ADMIN).addDelimiter().addStatic("recovery-sheet.txt").build())
+        .requiresPermission(HohenheimSources.ADMIN_ACCESS)
+        .requiresInteractiveLogin()
+        .cache(ResponseCachePolicy.noStore())
+        .rateLimit(DOWNLOAD_LIMIT)
+        .build();
+
     public static void init() {
         // Static fields are initialized when this method is called
     }

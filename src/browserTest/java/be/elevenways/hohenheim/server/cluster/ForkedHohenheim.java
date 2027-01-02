@@ -1085,6 +1085,8 @@ public final class ForkedHohenheim implements AutoCloseable {
                 // "put-back": whether it still looks for the backups made since the archive it was put back from.
                 case "put-back" -> "put-back " + (PutBack.standing() == null ? "no" : "looks");
                 case "stored-backups" -> StoredBackups.all();
+                // "recovery-storage BUCKET SECRET": this server's recovery archive went to that bucket: "ok".
+                case "recovery-storage" -> StoredBackups.recoveryStorage(words[1], words[2]);
                 case "unopened-files" -> StoredBackups.unopened();
                 case "night-after" -> StoredBackups.nightAfter(words[1]);
                 case "restore-found" -> StoredBackups.restoreFound(words[1], words[2]);

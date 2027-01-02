@@ -37,6 +37,7 @@ import be.elevenways.hohenheim.server.instance.ServerStatsHandler;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
 import be.elevenways.hohenheim.server.instance.TemplateVariables;
 import be.elevenways.hohenheim.server.preview.PreviewOperationHandlers;
+import be.elevenways.hohenheim.server.recovery.RecoverySheet;
 import be.elevenways.hohenheim.server.sitetype.SiteRequestHandler;
 import be.elevenways.hohenheim.server.source.GitProviderOperationHandlers;
 import be.elevenways.hohenheim.server.sandbox.SandboxApi;
@@ -143,6 +144,7 @@ public final class HohenheimHandlers {
         TrafficTvLinks.init();
         ServerScreenPages.init();
         BorgSheet.init();
+        RecoverySheet.init();
     }
 
     // -----------------------------------------------------------------------

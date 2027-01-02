@@ -123,6 +123,9 @@ final class LinkedServerPage {
             new SameServerTab<>("linked_server_ssh_keys", ServerSshKeysTab.words("tab"), HohenheimSlugs.Tab.SSH_KEYS,
                 Icon.of("key"), HohenheimSlugs.HOSTS, HohenheimSlugs.Tab.SSH_KEYS,
                 LinkedServerParts.ServerRow::machine),
+            new SameServerTab<>("linked_server_recovery_sheet", RecoverySheetTab.words("tab"),
+                HohenheimSlugs.Tab.RECOVERY_SHEET, Icon.of("file-lines"), HohenheimSlugs.HOSTS,
+                HohenheimSlugs.Tab.RECOVERY_SHEET, LinkedServerParts.ServerRow::machine),
             new Remembered());
     }
 

@@ -425,7 +425,7 @@ public final class HostParts {
         return List.of(LinkedServerPage.overviewOfHeld(), RecordOverview.<Row>fields(RecordOverview.SLUG,
                 HohenheimMicrocopy.SERVER.of("overview")).withoutFields().widgets(HostOverviewState::widgets),
             new HostMediaTab(), new ServerScreenActions.Tab(), new SpeedTab(), new SystemTab(),
-            new ServerPackagesPage(), new ServerSshKeysTab(), new MakePoolPage(),
+            new ServerPackagesPage(), new ServerSshKeysTab(), new RecoverySheetTab(), new MakePoolPage(),
             new MakePoolPage.Drives());
     }
 

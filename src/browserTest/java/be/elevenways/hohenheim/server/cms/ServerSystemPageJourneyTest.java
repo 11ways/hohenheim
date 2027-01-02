@@ -83,9 +83,6 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
 
     private static final Path SHOTS = Path.of("build", "system-screenshots");
 
-    /** Whether each state is photographed: for a look beside the board, never in an ordinary run (it doubles it). */
-    private static final boolean PHOTOGRAPHS = Boolean.getBoolean("hohenheim.photographs");
-
     /** What the server answers with 94 updates waiting, its newest kernel running, and Docker's own among the rest. */
     private static final String WAITING = StandInUpdates.recorded("read-94-waiting")
         .replace("6.12.121+deb13-amd64\n", "6.12.38+deb13-amd64\n")
@@ -133,17 +130,8 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
         return page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName(name).setExact(true));
     }
 
-    /** Nothing stands past the page's edge, wide or on a phone; photographed there when asked ({@link #PHOTOGRAPHS}). */
     private void shoot(@NonNull String name) {
-        for (int width : new int[] {390, 1280}) {
-            page.setViewportSize(width, width == 390 ? 844 : 900);
-            assertThat(((Number) page.evaluate("() => document.documentElement.scrollWidth - innerWidth")).intValue())
-                .as("%s at %s px: nothing past the edge", name, width).isLessThanOrEqualTo(0);
-            if (PHOTOGRAPHS) {
-                page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + "-" + width + ".png"))
-                    .setFullPage(true));
-            }
-        }
+        photographed(SHOTS, name);
     }
 
     /** @return how often one opening of the tab asks for the server's installs and their runs */
@@ -563,8 +551,9 @@ class ServerSystemPageJourneyTest extends HohenheimTestBase {
             waitForHydration();
             Locator strip = page.locator("pl-nav[variant='tabs'] pl-nav-item");
             List<String> tabs = strip.allTextContents().stream().map(String::strip).toList();
-            assertThat(tabs).as("step 12: its page leads to both").containsExactly("Overview", "Speed", "System");
-            strip.last().click();
+            assertThat(tabs).as("step 12: its page leads to each")
+                .containsExactly("Overview", "Speed", "System", "SSH keys", "Recovery sheet");
+            strip.filter(new Locator.FilterOptions().setHasText("System")).click();
             verdict("restart", "Kuifje needs a restart");
             assertThat(strip.allTextContents().stream().map(String::strip).toList()).as("step 12: the same strip there")
                 .isEqualTo(tabs);

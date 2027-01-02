@@ -159,6 +159,7 @@ public final class HohenheimTemplateIds {
     public static final Identifier SERVER_SPEED = Identifier.of("hohenheim", "cms/server-speed");
     public static final Identifier SERVER_SYSTEM = Identifier.of("hohenheim", "cms/server-system");
     public static final Identifier SERVER_PACKAGES = Identifier.of("hohenheim", "cms/server-packages");
+    public static final Identifier RECOVERY_SHEET = Identifier.of("hohenheim", "cms/recovery-sheet");
     public static final Identifier SERVER_SSH_KEYS = Identifier.of("hohenheim", "cms/server-ssh-keys");
     /** Two machines beside each other under the speed view's list (SpeedParts, board FO178 screen 2). */
     public static final Identifier SPEED_PAIR = Identifier.of("hohenheim", "cms/speed-pair");

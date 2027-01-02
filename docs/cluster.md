@@ -275,6 +275,14 @@ DNS zones (a secondary's refresh stamps `last_checked_at`, `last_transfer_at` an
 and backups, snapshots and database dumps (a scheduled run adds rows and moves their status), and dynamic DNS names
 (every report stamps its answer, when and the next one, every five minutes by default).
 
+### A linked server's recovery sheet
+
+The page of a linked server's own machine has a tab **Recovery sheet** at the master too, for the administrators who are
+shown that server. It is drawn from what the master remembers of the server's storages (`backup_target`: where, and the
+name and moment of the newest recovery archive), so it is there when that server is not. The storage's key is not on it:
+that is a secret, and the page says so. Whoever keeps the sheet of each server prints it at that server itself, where the
+key is shown after a press and every showing is recorded (`RecoverySheet`; `recover-a-server.md`).
+
 ## Git connections of the cluster
 
 A Git connection is one thing of the whole cluster with one code and one home: the server it was made on. A server

@@ -58,6 +58,8 @@ import be.elevenways.zenit.server.http.Doors;
 import be.elevenways.zenit.server.task.TaskLastRuns;
 import be.elevenways.zenit.server.task.TaskRunErrors;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.recovery.RecoverySheet;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -158,6 +160,7 @@ public final class AttentionCollector {
         SshTrapParts.attention(items);
         borgPassphrasesNeverShown(items);
         putBackLooking(items);
+        recoverySheetNotKept(items);
         BorgAttention.repositories(items, Now.instant());
         BorgAttention.pinnedBorg(items, Now.instant());
         if (HohenheimRoles.enabled(Role.DNS)) {
@@ -640,6 +643,18 @@ public final class AttentionCollector {
         return message == null || !message.isLiteral() ? message : HohenheimViolations.storedMessage(message.key());
     }
 
+    /** Nobody keeps this server's recovery sheet as it is now: without it nobody else brings the server back. */
+    static void recoverySheetNotKept(@NonNull List<AttentionItem> items) {
+        if (!RecoverySheet.owed()) {
+            return;
+        }
+        items.add(item(AttentionSeverity.WARNING, "file-lines",
+            HohenheimMicrocopy.ATTENTION_TITLE.of("recovery_sheet_not_kept"),
+            HohenheimMicrocopy.ATTENTION_DETAIL.of("recovery_sheet_not_kept"),
+            CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, HostModel.localHostId(),
+                HohenheimSlugs.Tab.RECOVERY_SHEET), HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_recovery_sheet")));
+    }
+
     /**
      * This Hohenheim was put back from a recovery archive and did not yet look through every storage for the backups
      * made after it (PutBack): until it did, the newest ones may be missing from its lists.
@@ -665,9 +680,12 @@ public final class AttentionCollector {
      * backup in the repository with it (BorgSheet). The item goes at the first reveal or download of the sheet.
      */
     static void borgPassphrasesNeverShown(@NonNull List<AttentionItem> items) {
+        Row sheetStorage = RecoverySheet.owed() ? RecoverySheet.ownStorage() : null;
         for (Row storage : Models.get(BackupTargetModel.class).find()
                 .where(BackupTargetModel.KIND.eq(BorgStorageKind.ID.toString())).all()) {
-            if (!BorgSheet.neverShown(storage)) {
+            // The recovery archive's own storage is asked for with the recovery sheet, its passphrase on it.
+            if (!BorgSheet.neverShown(storage) || sheetStorage != null && Objects.equals(sheetStorage.get(
+                    BackupTargetModel.ID), storage.get(BackupTargetModel.ID))) {
                 continue;
             }
             String name = String.valueOf((Object) storage.get(BackupTargetModel.NAME));

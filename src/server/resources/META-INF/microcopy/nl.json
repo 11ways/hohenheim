@@ -151,7 +151,7 @@
   "last": {"text": "Laatst", "scope": "ssh_trap"},
   "first": {"text": "Eerst", "scope": "ssh_trap"},
   "uploads": {"text": "Verstuurde bestanden", "scope": "ssh_trap"},
-  "at": {"text": "Om", "scope": "ssh_trap"},
+  "at": [{"text": "Om", "scope": "ssh_trap"}, {"text": "{$at :datetime}", "scope": "recovery_sheet"}],
   "typed_what": {"text": "Getypt", "scope": "ssh_trap"},
   "answer": {"text": "Wat het te zien kreeg", "scope": "ssh_trap"},
   "what_it_did": {"text": "Wat de val deed", "scope": "ssh_trap"},
@@ -3316,8 +3316,7 @@
     {
       "text": "Downloaden",
       "scope": "instance_files"
-    }
-  ],
+    }, {"text": "Bewaren met de sleutels", "scope": "recovery_sheet"}],
   "renewal_status": {
     "text": "Vernieuwingsstatus",
     "scope": "certificate"
@@ -10258,7 +10257,7 @@
     "text": "De huidige schijfstaat van deze app als voorbereide image op zijn host publiceren en er een sjabloon van maken? Een grote schijf publiceren kan enkele minuten duren.",
     "scope": "instance"
   },
-  "tab": [{"text": "Installatiemedia", "scope": "server_media"}, {"text": "SSH-sleutels", "scope": "server_ssh_keys"}],
+  "tab": [{"text": "Installatiemedia", "scope": "server_media"}, {"text": "SSH-sleutels", "scope": "server_ssh_keys"}, {"text": "Herstelblad", "scope": "recovery_sheet"}],
   "load_error": {
     "text": "De host antwoordde niet: {$reason}",
     "scope": "server_media"
@@ -11404,7 +11403,7 @@
     "text": "Je mag geen databases aanmaken",
     "scope": "violations"
   },
-  "page_title": [{"text": "{$name} - Variabelen", "scope": "instance_variable"}, {"text": "{$name} - Snelheid", "scope": "speed"}, {"text": "{$name} - Netwerk", "scope": "app_network"}, {"text": "{$name} - Apparaten", "scope": "instance_device"}, {"text": "{$name} - Installatiemedia", "scope": "server_media"}, {"text": "{$name} - Stappen", "scope": "schedule_step"}, {"text": "{$name} - Zonebestand", "scope": "dns_zone_file"}, {"text": "{$name} - Records", "scope": "dns_zone_records"}, {"text": "{$name} - Dev-sessies", "scope": "dev_sessions"}, {"text": "{$name} - Databases", "scope": "site_databases"}, {"text": "{$name} herstellen", "scope": "database_restore"}, {"text": "Sample {$name}", "scope": "spamservice_sample"}, {"text": "{$name} - Uitrollen", "scope": "deployments"}, {"text": "{$name} - Domeinen", "scope": "site_domains"}, {"text": "{$name} - Toegangslog", "scope": "access_log"}, {"text": "{$name} - Verkeer", "scope": "traffic_screen"}, {"text": "{$name} - Vragen", "scope": "dns_zone_queries"}, {"text": "{$name} - Migreren", "scope": "instance_migrate"}, {"text": "Regels van {$name}", "scope": "access_rule"}, {"text": "{$name} - Volumes", "scope": "instance_volume"}, {"text": "{$name} - Databanken", "scope": "instance_database"}, {"text": "{$name} - Deployments", "scope": "instance_deployments"}, {"text": "{$name} - Wat het mag gebruiken", "scope": "project"}, {"text": "{$name} - Lokaal netwerk", "scope": "local_network"}, {"text": "{$name} - Een pool maken", "scope": "disk_pool"}, {"text": "SSH-sleutels van {$name}", "scope": "server_ssh_keys"}],
+  "page_title": [{"text": "{$name} - Variabelen", "scope": "instance_variable"}, {"text": "{$name} - Snelheid", "scope": "speed"}, {"text": "{$name} - Netwerk", "scope": "app_network"}, {"text": "{$name} - Apparaten", "scope": "instance_device"}, {"text": "{$name} - Installatiemedia", "scope": "server_media"}, {"text": "{$name} - Stappen", "scope": "schedule_step"}, {"text": "{$name} - Zonebestand", "scope": "dns_zone_file"}, {"text": "{$name} - Records", "scope": "dns_zone_records"}, {"text": "{$name} - Dev-sessies", "scope": "dev_sessions"}, {"text": "{$name} - Databases", "scope": "site_databases"}, {"text": "{$name} herstellen", "scope": "database_restore"}, {"text": "Sample {$name}", "scope": "spamservice_sample"}, {"text": "{$name} - Uitrollen", "scope": "deployments"}, {"text": "{$name} - Domeinen", "scope": "site_domains"}, {"text": "{$name} - Toegangslog", "scope": "access_log"}, {"text": "{$name} - Verkeer", "scope": "traffic_screen"}, {"text": "{$name} - Vragen", "scope": "dns_zone_queries"}, {"text": "{$name} - Migreren", "scope": "instance_migrate"}, {"text": "Regels van {$name}", "scope": "access_rule"}, {"text": "{$name} - Volumes", "scope": "instance_volume"}, {"text": "{$name} - Databanken", "scope": "instance_database"}, {"text": "{$name} - Deployments", "scope": "instance_deployments"}, {"text": "{$name} - Wat het mag gebruiken", "scope": "project"}, {"text": "{$name} - Lokaal netwerk", "scope": "local_network"}, {"text": "{$name} - Een pool maken", "scope": "disk_pool"}, {"text": "SSH-sleutels van {$name}", "scope": "server_ssh_keys"}, {"text": "{$name} - Herstelblad", "scope": "recovery_sheet"}],
   "not_found_title": {
     "text": "Geen site geconfigureerd",
     "scope": "proxy_error"
@@ -17029,7 +17028,7 @@
     "text": "Sommige services zijn niet gezond.",
     "scope": "app_health"
   },
-  "lead": [{"text": "De servers van de proxy: elke game-app onder haar naam, in de volgorde waarin spelers geprobeerd worden.", "scope": "game_proxy_backend"}, {"text": "Maakt de app, het adres en het certificaat in een keer aan.", "scope": "put_online"}, {"text": "Limieten ingesteld door de beheerder van deze installatie.", "scope": "tenant_usage"}, {"text": "Elk volume is een map op de host, gemonteerd in de container op het pad dat je kiest. Wijzigingen gelden vanaf de volgende deploy.", "scope": "instance_volume"}, {"text": "Elke gekoppelde databank injecteert haar verbindingsvariabelen in de app bij de deploy. Loskoppelen trekt de bereikbaarheid meteen in; de variabelen verdwijnen bij de volgende deploy.", "scope": "instance_database"}, {"text": "Gegevensschijven en extra netwerkinterfaces die aan deze app gekoppeld zijn, bovenop de rootschijf en het netwerk die ze altijd heeft.", "scope": "instance_device"}, {"text": "Elke sleutel die een account op deze server opent, op {$at :datetime style=numeric} gelezen uit de bestanden van de accounts zelf, met wanneer dat laatst gebeurde.", "scope": "server_ssh_keys"}],
+  "lead": [{"text": "De servers van de proxy: elke game-app onder haar naam, in de volgorde waarin spelers geprobeerd worden.", "scope": "game_proxy_backend"}, {"text": "Maakt de app, het adres en het certificaat in een keer aan.", "scope": "put_online"}, {"text": "Limieten ingesteld door de beheerder van deze installatie.", "scope": "tenant_usage"}, {"text": "Elk volume is een map op de host, gemonteerd in de container op het pad dat je kiest. Wijzigingen gelden vanaf de volgende deploy.", "scope": "instance_volume"}, {"text": "Elke gekoppelde databank injecteert haar verbindingsvariabelen in de app bij de deploy. Loskoppelen trekt de bereikbaarheid meteen in; de variabelen verdwijnen bij de volgende deploy.", "scope": "instance_database"}, {"text": "Gegevensschijven en extra netwerkinterfaces die aan deze app gekoppeld zijn, bovenop de rootschijf en het netwerk die ze altijd heeft.", "scope": "instance_device"}, {"text": "Elke sleutel die een account op deze server opent, op {$at :datetime style=numeric} gelezen uit de bestanden van de accounts zelf, met wanneer dat laatst gebeurde.", "scope": "server_ssh_keys"}, {"text": "Wat deze server terugbrengt op een andere machine zodra hij weg is. Druk deze pagina af of bewaar ze als bestand, en houd ze buiten deze server: als je ze nodig hebt, is deze pagina weg met de server.", "scope": "recovery_sheet"}],
   "what_question": {
     "text": "Wat wil je online zetten?",
     "scope": "put_online"
@@ -29035,8 +29034,8 @@
   ],
   "step_read": {"text": "De server lezen", "scope": "system_updates"},
   "step_mend": {"text": "De pakketten nakijken", "scope": "system_updates"},
-  "step_fetch": {"text": "Downloaden", "scope": "system_updates"},
-  "step_install": {"text": "Installeren", "scope": "system_updates"},
+  "step_fetch": [{"text": "Downloaden", "scope": "system_updates"}, {"text": "Haal het nieuwste herstelarchief op", "scope": "recovery_sheet"}],
+  "step_install": [{"text": "Installeren", "scope": "system_updates"}, {"text": "Installeer Hohenheim op de nieuwe machine", "scope": "recovery_sheet"}],
   "step_again": {"text": "De programma's die ze gebruiken opnieuw starten", "scope": "system_updates"},
   "outcome_ok": {"text": "alles is geïnstalleerd", "scope": "system_updates"},
   "outcome_part": {"text": "een deel lukte niet of startte niet opnieuw", "scope": "system_updates"},
@@ -29603,7 +29602,7 @@
   "nothing_yet": {"text": "Er is nog geen back-up aangekomen.", "scope": "computer_backups"},
   "cannot_open": {"text": "Hohenheim kan deze back-ups niet openen en kent geen bestandsnaam eruit: de wachtwoordzin staat op de computer. Aangekomen is wat Hohenheim zag; de rest is wat de computer meldde.", "scope": "computer_backups"},
   "computer_key": {"text": "De sleutel van de computer", "scope": "computer_backups"},
-  "key_none": {"text": "Nog geen sleutel opent deze plaats: verbind de computer.", "scope": "computer_backups"},
+  "key_none": [{"text": "Nog geen sleutel opent deze plaats: verbind de computer.", "scope": "computer_backups"}, {"text": "Deze opslag vraagt geen sleutel.", "scope": "recovery_sheet"}],
   "key_opens": {"text": "Opent deze plaats en niets anders.", "scope": "computer_backups"},
   "key_only_files": {"text": "Geen computer maakt hier back-ups: verbind hem. Een sleutel die enkel bestanden terughaalt, opent deze plaats tot {$at :datetime day=recent style=numeric}.", "scope": "computer_backups"},
   "copy_address": {"text": "Het adres kopiëren", "scope": "computer_backups"},
@@ -29886,5 +29885,50 @@
   "look_through_backup_target": {"text": "{$actor} zocht onbekende back-ups op {$subject}", "scope": "hohenheim", "target": "happened"},
   "restore_in_place_never_changing": {"text": "Haar mappen waarvan de bestanden nooit wijzigen ({$folders}) krijgen, naast wat er staat, elk bestand van de back-up terug dat nu weg of anders is; bestanden die er sindsdien bijkwamen, blijven staan. ", "scope": "instance_backup"},
   "restore_in_place_app_added_to": {"text": "Eerst wordt een verse back-up van {$name} genomen, en dan wordt de back-up van {$at} gelezen terwijl de app draait. {$never_changing}{$shared}Niet teruggezet: mappen die ze niet bewaart ({$not_kept}) en {$databases}", "scope": "instance_backup"},
-  "restore_in_place_owned_alone": {"text": "De mappen die ze bezit ({$folders}) worden vervangen door die van de back-up terwijl de app stilstaat, elk eerst ernaast opgehaald. ", "scope": "instance_backup"}
+  "restore_in_place_owned_alone": {"text": "De mappen die ze bezit ({$folders}) worden vervangen door die van de back-up terwijl de app stilstaat, elk eerst ernaast opgehaald. ", "scope": "instance_backup"},
+  "not_kept": {"text": "Nog niemand zei dat hij dit blad bewaart zoals het nu is.", "scope": "recovery_sheet"},
+  "kept_by": {"text": "Bewaard door {$person} sinds {$at :datetime}.", "scope": "recovery_sheet"},
+  "keep": {"text": "Ik bewaar dit blad", "scope": "recovery_sheet"},
+  "keep_hint": {"text": "Stopt de herinnering op het dashboard, tot de opslag of een van haar sleutels wijzigt.", "scope": "recovery_sheet"},
+  "keep_done": {"text": "Genoteerd. Het wordt opnieuw gevraagd als de opslag of haar sleutel wijzigt.", "scope": "recovery_sheet"},
+  "copy_key": {"text": "De sleutel kopiëren", "scope": "recovery_sheet"},
+  "key_elsewhere": {"text": "De sleutel van de opslag staat hier niet: {$name} geeft zijn geheimen aan geen andere server. Hij staat op het blad dat {$name} zelf geeft, op de pagina in zijn eigen paneel.", "scope": "recovery_sheet"},
+  "no_storage": {"text": "{$name} houdt geen herstelarchief bij: er is geen opslag voor gekozen. Zonder brengt niets deze server terug. Kies een opslag bij Instellingen, Back-ups.", "scope": "recovery_sheet"},
+  "no_archive_there": {"text": "Hier is geen herstelarchief van {$name} bekend.", "scope": "recovery_sheet"},
+  "no_archive_yet": {"text": "Op deze opslag is nog geen herstelarchief van {$name} gemaakt. De stappen staan hier zodra er een is.", "scope": "recovery_sheet"},
+  "same_machine": {"text": "Deze opslag is een map op {$name} zelf. Dit blad helpt alleen zolang die map nog heel is, zoals wanneer enkel Hohenheim verloren is; is de machine of die schijf verloren, dan zijn haar back-ups en dit archief mee verloren. Kies een opslag elders.", "scope": "recovery_sheet"},
+  "fact_storage": {"text": "Opslag", "scope": "recovery_sheet"},
+  "fact_kind": {"text": "Soort opslag", "scope": "recovery_sheet"},
+  "fact_archive": {"text": "Nieuwste herstelarchief", "scope": "recovery_sheet"},
+  "fact_archive_made": {"text": "Gemaakt op", "scope": "recovery_sheet"},
+  "fact_passphrase": {"text": "Wachtzin van het archief", "scope": "recovery_sheet"},
+  "passphrase_asked": {"text": "Wordt gevraagd. Hohenheim toont ze aan niemand: schrijf ze hier op als je ze kent.", "scope": "recovery_sheet"},
+  "passphrase_none": {"text": "Geen: wie het archief heeft, kan het openen", "scope": "recovery_sheet"},
+  "step_off": {"text": "Zorg dat de oude server uit staat, en uit blijft", "scope": "recovery_sheet"},
+  "step_off_text": {"text": "De Hohenheim die je terugzet, is {$name} vanaf zijn eerste start. Hij meldt zich bij zijn master, stuurt zijn meldingen en mails, vraagt certificaten aan, antwoordt voor zijn domeinen en laat zijn dynamische namen naar de nieuwe machine wijzen, voert zijn planningen en deploys uit, stuurt de andere servers aan die hij beheert, en schrijft naar en ruimt op in dezelfde back-upopslag. Twee die dat tegelijk doen, schaden elkaar. Haal de schijf of het netwerk van de oude machine weg als ze vanzelf zou kunnen starten. Voor één app of database alleen: ga naar stap 6.", "scope": "recovery_sheet"},
+  "step_install_text": {"text": "Een machine met Debian 13. Zet er hohenheim-server.jar op, van versie {$version} of nieuwer, en typ dit ernaast als root, met de rollen die {$name} had:", "scope": "recovery_sheet"},
+  "step_install_text_remembered": {"text": "Een machine met Debian 13. Zet er hohenheim-server.jar op, van de versie die {$name} draaide of nieuwer, en typ dit ernaast als root, met voor ROLES de rollen die hij had (proxy, dns, firewall, stacks, databases, instances):", "scope": "recovery_sheet"},
+  "step_install_after": {"text": "Werkruimtes, systeemcontainers en virtuele machines vragen ook --incus-pool; bash install-host.sh --help zegt hoe.", "scope": "recovery_sheet"},
+  "step_install_after_volumes": {"text": "Koppel eerst een btrfs-schijf aan op {$folder}, waar de mappen van de apps stonden, of laat --volume-root weg: dan komen ze op de eigen schijf van de machine. Werkruimtes, systeemcontainers en virtuele machines vragen ook --incus-pool; bash install-host.sh --help zegt hoe.", "scope": "recovery_sheet"},
+  "fetch_s3": {"text": "rclone leest de opslag. De derde regel vraagt de geheime sleutel van dit blad; er verschijnt niets terwijl je hem plakt.", "scope": "recovery_sheet"},
+  "fetch_sftp_key": {"text": "De eerste regel toont de eigen sleutels van de server: een ervan moet de hostsleutel op dit blad zijn, antwoord dan yes als sftp het vraagt. De derde wacht op de privésleutel van dit blad: plak ze en sluit af met Ctrl+D op een lege regel.", "scope": "recovery_sheet"},
+  "fetch_sftp_password": {"text": "De eerste regel toont de eigen sleutels van de server: een ervan moet de hostsleutel op dit blad zijn, antwoord dan yes als sftp het vraagt. De volgende twee vragen het wachtwoord van dit blad.", "scope": "recovery_sheet"},
+  "fetch_folder": {"text": "De opslag is een map van de oude machine: breng haar schijf eerst naar de nieuwe, onder hetzelfde pad.", "scope": "recovery_sheet"},
+  "fetch_borg_key": {"text": "Borg 1.4 opent de repository met de wachtzin en de repositorysleutel van dit blad. Bewaar die sleutel eerst in een bestand, en noem het voor de andere commando's: export BORG_KEY_FILE=/root/repository.key. De machine meldt zich aan met een eigen SSH-sleutel: voeg de regel die het derde commando toont toe op de server van de repository, zoals die van Hohenheim.", "scope": "recovery_sheet"},
+  "fetch_borg": {"text": "Borg 1.4 opent de repository met de wachtzin van dit blad. De machine meldt zich aan met een eigen SSH-sleutel: voeg de regel die het derde commando toont toe op de server van de repository, zoals die van Hohenheim.", "scope": "recovery_sheet"},
+  "fetch_other": {"text": "Kopieer het uit de opslag met een programma dat die leest, naar {$file} op de nieuwe machine.", "scope": "recovery_sheet"},
+  "fetch_newest": {"text": "Het archief dat hier staat, was het nieuwste toen dit blad gemaakt werd. De lijst toont nieuwere: neem de laatste naam, die de dag en het uur (UTC) draagt.", "scope": "recovery_sheet"},
+  "step_restore": {"text": "Zet het terug, en start", "scope": "recovery_sheet"},
+  "step_restore_text": {"text": "Het tweede commando vraagt of de oude server voorgoed uit staat. Typ yes zodra dat zo is.", "scope": "recovery_sheet"},
+  "step_restore_sealed": {"text": "Het tweede commando vraagt de wachtzin van het archief, en of de oude server voorgoed uit staat. Typ yes zodra dat zo is.", "scope": "recovery_sheet"},
+  "step_restore_panel": {"text": "Laat {$address} naar de nieuwe machine wijzen waar het domein beheerd wordt. Tot dan opent het paneel over SSH: ssh -L 3000:127.0.0.1:3000 root@NIEUWE-MACHINE, en dan http://localhost:3000.", "scope": "recovery_sheet"},
+  "step_apps": {"text": "Breng de apps terug", "scope": "recovery_sheet"},
+  "step_apps_text": {"text": "Meld je zoals voorheen aan in het paneel op de nieuwe machine. Binnen enkele minuten heeft hij zijn opslagen doorzocht naar back-ups van na het archief; de aandachtslijst zegt dat tot het klaar is. Niets start op een lege map: open de pagina van de server {$name} en druk op \"Deze schijf is nieuw en leeg\". Zet dan de nieuwste dump van elke database terug als een nieuwe database, en de nieuwste back-up van elke app als een nieuwe app, koppel de databases, deploy, en geef elk de adressen van de oude. De aandachtslijst noemt elke app die wacht.", "scope": "recovery_sheet"},
+  "step_one": {"text": "Maar één app of één database", "scope": "recovery_sheet"},
+  "step_one_text": {"text": "Dit vraagt alleen stap 2 en 3, en geen oude server die uit staat: er wordt geen Hohenheim teruggezet. Het eerste commando toont wat er in elke opslag ligt die het archief kent, het tweede pakt er een van uit in een map.", "scope": "recovery_sheet"},
+  "step_one_after": {"text": "NAME is de regel die het eerste commando onder elk toont. Een dump van een PostgreSQL-database laadt alleen waar de beheerder van die server eerst de extensie vector maakte; het tweede commando toont elke regel die je typt.", "scope": "recovery_sheet"},
+  "text_head": {"text": "Herstelblad van {$name}, door hem geschreven op {$at :datetime style=numeric}.\nHoud dit buiten {$name}. Wie het heeft, kan de back-ups lezen.", "scope": "recovery_sheet"},
+  "recovery_sheet_not_kept": [{"text": "Niemand bewaart het herstelblad", "scope": "attention_title"}, {"text": "Het zegt waar de back-ups zijn, met hun sleutel, en hoe deze server terugkomt zodra hij weg is. Druk het af of bewaar het, en houd het buiten deze server.", "scope": "attention_detail"}],
+  "act_open_recovery_sheet": {"text": "Het herstelblad openen", "scope": "attention_action"},
+  "keep_recovery_sheet": {"text": "{$actor} bewaart het herstelblad van {$subject}", "scope": "hohenheim", "target": "happened"}
 }

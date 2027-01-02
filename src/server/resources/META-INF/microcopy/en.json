@@ -151,7 +151,7 @@
   "last": {"text": "Last", "scope": "ssh_trap"},
   "first": {"text": "First", "scope": "ssh_trap"},
   "uploads": {"text": "Files sent", "scope": "ssh_trap"},
-  "at": {"text": "At", "scope": "ssh_trap"},
+  "at": [{"text": "At", "scope": "ssh_trap"}, {"text": "{$at :datetime}", "scope": "recovery_sheet"}],
   "typed_what": {"text": "Typed", "scope": "ssh_trap"},
   "answer": {"text": "What it was shown", "scope": "ssh_trap"},
   "what_it_did": {"text": "What the trap did", "scope": "ssh_trap"},
@@ -3316,8 +3316,7 @@
     {
       "text": "Download",
       "scope": "instance_files"
-    }
-  ],
+    }, {"text": "Save with the keys", "scope": "recovery_sheet"}],
   "renewal_status": {
     "text": "Renewal status",
     "scope": "certificate"
@@ -10258,7 +10257,7 @@
     "text": "Publish this app's current disk state as a prepared image on its host and create a template from it? Publishing a large disk can take several minutes.",
     "scope": "instance"
   },
-  "tab": [{"text": "Install media", "scope": "server_media"}, {"text": "SSH keys", "scope": "server_ssh_keys"}],
+  "tab": [{"text": "Install media", "scope": "server_media"}, {"text": "SSH keys", "scope": "server_ssh_keys"}, {"text": "Recovery sheet", "scope": "recovery_sheet"}],
   "load_error": {
     "text": "The host did not answer: {$reason}",
     "scope": "server_media"
@@ -11404,7 +11403,7 @@
     "text": "You are not allowed to create databases",
     "scope": "violations"
   },
-  "page_title": [{"text": "{$name} - Variables", "scope": "instance_variable"}, {"text": "{$name} - Speed", "scope": "speed"}, {"text": "{$name} - Network", "scope": "app_network"}, {"text": "{$name} - Devices", "scope": "instance_device"}, {"text": "{$name} - Install media", "scope": "server_media"}, {"text": "{$name} - Steps", "scope": "schedule_step"}, {"text": "{$name} - Zone file", "scope": "dns_zone_file"}, {"text": "{$name} - Records", "scope": "dns_zone_records"}, {"text": "{$name} - Dev sessions", "scope": "dev_sessions"}, {"text": "{$name} - Databases", "scope": "site_databases"}, {"text": "Restore {$name}", "scope": "database_restore"}, {"text": "Sample {$name}", "scope": "spamservice_sample"}, {"text": "{$name} - Deploys", "scope": "deployments"}, {"text": "{$name} - Domains", "scope": "site_domains"}, {"text": "{$name} - Access log", "scope": "access_log"}, {"text": "{$name} - Traffic", "scope": "traffic_screen"}, {"text": "{$name} - Queries", "scope": "dns_zone_queries"}, {"text": "{$name} - Migrate", "scope": "instance_migrate"}, {"text": "Rules of {$name}", "scope": "access_rule"}, {"text": "{$name} - Volumes", "scope": "instance_volume"}, {"text": "{$name} - Databases", "scope": "instance_database"}, {"text": "{$name} - Deployments", "scope": "instance_deployments"}, {"text": "{$name} - What it may use", "scope": "project"}, {"text": "{$name} - Local network", "scope": "local_network"}, {"text": "{$name} - Make a pool", "scope": "disk_pool"}, {"text": "SSH keys of {$name}", "scope": "server_ssh_keys"}],
+  "page_title": [{"text": "{$name} - Variables", "scope": "instance_variable"}, {"text": "{$name} - Speed", "scope": "speed"}, {"text": "{$name} - Network", "scope": "app_network"}, {"text": "{$name} - Devices", "scope": "instance_device"}, {"text": "{$name} - Install media", "scope": "server_media"}, {"text": "{$name} - Steps", "scope": "schedule_step"}, {"text": "{$name} - Zone file", "scope": "dns_zone_file"}, {"text": "{$name} - Records", "scope": "dns_zone_records"}, {"text": "{$name} - Dev sessions", "scope": "dev_sessions"}, {"text": "{$name} - Databases", "scope": "site_databases"}, {"text": "Restore {$name}", "scope": "database_restore"}, {"text": "Sample {$name}", "scope": "spamservice_sample"}, {"text": "{$name} - Deploys", "scope": "deployments"}, {"text": "{$name} - Domains", "scope": "site_domains"}, {"text": "{$name} - Access log", "scope": "access_log"}, {"text": "{$name} - Traffic", "scope": "traffic_screen"}, {"text": "{$name} - Queries", "scope": "dns_zone_queries"}, {"text": "{$name} - Migrate", "scope": "instance_migrate"}, {"text": "Rules of {$name}", "scope": "access_rule"}, {"text": "{$name} - Volumes", "scope": "instance_volume"}, {"text": "{$name} - Databases", "scope": "instance_database"}, {"text": "{$name} - Deployments", "scope": "instance_deployments"}, {"text": "{$name} - What it may use", "scope": "project"}, {"text": "{$name} - Local network", "scope": "local_network"}, {"text": "{$name} - Make a pool", "scope": "disk_pool"}, {"text": "SSH keys of {$name}", "scope": "server_ssh_keys"}, {"text": "{$name} - Recovery sheet", "scope": "recovery_sheet"}],
   "not_found_title": {
     "text": "No site configured",
     "scope": "proxy_error"
@@ -17029,7 +17028,7 @@
     "text": "Some of its services are not healthy.",
     "scope": "app_health"
   },
-  "lead": [{"text": "The proxy's servers: each game app under its name, in the order players are tried on.", "scope": "game_proxy_backend"}, {"text": "Creates the app, its address and its certificate in one go.", "scope": "put_online"}, {"text": "Limits set by the operator of this installation.", "scope": "tenant_usage"}, {"text": "Each volume is a directory on the host, mounted into the container at the path you choose. Changes apply at the next deploy.", "scope": "instance_volume"}, {"text": "Each attached database injects its connection variables into the app at deploy. Detaching revokes reachability at once; the variables disappear at the next deploy.", "scope": "instance_database"}, {"text": "Data disks and extra network interfaces attached to this app, on top of the root disk and network it always has.", "scope": "instance_device"}, {"text": "Every key that opens an account on this server, read from the accounts' own files at {$at :datetime style=numeric}, with when it last did.", "scope": "server_ssh_keys"}],
+  "lead": [{"text": "The proxy's servers: each game app under its name, in the order players are tried on.", "scope": "game_proxy_backend"}, {"text": "Creates the app, its address and its certificate in one go.", "scope": "put_online"}, {"text": "Limits set by the operator of this installation.", "scope": "tenant_usage"}, {"text": "Each volume is a directory on the host, mounted into the container at the path you choose. Changes apply at the next deploy.", "scope": "instance_volume"}, {"text": "Each attached database injects its connection variables into the app at deploy. Detaching revokes reachability at once; the variables disappear at the next deploy.", "scope": "instance_database"}, {"text": "Data disks and extra network interfaces attached to this app, on top of the root disk and network it always has.", "scope": "instance_device"}, {"text": "Every key that opens an account on this server, read from the accounts' own files at {$at :datetime style=numeric}, with when it last did.", "scope": "server_ssh_keys"}, {"text": "What brings this server back on another machine once it is gone. Print this page or save it as a file, and keep it outside this server: when you need it, this page is gone with the server.", "scope": "recovery_sheet"}],
   "what_question": {
     "text": "What do you want to put online?",
     "scope": "put_online"
@@ -29035,8 +29034,8 @@
   ],
   "step_read": {"text": "Read the server", "scope": "system_updates"},
   "step_mend": {"text": "Look over the packages", "scope": "system_updates"},
-  "step_fetch": {"text": "Download", "scope": "system_updates"},
-  "step_install": {"text": "Install", "scope": "system_updates"},
+  "step_fetch": [{"text": "Download", "scope": "system_updates"}, {"text": "Fetch the newest recovery archive", "scope": "recovery_sheet"}],
+  "step_install": [{"text": "Install", "scope": "system_updates"}, {"text": "Install Hohenheim on the new machine", "scope": "recovery_sheet"}],
   "step_again": {"text": "Start the programs that use them again", "scope": "system_updates"},
   "outcome_ok": {"text": "everything is in", "scope": "system_updates"},
   "outcome_part": {"text": "some of it did not go in or did not start again", "scope": "system_updates"},
@@ -29603,7 +29602,7 @@
   "nothing_yet": {"text": "No backup arrived yet.", "scope": "computer_backups"},
   "cannot_open": {"text": "Hohenheim cannot open these backups or name a file in them: the passphrase is on the computer. Arrived is what Hohenheim saw; the rest is what the computer told.", "scope": "computer_backups"},
   "computer_key": {"text": "The computer's key", "scope": "computer_backups"},
-  "key_none": {"text": "No key opens this place yet: connect the computer.", "scope": "computer_backups"},
+  "key_none": [{"text": "No key opens this place yet: connect the computer.", "scope": "computer_backups"}, {"text": "This storage asks no key.", "scope": "recovery_sheet"}],
   "key_opens": {"text": "Opens this place and nothing else.", "scope": "computer_backups"},
   "key_only_files": {"text": "No computer backs up here: connect it. A key that only gets files back opens this place until {$at :datetime day=recent style=numeric}.", "scope": "computer_backups"},
   "copy_address": {"text": "Copy the address", "scope": "computer_backups"},
@@ -29886,5 +29885,50 @@
   "look_through_backup_target": {"text": "{$actor} looked through {$subject} for unknown backups", "scope": "hohenheim", "target": "happened"},
   "restore_in_place_never_changing": {"text": "Its folders whose files never change ({$folders}) get back, beside what stands there, every file of the backup that is gone or different now; files added since stay. ", "scope": "instance_backup"},
   "restore_in_place_app_added_to": {"text": "A fresh backup of {$name} is taken first, and the backup from {$at} is then read while the app runs. {$never_changing}{$shared}Not put back: folders it does not keep ({$not_kept}) and {$databases}", "scope": "instance_backup"},
-  "restore_in_place_owned_alone": {"text": "The folders it owns ({$folders}) are replaced with the backup's while the app stands stopped, each fetched beside it first. ", "scope": "instance_backup"}
+  "restore_in_place_owned_alone": {"text": "The folders it owns ({$folders}) are replaced with the backup's while the app stands stopped, each fetched beside it first. ", "scope": "instance_backup"},
+  "not_kept": {"text": "Nobody said yet that they keep this sheet as it is now.", "scope": "recovery_sheet"},
+  "kept_by": {"text": "Kept by {$person} since {$at :datetime}.", "scope": "recovery_sheet"},
+  "keep": {"text": "I keep this sheet", "scope": "recovery_sheet"},
+  "keep_hint": {"text": "Ends the reminder on the dashboard, until the storage or one of its keys changes.", "scope": "recovery_sheet"},
+  "keep_done": {"text": "Noted. You are asked again when the storage or its key changes.", "scope": "recovery_sheet"},
+  "copy_key": {"text": "Copy the key", "scope": "recovery_sheet"},
+  "key_elsewhere": {"text": "The storage's key is not here: {$name} tells its secrets to no other server. It is on the sheet that {$name} itself gives, on the page of its own panel.", "scope": "recovery_sheet"},
+  "no_storage": {"text": "{$name} keeps no recovery archive: no storage is chosen for it. Without one nothing brings this server back. Choose a storage in Settings, Backups.", "scope": "recovery_sheet"},
+  "no_archive_there": {"text": "No recovery archive of {$name} is known here.", "scope": "recovery_sheet"},
+  "no_archive_yet": {"text": "No recovery archive of {$name} was made on this storage yet. The steps stand here once there is one.", "scope": "recovery_sheet"},
+  "same_machine": {"text": "This storage is a folder on {$name} itself. This sheet helps only while that folder is still whole, as when Hohenheim alone is lost; when the machine or that disk is lost, its backups and this archive are lost with it. Choose a storage elsewhere.", "scope": "recovery_sheet"},
+  "fact_storage": {"text": "Storage", "scope": "recovery_sheet"},
+  "fact_kind": {"text": "Kind of storage", "scope": "recovery_sheet"},
+  "fact_archive": {"text": "Newest recovery archive", "scope": "recovery_sheet"},
+  "fact_archive_made": {"text": "Made at", "scope": "recovery_sheet"},
+  "fact_passphrase": {"text": "Passphrase of the archive", "scope": "recovery_sheet"},
+  "passphrase_asked": {"text": "Asked. Hohenheim shows it to nobody: write it down here if you know it.", "scope": "recovery_sheet"},
+  "passphrase_none": {"text": "None: whoever holds the archive can open it", "scope": "recovery_sheet"},
+  "step_off": {"text": "Be sure that the old server is off, and stays off", "scope": "recovery_sheet"},
+  "step_off_text": {"text": "The Hohenheim you put back is {$name} from its first start. It reports to its master, sends its alerts and mails, asks for certificates, answers for its domains and points its dynamic names at the new machine, runs its schedules and deploys, drives the other servers it manages, and writes to and cleans up the same backup storages. Two that do so at once harm each other. Take the old machine's disk or network away if it could start by itself. For one app or database alone, go to step 6.", "scope": "recovery_sheet"},
+  "step_install_text": {"text": "A machine with Debian 13. Put hohenheim-server.jar on it, of version {$version} or newer, and type this as root beside it, with the roles {$name} had:", "scope": "recovery_sheet"},
+  "step_install_text_remembered": {"text": "A machine with Debian 13. Put hohenheim-server.jar on it, of the version {$name} ran or newer, and type this as root beside it, ROLES being the roles it had (proxy, dns, firewall, stacks, databases, instances):", "scope": "recovery_sheet"},
+  "step_install_after": {"text": "Workspaces, system containers and virtual machines also need --incus-pool; bash install-host.sh --help says how.", "scope": "recovery_sheet"},
+  "step_install_after_volumes": {"text": "Mount a btrfs disk at {$folder} first, where the apps' folders were, or leave --volume-root out: then they come on the machine's own disk. Workspaces, system containers and virtual machines also need --incus-pool; bash install-host.sh --help says how.", "scope": "recovery_sheet"},
+  "fetch_s3": {"text": "rclone reads the storage. The third line asks the secret key of this sheet; nothing shows while you paste it.", "scope": "recovery_sheet"},
+  "fetch_sftp_key": {"text": "The first line lists the server's own keys: one of them must be the host key on this sheet, and then answer yes when sftp asks. The third waits for the private key of this sheet: paste it and end it with Ctrl+D on an empty line.", "scope": "recovery_sheet"},
+  "fetch_sftp_password": {"text": "The first line lists the server's own keys: one of them must be the host key on this sheet, and then answer yes when sftp asks. The next two ask the password of this sheet.", "scope": "recovery_sheet"},
+  "fetch_folder": {"text": "The storage is a folder of the old machine: bring its disk to the new one first, under the same path.", "scope": "recovery_sheet"},
+  "fetch_borg_key": {"text": "Borg 1.4 opens the repository with the passphrase and the repository key of this sheet. Save that key in a file first, and name it before the other commands: export BORG_KEY_FILE=/root/repository.key. The machine signs in with an SSH key of its own: add the line that the third command shows to the repository's server, as Hohenheim's was.", "scope": "recovery_sheet"},
+  "fetch_borg": {"text": "Borg 1.4 opens the repository with the passphrase of this sheet. The machine signs in with an SSH key of its own: add the line that the third command shows to the repository's server, as Hohenheim's was.", "scope": "recovery_sheet"},
+  "fetch_other": {"text": "Copy it from the storage with a program that reads it, to {$file} on the new machine.", "scope": "recovery_sheet"},
+  "fetch_newest": {"text": "The archive named here was the newest when this sheet was made. The listing shows newer ones: take the last name, which carries the day and time (UTC).", "scope": "recovery_sheet"},
+  "step_restore": {"text": "Put it back, and start", "scope": "recovery_sheet"},
+  "step_restore_text": {"text": "The second command asks whether the old server is off for good. Type yes once it is.", "scope": "recovery_sheet"},
+  "step_restore_sealed": {"text": "The second command asks the passphrase of the archive, and whether the old server is off for good. Type yes once it is.", "scope": "recovery_sheet"},
+  "step_restore_panel": {"text": "Point {$address} to the new machine where its domain is managed. Until then the panel opens over SSH: ssh -L 3000:127.0.0.1:3000 root@NEW-MACHINE, then http://localhost:3000.", "scope": "recovery_sheet"},
+  "step_apps": {"text": "Bring the apps back", "scope": "recovery_sheet"},
+  "step_apps_text": {"text": "Sign in to the panel at the new machine as before. Within some minutes it has looked through its storages for backups made after the archive; the attention list says so until it is done. Nothing starts on an empty folder: open the page of the server {$name} and press \"This disk is new and empty\". Then restore the newest dump of each database as a new database, and the newest backup of each app as a new app, attach the databases, deploy, and give each the addresses of the old one. The attention list names every app that waits.", "scope": "recovery_sheet"},
+  "step_one": {"text": "Only one app or one database", "scope": "recovery_sheet"},
+  "step_one_text": {"text": "This needs steps 2 and 3 alone, and no old server that is off: no Hohenheim is put back. The first command lists what lies in every storage the archive knows, the second unpacks one of them into a folder.", "scope": "recovery_sheet"},
+  "step_one_after": {"text": "NAME is the line that the first command shows under each. A dump of a PostgreSQL database loads only where the administrator of that server first made the extension vector; the second command prints each line to type.", "scope": "recovery_sheet"},
+  "text_head": {"text": "Recovery sheet of {$name}, written by it at {$at :datetime style=numeric}.\nKeep this outside {$name}. Whoever holds it can read the backups.", "scope": "recovery_sheet"},
+  "recovery_sheet_not_kept": [{"text": "Nobody keeps the recovery sheet", "scope": "attention_title"}, {"text": "It says where the backups are, with their key, and how this server is brought back once it is gone. Print or save it and keep it outside this server.", "scope": "attention_detail"}],
+  "act_open_recovery_sheet": {"text": "Open the recovery sheet", "scope": "attention_action"},
+  "keep_recovery_sheet": {"text": "{$actor} keeps the recovery sheet of {$subject}", "scope": "hohenheim", "target": "happened"}
 }

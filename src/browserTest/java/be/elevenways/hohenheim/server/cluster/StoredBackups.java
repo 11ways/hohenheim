@@ -14,10 +14,13 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.storage.s3.server.S3StorageKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** What a forked Hohenheim answers of the backups it has a record of ({@link ForkedHohenheim}'s commands). */
@@ -94,5 +97,22 @@ final class StoredBackups {
     private static int app(@NonNull String name) {
         return Models.get(InstanceModel.class).find().noCache().where(InstanceModel.NAME.eq(name)).first()
             .get(InstanceModel.ID);
+    }
+
+    /** A bucket this server's recovery archive of 2027-01-01 went to, opened with the secret key {@code secret}. */
+    static @NonNull String recoveryStorage(@NonNull String bucket, @NonNull String secret) {
+        BackupTargetModel storages = Models.get(BackupTargetModel.class);
+        Row storage = storages.createEmptyRow();
+        storage.set(BackupTargetModel.NAME, bucket);
+        storage.set(BackupTargetModel.KIND, S3StorageKind.ID.toString());
+        storage.set(BackupTargetModel.SETTINGS, Map.of(S3StorageKind.ADDRESS.getName(), "https://s3.example.test",
+            S3StorageKind.REGION.getName(), "eu", S3StorageKind.BUCKET.getName(), bucket,
+            S3StorageKind.ACCESS_KEY.getName(), "access-1", S3StorageKind.SECRET_KEY.getName(), secret));
+        storage.set(BackupTargetModel.PRIVATE_ADDRESSES_ALLOWED, true);
+        storage.set(BackupTargetModel.RECOVERY_KEY, "control-plane/control-plane-20270101-033000.zrec");
+        storage.set(BackupTargetModel.RECOVERY_MADE_AT, Instant.parse("2027-01-01T03:30:00Z"));
+        storage.set(BackupTargetModel.RECOVERY_SEALED, false);
+        storages.save(storage);
+        return "ok";
     }
 }

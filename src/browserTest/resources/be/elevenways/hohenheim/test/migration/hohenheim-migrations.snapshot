@@ -749,9 +749,19 @@ table migration:be.elevenways.hohenheim@2026_12_31_000001
   op create_table:ssh_sign_ins[id|uuid|null=false|uniq=true|pk=true|auto=false|def=none|len=null|prec=null,null,server_id|uuid|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,seq|long|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,account|string|null=false|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,way|string|null=false|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,key_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,address|string|null=false|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,news|string|null=false|uniq=false|pk=false|auto=false|def=lit:|len=64|prec=null,null,session|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,process|long|null=false|uniq=false|pk=false|auto=false|def=lit:0|len=null|prec=null,null,recorded|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null,times|integer|null=false|uniq=false|pk=false|auto=false|def=lit:1|len=null|prec=null,null,signed_in_at|datetime|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,last_at|datetime|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,ended_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,started|integer|null=false|uniq=false|pk=false|auto=false|def=lit:0|len=null|prec=null,null,files|integer|null=false|uniq=false|pk=false|auto=false|def=lit:0|len=null|prec=null,null,not_kept|integer|null=false|uniq=false|pk=false|auto=false|def=lit:0|len=null|prec=null,null]
   op data:birth hohenheim:site_file_backup generation@1
 table migration:be.elevenways.hohenheim@2027_01_01_000001
-  checksum 796ab89956f942f7635c7bc1063795907f25cf453fe6ce777fad913152ef3758
+  checksum d9f0bb0ad635fdbba3a324e67c1eca28a7d7df84ccf2c13e2a5f63fd75e07378
   class be.elevenways.hohenheim.migration.M036_SshChecks
   name ssh_checks
+  op add_column:backup_targets:looked|json|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:backup_targets:recovery_key|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
+  op add_column:backup_targets:recovery_made_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:backup_targets:recovery_sealed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:backup_targets:sheet_kept_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:backup_targets:sheet_kept_by|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
+  op add_column:backup_targets:sheet_kept_of|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:controller_identity:kept_settings|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:database_dumps:found_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instance_backups:found_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_template_volumes:app_deletes|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:instance_template_volumes:changing|json|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_template_volumes:left_out|json|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -759,6 +769,7 @@ table migration:be.elevenways.hohenheim@2027_01_01_000001
   op add_column:instance_volumes:changing|json|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_volumes:left_out|json|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_volumes:split_kept_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:site_file_backups:found_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:ssh_programs:found|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:ssh_programs:points|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:ssh_programs:same|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null

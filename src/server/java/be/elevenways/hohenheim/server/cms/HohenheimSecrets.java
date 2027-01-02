@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.borg.BorgSheet;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
+import be.elevenways.hohenheim.server.recovery.RecoverySheet;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.zenit.common.orm.activity.ZenitActivityAction;
@@ -37,6 +38,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  */
 @BlastAutoLoad
 public final class HohenheimSecrets {
+
+    /** What a request names a storage's setting with. */
+    private static final String SETTING = "settings.";
 
     /** A managed database's password. */
     public static final RevealableSecret DATABASE_PASSWORD = RevealableSecret.onModel(
@@ -68,6 +72,31 @@ public final class HohenheimSecrets {
     public static final RevealableSecret BORG_REPOSITORY_KEY = RevealableSecret.source(
         HohenheimIds.id("borg_repository_key"), (access, record, field) -> borgDisclosure(access, record, field,
             BorgStorageKind.REPOSITORY_KEY.getName()));
+
+    /**
+     * A key of the storage this server's recovery archive goes to, shown on the recovery sheet to the operator alone;
+     * no tool reveals it. A Borg repository's are {@link #BORG_PASSPHRASE} and {@link #BORG_REPOSITORY_KEY}.
+     */
+    public static final RevealableSecret RECOVERY_STORAGE_KEY = RevealableSecret.source(
+        HohenheimIds.id("recovery_storage_key"), (access, record, field) -> {
+            Row storage = RecoverySheet.ownStorage();
+            BackupTargetModel storages = Models.get(BackupTargetModel.class);
+            if (storage == null || !field.startsWith(SETTING)
+                    || !String.valueOf((Object) storage.get(BackupTargetModel.ID)).equals(record)
+                    || !SecretGate.permission(HohenheimPanel.ACCESS).admits(access, storages,
+                        storage.get(BackupTargetModel.ID), storage)) {
+                return null;
+            }
+            String key = RecoverySheet.keyOf(storage, field.substring(SETTING.length()));
+            return key == null ? null
+                : SecretDisclosure.onRecord(storages, storage.get(BackupTargetModel.ID), field, key);
+        });
+
+    /** @return the declaration that reveals one of the keys of the recovery archive's storage */
+    public static @NonNull RevealableSecret storageKey(@NonNull Row storage, @NonNull String setting) {
+        return !BorgStorageKind.ID.equals(HohenheimStorages.kindOf(storage)) ? RECOVERY_STORAGE_KEY
+            : BorgStorageKind.PASSPHRASE.getName().equals(setting) ? BORG_PASSPHRASE : BORG_REPOSITORY_KEY;
+    }
 
     static {
         HistoryFacts.permit(BackupTargetModel.MODEL_ID, ZenitActivityAction.SECRET_REVEALED);
