@@ -123,6 +123,8 @@ public final class HohenheimSlugs {
     public static final String SHARED_FOLDERS = "shared-folders";
     /** The apps using a shared folder: on each app's Folders tab (SharedFolderUseModel). */
     public static final String SHARED_FOLDER_USES = "shared-folder-uses";
+    /** The openings of a shared folder by NFS: on its page (NfsOpeningModel). */
+    public static final String NFS_OPENINGS = "nfs-openings";
     /** The one VPN connection, a tab under Settings beside Git connections (board FO154 frame 6). */
     public static final String VPN = "vpn";
     /** A server's local network: its page is the first row of its server's Networks card (LocalNetworkModel). */

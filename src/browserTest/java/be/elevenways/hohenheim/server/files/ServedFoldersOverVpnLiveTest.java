@@ -110,7 +110,7 @@ class ServedFoldersOverVpnLiveTest {
         //    the tunnel reaches the address Samba is bound to; the outside computer does not, nor from its own VPN
         //    address on its plain interface.
         ServedState routed = new ServedState(port, List.of("10.234.0.2"), List.of("10.234.0.0/24"), List.of(),
-            List.of(), List.of(), through);
+            List.of(), List.of(), through, ServedNfs.NONE);
         WorkloadNetworkPolicy door = new WorkloadNetworkPolicy(daystrom.guestNft(srv), () -> true);
         door.applyServerDoor(routed.doorRules());
         assertThat(door.isEnforcedServerDoor(routed.doorRules())).as("step 2: the door read back").isTrue();

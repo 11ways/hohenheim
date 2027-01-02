@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.model.NfsOpeningModel;
 import be.elevenways.hohenheim.model.ProjectInvitationModel;
 import be.elevenways.hohenheim.model.ArtifactOperationModel;
 import be.elevenways.hohenheim.model.ArtifactSourceModel;
@@ -192,7 +193,8 @@ class SharedKindsDriftTest {
         // until someone declares them (docs/cluster.md), which needs its own decision and a migration's birth.
         entry(NetworkNameModel.class, "not declared yet: a name added by hand to a network"),
         entry(SharedFolderModel.class, "not declared yet: a folder of a server its apps share"),
-        entry(SharedFolderUseModel.class, "not declared yet: one app's use of a shared folder"));
+        entry(SharedFolderUseModel.class, "not declared yet: one app's use of a shared folder"),
+        entry(NfsOpeningModel.class, "not declared yet: the computers a shared folder is opened to by NFS"));
 
     /** The shared models whose own title override was read and reads no secret field. */
     private static final Map<Class<? extends Model>, String> REVIEWED_TITLES = Map.of(

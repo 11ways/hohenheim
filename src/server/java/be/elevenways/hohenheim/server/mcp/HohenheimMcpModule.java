@@ -109,6 +109,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         SystemTaskHistoryModel.MODEL_ID, DeliveryModel.MODEL_ID, NotificationInboxModel.MODEL_ID,
         ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID, SiteOutageModel.MODEL_ID, NetworkModel.MODEL_ID,
         NetworkMemberModel.MODEL_ID, SharedFolderModel.MODEL_ID, SharedFolderUseModel.MODEL_ID,
+        NfsOpeningModel.MODEL_ID,
         SandboxModel.MODEL_ID, LocalNetworkModel.MODEL_ID, NetworkNameModel.MODEL_ID,
         DynamicDnsNameModel.MODEL_ID, DiskPoolModel.MODEL_ID, NotificationChannelModel.MODEL_ID,
         MailWayModel.MODEL_ID, SshSignInModel.MODEL_ID, SshProgramModel.MODEL_ID);
@@ -318,6 +319,8 @@ public final class HohenheimMcpModule implements ZenitModule {
             SharedFolderUseModel.FOLDER_ID, SharedFolderUseModel.INSTANCE_ID, SharedFolderUseModel.CONTAINER_PATH,
             SharedFolderUseModel.WRITES, SharedFolderUseModel.TAKEN_AWAY_AT)
             .search(SharedFolderUseModel.CONTAINER_PATH));
+        made.put(NfsOpeningModel.MODEL_ID, RecordSource.of(NfsOpeningModel.REF).project(NfsOpeningModel.FOLDER_ID,
+            NfsOpeningModel.OPEN_TO, NfsOpeningModel.WRITES).search(NfsOpeningModel.OPEN_TO));
         // A config file's content is encrypted and never projected: a list shows its path and mode, by its owner.
         made.put(InstanceFileModel.MODEL_ID, RecordSource.of(InstanceFileModel.REF).project(
             InstanceFileModel.CONTAINER_PATH, InstanceFileModel.MODE, InstanceFileModel.INSTANCE_ID)

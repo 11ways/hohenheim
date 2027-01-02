@@ -266,6 +266,9 @@ public final class ServerPrograms {
     /** Samba's settings as Samba reads them, files-serve's read of what is in force. */
     public static final ServerProgram TESTPARM = server("testparm", "samba-common-bin", InstallerStep.SERVE);
 
+    /** The NFS server's folders, set while it runs, of a server opening shared folders by NFS (files-serve). */
+    public static final ServerProgram EXPORTFS = server("exportfs", "nfs-kernel-server", InstallerStep.SERVE);
+
     /** Writes down what is started after an SSH sign-in, in a unit of Hohenheim's own (ssh-recording). */
     public static final ServerProgram AUDITD = server("auditd", "auditd", InstallerStep.RECORD);
 

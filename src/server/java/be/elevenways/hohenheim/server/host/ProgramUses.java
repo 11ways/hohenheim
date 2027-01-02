@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
+import be.elevenways.hohenheim.server.files.NfsOpenings;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolType;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.hohenheim.server.outside.CheckKinds;
@@ -276,6 +277,10 @@ public final class ProgramUses {
     public static final ProgramUse SERVED_FOLDERS = everywhere("served_folders", List.of(ServerPrograms.SMBD,
         ServerPrograms.SMBCONTROL, ServerPrograms.PDBEDIT, ServerPrograms.TESTPARM),
         server -> Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS)));
+
+    /** A server with a shared folder opened by NFS (NfsOpenings): the NFS server of the kernel, set by its one program. */
+    public static final ProgramUse NFS_OPENINGS = everywhere("nfs_openings", List.of(ServerPrograms.EXPORTFS),
+        NfsOpenings::opensAny);
 
     /**
      * The addresses Hohenheim never bans kept out of sshd's penalties (SshPenalties), on a server reached over SSH,

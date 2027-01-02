@@ -163,6 +163,7 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, OwnNetworkNameParts.names(), NetworkParts.ROLE);
         addIf(peers, SharedFolderParts.admin(), SharedFolderParts.ROLE);
         addIf(peers, SharedFolderUseParts.admin(), SharedFolderParts.ROLE);
+        addIf(peers, NfsOpeningParts.admin(), SharedFolderParts.ROLE);
         // Every node has a recovery archive of its own to send somewhere, whatever it runs, and
         // hohenheim.database.control_plane_backup_target names one of these: never gated on the apps' role.
         peers.add(BackupTargetParts.admin());

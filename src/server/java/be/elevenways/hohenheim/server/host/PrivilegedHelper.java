@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 91;
+    public static final int VERSION = 92;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -208,6 +208,13 @@ public final class PrivilegedHelper {
      * helper refuses that in words and nothing is walked.
      */
     public static final int CLOSE_OTHERS_SINCE = 55;
+
+    /**
+     * The lowest helper whose {@link Verb#FILES_SERVE} opens folders by NFS too ({@code nfs} and {@code export} lines of
+     * the served state), and whose joins keep what a computer holds of them (never-forget-nodes). Asked only where a
+     * folder is opened by NFS; an older helper goes on serving over SMB and the NFS opening says so in words.
+     */
+    public static final int NFS_SINCE = 92;
 
     /**
      * The lowest helper whose {@link Verb#VPN_ROUTE} answers {@code read}: the interface its client was enrolled on and

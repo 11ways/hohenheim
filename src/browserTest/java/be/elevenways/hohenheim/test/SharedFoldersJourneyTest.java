@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
+import be.elevenways.hohenheim.model.NfsOpeningModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
@@ -33,6 +34,7 @@ import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.hohenheim.server.files.ServedAccounts;
 import be.elevenways.hohenheim.server.files.ServedFolders;
+import be.elevenways.hohenheim.server.files.ServedNfs;
 import be.elevenways.hohenheim.server.files.ServedState;
 import be.elevenways.hohenheim.server.host.FolderServing;
 import be.elevenways.hohenheim.server.host.HostAlerts;
@@ -96,6 +98,8 @@ import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.auth.server.SharingOperations;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.panel.PanelRegistry;
+import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
@@ -2685,6 +2689,338 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
     }
 
     /**
+     * A shared folder opened by NFS to the computers named (design D2 module 5, board FO183 screens 2 and 6), over the
+     * helper's fake and a fake nft: refused while the server does not serve its folders, to the internet, to nobody and
+     * to the same computer twice; whoever manages the server opens Films from its page to one address, reading what that
+     * trusts in the words of what he chooses, and its server gets the program, exactly that export and a door for that
+     * address alone; an assistant opens it to the local network to read beside it; the computers that used it are
+     * listed without an End; an NFS server that refuses is said and leaves the SMB address offered; a pool that closes
+     * withdraws the folder while the NFS server goes on answering; closed on the page and by the delete tool, nothing
+     * of NFS is left, and where its server could not be told, the page goes on saying it is still open. A person the
+     * folder is shared with reads nothing of NFS and opens nothing. Each screen is saved under build/shared-folders/,
+     * in English and Dutch, wide and on a phone.
+     */
+    @Test
+    void whoeverManagesTheServerOpensAFolderByNfsToTheComputersNamedAlone() throws Exception {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        String tag = McpCalls.letters();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+        FakeHostVolumes.install();
+        FakeServing serving = new FakeServing();
+        FolderServing.HOSTS.install(row -> serving);
+        cleanUp.push(FolderServing.HOSTS::uninstall);
+        DestinationKernel kernel = new DestinationKernel().listingChains();
+        WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy(kernel, () -> true));
+        cleanUp.push(() -> WorkloadNetworkPolicy.overrideForTest(null));
+        try {
+            AccessContext operator = TenantConduits.operator();
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            int serverId = HostModel.localHostId();
+            String serverName = HostModel.nameOf(serverId);
+            String serverCode = McpCalls.code(HostModel.MODEL_ID, serverId, operator);
+            cleanUp.push(() -> {
+                Models.get(HostModel.class).find().where(HostModel.ID.eq(serverId))
+                    .assign(HostModel.SERVES_FOLDERS, false).updateAll();
+                Row host = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+                host.set(HostModel.LAN_PARENT, null);
+                Models.get(HostModel.class).save(host);
+                for (Row latch : Models.get(HostAlertLatchModel.class).find()
+                        .where(HostAlertLatchModel.SERVER_ID.eq(serverId))
+                        .and(HostAlertLatchModel.SUBJECT.eq(ServedFolders.LATCH)).all()) {
+                    HardDeletes.row(Models.get(HostAlertLatchModel.class), latch);
+                }
+            });
+            String films = "films-" + tag;
+            McpHttpSession.Answer made = admin.call("shared_folder_set", Map.of("server", serverCode, "name", films));
+            assertThat(made.error()).as(films + ": " + made.text()).isFalse();
+            Row folder = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, films));
+            int filmsId = folder.get(SharedFolderModel.ID);
+            cleanUp.push(() -> forgetRow(filmsId));
+            String filmsCode = McpCalls.code(SharedFolderModel.MODEL_ID, filmsId, operator);
+            String place = SharedFolders.hostPathOf(folder);
+            String share = "port 445\naddress 192.168.179.10\nshare " + films + " " + place + " "
+                + folder.get(SharedFolderModel.GROUP_ID) + " - -\n";
+            String export = "nfs 2049\nexport " + films + " " + ServedNfs.fsidOf(place) + " ";
+            String machine = Objects.requireNonNull(MachineName.reportedFirstLabel(), "the machine's name")
+                .toLowerCase(Locale.ROOT);
+            String page2 = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, filmsId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl();
+            String part = "[data-hh-shared-folder-computers-part]";
+            String dialog = ".pl-alertdialog-modal[data-open]";
+
+            // 1. Its server does not serve its folders: no Open it by NFS on the page, and the tool says what to do.
+            navigateToApp(page2);
+            waitForHydration();
+            assertThat(page.locator(part).textContent()).as("step 1: nothing of NFS").doesNotContain("NFS");
+            assertRefused(admin.call("nfs_opening_make", Map.of("folder", filmsCode, "addresses", "192.168.179.13")),
+                "step 1: not served", serverName + " does not serve its shared folders to computers yet: switch that on"
+                    + " on its page first.");
+
+            // 2. It serves, Films over SMB alone: no NFS in what the helper received, the door for SMB alone.
+            Row host = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+            host.set(HostModel.LAN_PARENT, "br-" + tag.substring(0, 4));
+            Models.get(HostModel.class).save(host);
+            Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.SERVER_ID.eq(serverId))
+                .assign(LocalNetworkModel.RANGE, "192.168.179.0/24").assign(LocalNetworkModel.ADDRESS,
+                    "192.168.179.10").assign(LocalNetworkModel.READ_AT, Now.instant()).updateAll();
+            McpHttpSession.Answer on = admin.call("server_set", Map.of("code", serverCode, "serves_folders", true));
+            assertThat(on.error()).as("step 2: " + on.text()).isFalse();
+            settle("step 2");
+            assertThat(serving.written).as("step 2: SMB alone").containsExactly(share);
+            List<String> smbDoor = List.of("ip saddr 192.168.179.0/24 tcp dport 445 accept", "tcp dport 445 drop");
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 2: the door").isEqualTo(smbDoor);
+
+            // 3. What it refuses, each in its own words and with nothing stored: an address of the internet, a block
+            //    that reaches past a local network, an IPv6 address, something that is no address, and nobody.
+            for (Map.Entry<String, String> refused : Map.of(
+                    "203.0.113.7", "203.0.113.7 is not on a local network. Nobody signs in over NFS, so a folder is"
+                        + " never opened so to the internet.",
+                    "192.168.0.0/15", "192.168.0.0/15 is not on a local network.",
+                    "192.168.179.13, 8.8.8.8", "8.8.8.8 is not on a local network.",
+                    "fd00::13", "fd00::13 is an IPv6 address; name the computer by its IPv4 address.",
+                    "television", "television", "", "Say for which computers: the local network, or an address.")
+                    .entrySet()) {
+                assertRefused(admin.call("nfs_opening_make", Map.of("folder", filmsCode, "addresses",
+                    refused.getKey())), "step 3: '" + refused.getKey() + "'", refused.getValue());
+            }
+            assertThat(Models.get(NfsOpeningModel.class).findOf(List.of(filmsId))).as("step 3: nothing stored")
+                .isEmpty();
+            assertThat(serving.written).as("step 3: nothing written").hasSize(1);
+
+            // 4. Screen 6: the board's dialog. Its warning follows what is chosen, an unticked box sends no address,
+            //    and the address the computer names the folder by is its whole place on the server.
+            navigateToApp(page2);
+            waitForHydration();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("nfs-2-before.png")).setFullPage(true));
+            page.locator(part + " pl-section-header pl-button").click();
+            page.waitForSelector("hh-nfs-open");
+            assertThat(page.locator(dialog).first().textContent()).as("step 4: its title and for what it is")
+                .contains("Open " + films + " by NFS")
+                .contains("For a machine that cannot open a network folder with a name and a password");
+            String asked = page.locator("hh-nfs-open").textContent();
+            assertThat(asked).as("step 4: the board's words").contains("For which computers")
+                .contains("Every computer on " + serverName + "'s local network").contains("These addresses")
+                .contains("One address or a range; several with commas.").contains("They may")
+                .contains("They can never change or delete a file.").contains("They add, change and delete files.")
+                .contains("That machine opens " + films + " as " + machine + ":" + place + ". Only NFS version 4.2 is"
+                    + " answered. On a media player it may have to be chosen by hand")
+                .contains("The first folder opened this way installs the NFS program on " + serverName + ".");
+            String trusts = "[data-hh-nfs-open-trusts]";
+            assertThat(page.locator(trusts).textContent().trim()).as("step 4: Read and write chosen").isEqualTo(
+                "Any computer at these addresses can read and change every file here. It does not sign in.");
+            page.locator("hh-nfs-open pl-choice-card[data-value='read']").click();
+            page.waitForCondition(() -> page.locator(trusts).textContent().trim().equals(
+                "Any computer at these addresses can read every file here. It does not sign in."));
+            page.locator("hh-nfs-open pl-choice-card[data-value='write']").click();
+            page.locator("[data-hh-nfs-open-these]").click();
+            page.waitForCondition(() -> page.locator("[data-hh-nfs-open-addresses] input").isDisabled());
+            page.locator("[data-hh-nfs-open-these]").click();
+            page.waitForCondition(() -> !page.locator("[data-hh-nfs-open-addresses] input").isDisabled());
+
+            // 5. Opened to one computer: while its server gets the program the page says so and claims no address;
+            //    then the helper received exactly that export beside the share, and the door lets that address in on
+            //    the NFS port and nobody else.
+            serving.hold = new CountDownLatch(1);
+            page.locator("[data-hh-nfs-open-addresses] input").fill("192.168.179.13");
+            page.locator("[data-cms-confirm-ok]").click();
+            page.waitForCondition(() -> Models.get(NfsOpeningModel.class).findOf(List.of(filmsId)).size() == 1);
+            navigateToApp(page2);
+            waitForHydration();
+            Row opening = Models.get(NfsOpeningModel.class).findOf(List.of(filmsId)).getFirst();
+            String line = "[data-hh-shared-folder-nfs='" + opening.get(NfsOpeningModel.ID) + "']";
+            assertThat(page.locator(line).textContent()).as("step 5: being set").contains("By NFS, from 192.168.179.13")
+                .contains("Not yet: " + serverName + " is being set, and gets the NFS program first where it lacks it.");
+            assertThat(page.locator(line + " [data-hh-shared-folder-nfs-address]").count()).as("step 5: no address")
+                .isZero();
+            assertThat(serving.written).as("step 5: nothing written meanwhile").hasSize(1);
+            serving.hold.countDown();
+            settle("step 5");
+            assertThat(serving.written).as("step 5: that export alone").hasSize(2).last()
+                .isEqualTo(share + export + "- 192.168.179.13\n");
+            List<String> bothDoors = new ArrayList<>(smbDoor);
+            bothDoors.addAll(List.of("ip saddr 192.168.179.13 tcp dport 2049 accept", "tcp dport 2049 drop"));
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 5: the door").isEqualTo(bothDoors);
+            navigateToApp(page2);
+            waitForHydration();
+            assertThat(page.locator(line + " [data-hh-shared-folder-nfs-address]").textContent()).as("step 5: where")
+                .isEqualTo(machine + ":" + place);
+            assertThat(page.locator(line + " [data-hh-shared-folder-nfs-after]").textContent()).as("step 5: what")
+                .isEqualTo("read and write");
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, filmsId, operator, "By NFS"))
+                .as("step 5: its read").containsExactly("192.168.179.13, Read and write, as " + machine + ":" + place
+                    + " (NFS version 4.2, without signing in)");
+            ServedFolders.settleAll();
+            assertThat(serving.written).as("step 5: nothing written again").hasSize(2);
+
+            // 6. An assistant opens it to the whole local network to read beside it: both are in force, each address
+            //    with what it may; the same computer twice is refused; an opening is never changed.
+            assertRefused(admin.call("nfs_opening_make", Map.of("folder", filmsCode, "addresses", "192.168.179.13",
+                "may", "read")), "step 6: twice", films + " is open by NFS to 192.168.179.13 already: close that opening"
+                    + " first.");
+            serving.hold = new CountDownLatch(1);
+            McpHttpSession.Answer wide = admin.call("nfs_opening_make", Map.of("folder", filmsCode, "local_network",
+                true));
+            assertThat(wide.error()).as("step 6: " + wide.text()).isFalse();
+            assertThat(wide.text()).as("step 6: what follows, nothing claimed").contains(serverName + " is being set"
+                + " to open " + films + " by NFS to the local network: Read.").contains("Those computers then open it as "
+                + machine + ":" + place + ", over NFS version 4.2, without signing in.");
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, filmsId, operator, "By NFS"))
+                .as("step 6: the first open, the second not claimed yet").containsExactly("192.168.179.13, Read and"
+                    + " write, as " + machine + ":" + place + " (NFS version 4.2, without signing in)",
+                    "the local network, Read. Not yet: " + serverName + " is being set, and gets the NFS program first"
+                        + " where it lacks it.");
+            ServedFolders.settleAll();
+            assertThat(serving.written).as("step 6: the minute's look leaves a server alone while it installs").hasSize(2);
+            assertThat(unsettledWords(serverName)).as("step 6: nothing wrong").isEmpty();
+            serving.hold.countDown();
+            settle("step 6");
+            assertThat(serving.written).as("step 6: both").hasSize(3).last()
+                .isEqualTo(share + export + "192.168.179.0/24 192.168.179.13\n");
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 6: the door lets both in").containsAll(
+                List.of("ip saddr 192.168.179.0/24 tcp dport 2049 accept",
+                    "ip saddr 192.168.179.13 tcp dport 2049 accept")).endsWith("tcp dport 2049 drop");
+            assertThatThrownBy(() -> {
+                Row changed = Objects.requireNonNull(Models.get(NfsOpeningModel.class).findById(opening.get(
+                    NfsOpeningModel.ID)));
+                changed.set(NfsOpeningModel.WRITES, false);
+                Models.get(NfsOpeningModel.class).save(changed);
+            }).as("step 6: never changed").isInstanceOf(Violations.class);
+
+            // 7. The computers that used it, as its server said at the last look, without an End; and a join that
+            //    forgets what they hold says from when it no longer does. In English and Dutch, wide and on a phone.
+            serving.clients = List.of(new ServedNfs.Client("192.168.179.13", Instant.parse("2027-01-02T08:12:00Z"),
+                "television", Set.of(films)), new ServedNfs.Client("192.168.179.44",
+                Instant.parse("2027-01-02T09:00:00Z"), null, Set.of("other")));
+            serving.forgets = Set.of(films);
+            ServedFolders.settleAll();
+            for (String language : List.of("en", "nl")) {
+                page.setExtraHTTPHeaders(Map.of("Accept-Language", language));
+                navigateToApp(page2);
+                waitForHydration();
+                photographed(SHOTS, "nfs-2-" + language);
+                // Wide, the list of computers stands whole: nothing of it waits past an edge.
+                page.waitForCondition(() -> (Boolean) page.evaluate("() => !document.querySelector("
+                    + "'pl-scroll-area:has([data-hh-shared-folder-nfs-computers])')"
+                    + ".hasAttribute('data-overflow-inline-end')"));
+                page.locator(part + " pl-section-header pl-button").first().click();
+                page.waitForSelector("hh-nfs-open");
+                photographed(SHOTS, "nfs-6-" + language);
+            }
+            page.setViewportSize(1360, 900);
+            page.setExtraHTTPHeaders(Map.of());
+            navigateToApp(page2);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-shared-folder-nfs-computers] pl-table-body pl-table-row")
+                .allTextContents()).as("step 7: the computer that used Films, not the other's").singleElement()
+                .asString().contains("television").contains("192.168.179.13");
+            assertThat(page.locator("[data-hh-shared-folder-nfs-computers] pl-button").count()).as("step 7: no End")
+                .isZero();
+            assertThat(page.locator("[data-hh-shared-folder-nfs-forgets]").textContent()).as("step 7: forgets")
+                .contains("A computer may have to open a folder again when " + serverName + " runs short of memory.");
+            serving.forgets = Set.of();
+
+            // 8. Its NFS server refuses what is set (one somebody else runs there): said on the folder and as the one
+            //    item of the server, while the SMB address, read back in force, goes on being offered.
+            serving.refuseNfs = "this machine's NFS server is not Hohenheim's (/etc/exports); nothing was changed";
+            Row second = Models.get(NfsOpeningModel.class).findOf(List.of(filmsId)).getLast();
+            String secondCode = openingCode(second, operator);
+            assertThat(admin.call("delete", Map.of("code", secondCode)).error()).as("step 8: closed").isFalse();
+            assertThat(unsettledWords(serverName)).as("step 8: one item").hasSize(1);
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, filmsId, operator, "By NFS"))
+                .as("step 8: why").containsExactly("192.168.179.13, Read and write. Not as set. Why: NFS could not be"
+                    + " set as the folders are opened: this machine's NFS server is not Hohenheim's (/etc/exports);"
+                    + " nothing was changed");
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, filmsId, operator, "On the local network"))
+                .as("step 8: SMB as before").containsExactly("smb://" + machine + "/" + films
+                    + ", or by its address smb://192.168.179.10/" + films);
+            serving.refuseNfs = null;
+            ServedFolders.settleAll();
+            assertThat(serving.written).as("step 8: the one opening left").last()
+                .isEqualTo(share + export + "- 192.168.179.13\n");
+            assertThat(unsettledWords(serverName)).as("step 8: settled").isEmpty();
+            serving.refuse = new IllegalStateException("the helper did not answer");
+            ServedFolders.settleAll();
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, filmsId, operator, "By NFS"))
+                .as("step 8: not claimed open while its server cannot be asked").singleElement().asString()
+                .startsWith("192.168.179.13, Read and write. Not as set. Why: ");
+            serving.refuse = null;
+            ServedFolders.settleAll();
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, filmsId, operator, "By NFS"))
+                .as("step 8: read back in force, open again").containsExactly("192.168.179.13, Read and write, as "
+                    + machine + ":" + place + " (NFS version 4.2, without signing in)");
+
+            // 9. The storage it lies on closes: the folder is withdrawn first, its NFS server goes on answering for
+            //    nothing, so a computer hears it is away; open again, it is as it was, under the same number.
+            DiskPoolUnmountHook.runBefore(host, host, place.substring(0, place.lastIndexOf("/shared/")));
+            assertThat(serving.written).as("step 9: withdrawn").last().isEqualTo("address 192.168.179.10\nnfs 2049\n");
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 9: no computer let in")
+                .isEqualTo(List.of("tcp dport 2049 drop"));
+            DiskPoolUnmountHook.runAfterMount(host, host, place.substring(0, place.lastIndexOf("/shared/")));
+            assertThat(serving.written).as("step 9: as it was").last()
+                .isEqualTo(share + export + "- 192.168.179.13\n");
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 9: the door").isEqualTo(bothDoors);
+
+            // 10. Its delete names who it is open to. A person it is shared with reads nothing of NFS, and the tools
+            //     know no such folder or opening for him.
+            assertThat(said(SharedFolderParts.admin().deleteConfirmation().forRow(folder, new PanelRequest(
+                Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN)), TenantConduits.stubFor(null),
+                operator, null)).body())).as("step 10: what goes with the folder").isEqualTo(films + " goes; on its"
+                    + " server's own storage its files go with it. It is open by NFS to 192.168.179.13, which lose it at"
+                    + " once.");
+            String roelEmail = PREFIX + "nfs-roel-" + tag + "@example.org";
+            UUID roel = ApiSupport.user(roelEmail, "Roel " + tag);
+            String roelCode = Objects.requireNonNull(RecordCodes.codes(UserModel.MODEL_ID, List.of(roel.toString()),
+                operator).get(roel.toString()), "step 10: Roel's code");
+            assertThat(admin.call("share_set", Map.of("record", filmsCode, "to", roelCode, "access",
+                HohenheimCapabilities.FILES_WRITE)).error()).as("step 10: shared with Roel").isFalse();
+            assertThat(httpGet(CmsRoutes.subpage(HohenheimSlugs.MANAGE, HohenheimSlugs.SHARED_FOLDERS, filmsId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl(), sessionFor(roel).token()).body()).as("step 10: his page")
+                .contains("From your computers").doesNotContain("NFS").doesNotContain("192.168.179.13");
+            McpHttpSession his = McpCalls.presetSession(server, endpoint, roel, "Roel");
+            String openingCode = openingCode(opening, operator);
+            assertThat(his.call("nfs_opening_make", Map.of("folder", filmsCode, "addresses", "192.168.179.14"))
+                .error()).as("step 10: he opens nothing").isTrue();
+            assertThat(his.call("delete", Map.of("code", openingCode)).error()).as("step 10: nor closes").isTrue();
+            assertThat(Models.get(NfsOpeningModel.class).findOf(List.of(filmsId))).as("step 10: as it was").hasSize(1);
+
+            // 11. Closed on the page while its server cannot be told: no opening is left here, and the page says it is
+            //     still open there; told, it is gone, nothing of NFS is written and its door is down.
+            serving.refuseNfs = "nfsd did not stop";
+            navigateToApp(page2);
+            waitForHydration();
+            page.locator(line + " pl-button").click();
+            page.waitForSelector("[data-cms-confirm-ok]");
+            assertThat(page.locator(dialog).textContent()).as("step 11: what closing does, in its own word")
+                .contains("Close this NFS opening?").contains("Computers at 192.168.179.13 reach the folder by NFS no"
+                    + " longer, unless another opening names them.").doesNotContain("Delete");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("nfs-close.png")));
+            page.locator("[data-cms-confirm-ok]").click();
+            page.waitForCondition(() -> Models.get(NfsOpeningModel.class).findOf(List.of(filmsId)).isEmpty());
+            navigateToApp(page2);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-shared-folder-nfs-left]").textContent()).as("step 11: still open there")
+                .contains("Still open to 192.168.179.13, as " + serverName + " last said, though it is closed here.")
+                .contains("nfsd did not stop");
+            serving.refuseNfs = null;
+            ServedFolders.settleAll();
+            assertThat(serving.written).as("step 11: SMB alone").last().isEqualTo(share);
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 11: the SMB door").isEqualTo(smbDoor);
+            navigateToApp(page2);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-shared-folder-nfs-left]").count()).as("step 11: gone").isZero();
+        } finally {
+            page.setViewportSize(1360, 900);
+            page.setExtraHTTPHeaders(Map.of());
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
+            FakeHostVolumes.uninstall();
+            local.restore();
+        }
+    }
+
+    /**
      * Asserts the last state the helper received, its NT hashes withheld from what a failure prints and then compared
      * as a fact of their own.
      */
@@ -3189,6 +3525,12 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
         }
     }
 
+    /** @return an NFS opening's short code, "NF3" */
+    private static String openingCode(Row opening, AccessContext reader) {
+        String id = String.valueOf((Object) opening.get(NfsOpeningModel.ID));
+        return Objects.requireNonNull(RecordCodes.codes(NfsOpeningModel.MODEL_ID, List.of(id), reader).get(id), id);
+    }
+
     /** @return whether the server is switched to serve its shared folders, as stored */
     private static boolean serves(int serverId) {
         return Boolean.TRUE.equals(Objects.requireNonNull(Models.get(HostModel.class).findById(serverId))
@@ -3215,7 +3557,8 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
      * The helper's files-serve arm of a server, kept in memory: a write takes the whole state and closes every share
      * whose accounts shrank or that went, by the rule the arm closes by, and takes away whatever was foreign but what
      * is stubborn; a read answers what is in force, the accounts numbered from the helper's window and without their
-     * hashes, with what is foreign.
+     * hashes, with what is foreign; what is opened by NFS is kept and answered beside it, its computers as the journey
+     * names them.
      */
     private static final class FakeServing implements FolderServing {
 
@@ -3233,6 +3576,12 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
         volatile List<String> foreign = List.of();
         /** What of it a write does not take away. */
         volatile List<String> stubborn = List.of();
+        /** While set, what a write opens by NFS is refused with it, Samba set all the same. */
+        volatile String refuseNfs;
+        /** The computers its NFS server says are connected. */
+        volatile List<ServedNfs.Client> clients = List.of();
+        /** The folders on a join that forgets what computers hold of it. */
+        volatile Set<String> forgets = Set.of();
         private final Map<String, Integer> numbers = new LinkedHashMap<>();
         private ServedState inForce = ServedState.NOTHING;
         /** Where the VPN's devices arrive, as the machine's client says it; null while it says nothing. */
@@ -3244,7 +3593,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
         }
 
         @Override
-        public synchronized List<String> write(ServedState state) {
+        public synchronized FolderServing.Written write(ServedState state) {
             this.calls.add("write");
             if (this.refuse != null) {
                 throw this.refuse;
@@ -3257,10 +3606,12 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 int number = this.numbers.computeIfAbsent(account.name(), ignored -> 9001 + this.numbers.size());
                 accounts.add(new ServedState.Account(account.name(), number, null, account.groups()));
             }
-            this.inForce = state.serves() ? new ServedState(state.port(), state.addresses(), List.of(),
-                state.shares(), accounts) : new ServedState(null, List.of(), List.of(), List.of(), accounts);
+            ServedNfs opened = this.refuseNfs == null ? state.nfs() : this.inForce.nfs();
+            this.inForce = (state.serves() ? new ServedState(state.port(), state.addresses(), List.of(),
+                state.shares(), accounts) : new ServedState(null, List.of(), List.of(), List.of(), accounts))
+                .with(opened);
             this.foreign = this.stubborn;
-            return shrunk;
+            return new FolderServing.Written(shrunk, this.refuseNfs);
         }
 
         @Override
@@ -3269,8 +3620,11 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             if (this.refuse != null) {
                 throw this.refuse;
             }
+            ServedNfs opened = this.inForce.nfs();
             return new ServedState(this.inForce.port(), this.inForce.addresses(), this.inForce.ranges(),
-                this.inForce.shares(), this.inForce.accounts(), this.foreign);
+                this.inForce.shares(), this.inForce.accounts(), this.foreign).with(opened.port() == null
+                ? ServedNfs.NONE : new ServedNfs(opened.port(), opened.addresses(), opened.exports(), List.of(),
+                    this.clients, this.forgets));
         }
 
         @Override

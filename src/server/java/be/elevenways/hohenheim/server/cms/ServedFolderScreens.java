@@ -379,7 +379,7 @@ public final class ServedFolderScreens {
      * @param writeMeans the key of what Read and write means there
      * @return the two choices of what may be done with a folder's files, Read or Read and write
      */
-    private static @NonNull List<FieldOption<String>> mays(@NonNull String readMeans, @NonNull String writeMeans) {
+    static @NonNull List<FieldOption<String>> mays(@NonNull String readMeans, @NonNull String writeMeans) {
         return List.of(
             FieldOption.of(READ, HohenheimMicrocopy.SHARED_FOLDER.of("fp_may_read"))
                 .withDescription(HohenheimMicrocopy.SHARED_FOLDER.of(readMeans)),
@@ -459,11 +459,13 @@ public final class ServedFolderScreens {
      *
      * @param makePassword the reader's Make a file password on this page, null when he is offered none
      * @param share        the folder's Share, null for a reader offered none
+     * @param nfs          what the page says of NFS (NfsOpeningParts), null for a reader it says nothing of it
      */
     static SharedFolderPageView.@NonNull FromComputers fromComputers(@NonNull PanelRequest request,
                                                                     @NonNull Row folder,
                                                                     @Nullable InvokeActionState makePassword,
-                                                                    @Nullable InvokeActionState share) {
+                                                                    @Nullable InvokeActionState share,
+                                                                    SharedFolderPageView.@Nullable Nfs nfs) {
         AccessContext access = request.access();
         int folderId = folder.get(SharedFolderModel.ID);
         String key = String.valueOf(folderId);
@@ -525,7 +527,7 @@ public final class ServedFolderScreens {
             sftpHref, HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_server_page")
                 .withArg("server", HostModel.LOCAL_HOST_NAME),
             HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_sign_in"), makePassword,
-            SharedFolderParts.ownPasswords(own, reaching), mayOpen(folderId, serverName), share);
+            SharedFolderParts.ownPasswords(own, reaching), mayOpen(folderId, serverName), share, nfs);
     }
 
     /** @return who may open the folder: whoever manages its server alone, or with the people it is shared with */

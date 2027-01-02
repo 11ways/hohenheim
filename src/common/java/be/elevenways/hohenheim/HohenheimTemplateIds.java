@@ -154,6 +154,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier SHARE_FOLDER_INPUT = Identifier.of("hohenheim", "cms/share-folder-input");
     /** Make a file password from a shared folder's page: for whom, the computer, what it may (FO183 screen 3). */
     public static final Identifier FILE_PASSWORD_INPUT = Identifier.of("hohenheim", "cms/file-password-input");
+    /** Open it by NFS from a shared folder's page: to which computers, what they may, what that trusts (FO183 screen 6). */
+    public static final Identifier NFS_OPEN_INPUT = Identifier.of("hohenheim", "cms/nfs-open-input");
     public static final Identifier LOCAL_NETWORK_PAGE = Identifier.of("hohenheim", "cms/local-network-page");
     public static final Identifier CELL_INSIDE_ANSWER = Identifier.of("hohenheim", "cms/cell/inside-answer");
     public static final Identifier SERVER_SPEED = Identifier.of("hohenheim", "cms/server-speed");

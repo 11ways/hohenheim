@@ -494,6 +494,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `smbcontrol` | `samba-common-bin` | serve | every server | serving its shared folders to computers |
 | `pdbedit` | `samba` | serve | every server | serving its shared folders to computers |
 | `testparm` | `samba-common-bin` | serve | every server | serving its shared folders to computers |
+| `exportfs` | `nfs-kernel-server` | serve | every server | opening a shared folder by NFS |
 | `auditd` | `auditd` | record | every server | recording what is started after an SSH sign-in |
 | `auditctl` | `auditd` | record | every server | recording what is started after an SSH sign-in |
 | `sshd` | `openssh-server` | with its access | every server | keeping the addresses Hohenheim never bans out of sshd's penalties, on a server reached over SSH |
@@ -511,7 +512,7 @@ Install what is missing once a pool of drives as they are is asked for (mergerfs
 the helper pins by version and SHA-256, never Debian's older package); serve never by the installer's run, only by
 Install what is missing once a server is switched to serve its shared folders to computers (`server_set`
 `serves_folders`; its helper writes `/etc/samba/hohenheim.conf` and the one `include` line of `smb.conf` that reads
-it, and nothing else of Samba's settings); with its storage
+it, and nothing else of Samba's settings), and for `exportfs` once a shared folder is opened by NFS; with its storage
 never, as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused); with
 its access never, as the SSH server a server is reached through is there before Hohenheim manages it (the controller's
 own machine may have none, and nothing asks it there).
@@ -540,6 +541,29 @@ every server whose helper is version 78 or newer (`server/host/system/SystemUpda
 - **Taking Hohenheim off a server for good**: run `sudo /usr/local/libexec/hohenheim/hohenheim-helper updates-own off` before the
   helper is removed (or delete that one file). Otherwise nobody installs that server's security updates any more. The installer has no
   uninstall that could do it.
+
+### A shared folder opened by NFS
+
+For a machine that cannot open a network folder with a name and a password. Off everywhere until somebody opens a folder:
+"Open it by NFS" on the folder's page, or `nfs_opening_make`; closed there, or with `delete` and its code (NF1).
+
+- **Nobody signs in.** An opening names addresses: every computer on the server's local network, one address, or a range. Whoever
+  works at one of them can do with every file what the opening says, read or read and write. Only addresses of local networks are
+  taken, never the internet, and the firewall's door drops everybody else on port 2049. Where two openings of a folder hold one
+  computer, the narrower one counts.
+- **Who owns what it makes.** Every computer writes as `hohenheim-files` in the folder's own group, whoever it says it is, so an app
+  that writes the folder can change its files and it can change the app's. A program that gives its own file a mode (`cp -p`,
+  `rsync -a`, `mktemp` and then `mv`) keeps that mode until the folder's keeping puts it right, within the hour, as it does for an app.
+- **NFS 4.2 alone.** Older versions leave the access of a new file to the computer's own umask, so they get no answer. A media player
+  whose NFS is version 3 or 4.0 (Kodi's built-in one) cannot open a folder this way; mount it in its operating system, or use SMB.
+- **What the helper writes**: `/etc/nfs.conf.d/hohenheim-nfsd.conf`, `/etc/exports.d/hohenheim.exports` and
+  `/etc/systemd/system/nfs-server.service.d/order-with-mounts.conf`. An NFS server the machine already runs for somebody else (a line in
+  `/etc/exports`, another file in `/etc/exports.d`) is left as it is, and the opening says so. Port 111 (rpcbind) stays closed.
+- **A pool of drives**: closing it takes its folders away first, and a computer hears that its folder is away instead of waiting; once
+  it is open again the computer's mount works as it stands. A pool joined by an older helper keeps what computers hold only from the
+  next time it is opened (or the server restarts); the folder's page says so until then.
+- A computer that is switched off while it holds a file can keep the first program that writes that file waiting once, 90 seconds at
+  most: the kernel gives it that long to come back.
 
 ### A shared folder on another machine over NFS with Kerberos
 

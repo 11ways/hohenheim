@@ -77,13 +77,55 @@ public record SharedFolderPageView(@NonNull Microcopy livesOn, @NonNull Microcop
      *                     be used for SMB
      * @param mayOpen      who may open it
      * @param share        its Share, null for a reader offered none
+     * @param nfs          what is opened of it by NFS, null for a reader it says nothing of it
      */
     @HawkeyeClass
     public record FromComputers(@NonNull List<Way> ways, @Nullable Microcopy notServed, @NonNull String serverHref,
                                 @NonNull Microcopy serverLink, @Nullable Microcopy notBySftp, @NonNull String sftpHref,
                                 @NonNull Microcopy sftpLink, @NonNull Microcopy signIn,
                                 @Nullable InvokeActionState makePassword, @NonNull List<Microcopy> passwords,
-                                @NonNull Microcopy mayOpen, @Nullable InvokeActionState share) {
+                                @NonNull Microcopy mayOpen, @Nullable InvokeActionState share,
+                                @Nullable Nfs nfs) {
+    }
+
+    /**
+     * What a folder is opened to by NFS, for whoever manages its server.
+     *
+     * @param open      its Open it by NFS, null while its server does not serve its folders
+     * @param openings  each opening with its Close
+     * @param left      that a folder with no opening is still open there, null where it is not
+     * @param forgets   when what a computer holds of it stays good from, null where it does already
+     * @param computers the computers that used it lately, as its server last said
+     * @param lead      what that list holds and when its server said so, null while it was not asked yet
+     */
+    @HawkeyeClass
+    public record Nfs(@Nullable InvokeActionState open, @NonNull List<NfsOpening> openings, @Nullable Microcopy left,
+                      @Nullable Microcopy forgets, @NonNull List<NfsComputer> computers, @Nullable Microcopy lead) {
+    }
+
+    /**
+     * One opening by NFS.
+     *
+     * @param place   "By NFS, from 192.168.179.13"
+     * @param address how those computers name the folder, empty while it is not open there now
+     * @param after   what they may, or why it is not open now
+     * @param close   its Close, null for a reader offered none
+     */
+    @HawkeyeClass
+    public record NfsOpening(@NonNull String key, @NonNull Microcopy place, @NonNull String address,
+                             @NonNull Microcopy after, @Nullable InvokeActionState close) {
+    }
+
+    /**
+     * One computer that used the folder by NFS.
+     *
+     * @param name    what it calls itself, empty where it says none
+     * @param address its address
+     * @param since   when it connected
+     */
+    @HawkeyeClass
+    public record NfsComputer(@NonNull String key, @NonNull String name, @NonNull String address,
+                              @NonNull Microcopy since) {
     }
 
     /**

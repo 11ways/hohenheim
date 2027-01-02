@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.migration;
 
 import be.elevenways.zenit.common.orm.datasource.ColumnType;
+import be.elevenways.zenit.common.orm.migration.ForeignKeyAction;
 import be.elevenways.zenit.common.orm.migration.MigrationBuilder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -20,6 +21,8 @@ import java.util.List;
  * The newest recovery archive on a storage (lane hh-trap, 2027-01-02): when it was made, its name and its seal. What a
  * look through a storage found there, and the backups that got their record from it. Who keeps its recovery sheet,
  * and the settings files of this server, which its recovery archive then holds.
+ *
+ * The computers a shared folder is opened to by NFS (lane hh-countries, 2027-01-02).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -155,10 +158,20 @@ public final class M036_SshChecks extends HohenheimMigration {
             builder.alterTable(backups, table ->
                 table.addColumn("found_at", ColumnType.DATETIME, column -> column.nullable(true)));
         }
+        builder.createTable("nfs_openings", table -> {
+            table.addColumn("id", ColumnType.UUID, column -> column.primaryKey());
+            table.addColumn("folder_id", ColumnType.INTEGER, column -> column.nullable(false)
+                .references("shared_folders", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("open_to", ColumnType.TEXT, column -> column.nullable(false));
+            table.addColumn("writes", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.timestamps();
+            table.addIndex("nfs_openings_folder_id_index", List.of("folder_id"));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        builder.dropTable("nfs_openings");
         builder.alterTable("controller_identity", table -> table.dropColumn("kept_settings"));
         for (String backups : List.of("instance_backups", "database_dumps", "site_file_backups")) {
             builder.alterTable(backups, table -> table.dropColumn("found_at"));

@@ -1,0 +1,4 @@
+{#- Open it by NFS on a shared folder's page (board FO183 screen 6), the input view of its dialog
+    (NfsOpeningParts.OPEN_PLACED, whose header says what it is for): drawn whole by hh-nfs-open. -#}
+{% declare form: FormState %}
+<hh-nfs-open {% form %}></hh-nfs-open>

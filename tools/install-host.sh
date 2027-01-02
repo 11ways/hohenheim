@@ -129,6 +129,7 @@ remote:nfs-common:mount.nfs remote:cifs-utils:mount.cifs remote:krb5-user:kinit 
 remote:nfs-common:nfsidmap remote:nfs-common:rpc.gssd remote:rpcbind:rpcinfo
 join:mergerfs:mergerfs join:rsync:rsync join:attr:setfattr join:attr:getfattr join:fuse3:fusermount3
 serve:samba:smbd serve:samba-common-bin:smbcontrol serve:samba:pdbedit serve:samba-common-bin:testparm
+serve:nfs-kernel-server:exportfs
 record:auditd:auditd record:auditd:auditctl
 "
 
@@ -2393,7 +2394,7 @@ BACKUPS_FOLDER=.hohenheim-backups
 PLACES_FOLDER=.hohenheim-places
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=91
+HELPER_VERSION=92
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2435,7 +2436,10 @@ SUBGID="$SHADOW_PREFIX/etc/subgid"
 # that file from mergerfs's own releases and installs nothing whose SHA-256 differs (Debian 13 ships 2.40.2, which has
 # no passthrough). minfreespace keeps 15 GiB of every member free: a member short of it takes no new file. posix_acl
 # (since 57) hands the kernel an entry's ACL, so a group it names reaches a program through the join (access_walk).
-JOIN_OPTIONS=allow_other,category.create=mfs,minfreespace=15G,func.readdir=cosr,cache.files=auto-full,passthrough.io=rw,cache.readdir=true,inodecalc=hybrid-hash,posix_acl=true
+# never-forget-nodes (since 92) keeps what a computer holds of it by NFS good: without it the kernel, short of memory,
+# forgot a folder a computer stood in, which then was a stale file handle there until it was entered again (measured on
+# Daystrom 2027-01-02; about 150 bytes for each file looked up through the join, until it is removed).
+JOIN_OPTIONS=allow_other,category.create=mfs,minfreespace=15G,func.readdir=cosr,cache.files=auto-full,passthrough.io=rw,cache.readdir=true,inodecalc=hybrid-hash,posix_acl=true,never-forget-nodes=true
 MERGERFS_VERSION=2.42.0
 MERGERFS_SHA256=07241c090b33c56d07f09930bf71e3bfa1da86c326a3558b35d7ceaae7520337
 # The file mergerfs_release fetched, and why it could not.
@@ -2522,9 +2526,9 @@ HOSTS_END='# hohenheim: end of the shared folders of other machines'
 # One empty file per package programs-install installed itself, named after the package: what this helper may later
 # treat as its own (kerberos_set closes rpcbind only where it installed nfs-common, which brought rpcbind along).
 PROGRAMS_INSTALLED=/etc/hohenheim/programs-installed
-# Hohenheim's record that it masked rpcbind (kerberos_set): a file of its own, written atomically before the mask and
-# removed after the unmask, never a line of a file another step rewrites, so no set that fails between keeps a mask
-# without it. Only where it exists does clear or an NFS 3 mount unmask rpcbind: a mask without it is not Hohenheim's.
+# Hohenheim's record that it masked rpcbind (kerberos_set, or since 92 files-serve, whose record says served): a file of
+# its own, written atomically before the mask and removed after the unmask, never a line of a file another step
+# rewrites, so no set that fails between keeps a mask without it. Only where it exists does clear or an NFS 3 mount unmask rpcbind: a mask without it is not Hohenheim's.
 RPCBIND_CLOSED=/etc/hohenheim/rpcbind-closed
 # Why a set left rpcbind open (rpcbind_kept), the first word of "rpcbind kept <why> [<detail>]": the one list the
 # controller says each of in words (PrivilegedHelperDriftTest binds them to its microcopy).
@@ -2553,6 +2557,13 @@ SERVE_IMPORT=""
 SERVE_SMB_TEXT="# Written whole by hohenheim-helper files-serve, Samba's settings all in $SERVE_CONF; do not edit.
 $SERVE_INCLUDE"
 SERVE_PACKAGED=/etc/samba/smb.conf.packaged
+# A server opening shared folders by NFS (files-serve, since 92): nfsd's settings, its exports and the drop-in ordering
+# nfs-server after their mounts, each written whole; where rpc.mountd keeps what it answers, and nfsd's own files.
+NFS_CONF=/etc/nfs.conf.d/hohenheim-nfsd.conf
+NFS_EXPORTS=/etc/exports.d/hohenheim.exports
+NFS_ORDER=/etc/systemd/system/nfs-server.service.d/order-with-mounts.conf
+NFS_ETAB=/var/lib/nfs/etab
+NFSD=/proc/fs/nfsd
 
 # Sets REMOTE_POINT to the mount point of the shared folder of another machine named $1: sf, then its record's number.
 remote_point() {
@@ -2705,8 +2716,8 @@ rpcbind_kept() {
         echo nis
         return 0
     fi
-    if systemctl is-active --quiet nfs-server || grep -rqsE '^[[:space:]]*[^#[:space:]]' /etc/exports /etc/exports.d
-    then
+    # The NFS server Hohenheim runs itself (files-serve) answers NFS 4.2 alone, which asks rpcbind nothing.
+    if [ -n "$(nfs_foreign)" ]; then
         echo exports
         return 0
     fi
@@ -2718,10 +2729,11 @@ rpcbind_kept() {
 
 # Masks rpcbind where rpcbind_kept found nothing that needs it: the record first (RPCBIND_CLOSED, written atomically),
 # then the mask, so no failure between leaves a mask without it; a mask that fails is undone and the record taken away.
-# Prints why it stays open, nothing once closed.
+# Prints why it stays open, nothing once closed. $1 is what the record says: served while files-serve wants it closed
+# whatever becomes of this machine's Kerberos, closed (nothing given) for Kerberos alone.
 rpcbind_close() {
     local fresh
-    fresh="$(mktemp -- "$RPCBIND_CLOSED.XXXXXX")" && printf 'closed\n' > "$fresh" && mv -fT -- "$fresh" "$RPCBIND_CLOSED" \
+    fresh="$(mktemp -- "$RPCBIND_CLOSED.XXXXXX")" && printf '%s\n' "${1:-closed}" > "$fresh" && mv -fT -- "$fresh" "$RPCBIND_CLOSED" \
         || { rm -f -- "${fresh:-}"; echo "unreadable its record"; return 0; }
     if ! systemctl mask --now rpcbind.socket rpcbind.service >/dev/null 2>&1; then
         systemctl unmask rpcbind.socket rpcbind.service >/dev/null 2>&1 \
@@ -2738,6 +2750,11 @@ rpcbind_open() {
         && systemctl start rpcbind.socket rpcbind.service >/dev/null 2>&1 \
         || refuse "$1"
     rm -f -- "$RPCBIND_CLOSED"
+}
+
+# Opens rpcbind again as the machine's Kerberos goes (rpcbind_open), unless files-serve closed it for itself too.
+rpcbind_given_back() {
+    [ "$(cat -- "$RPCBIND_CLOSED" 2>/dev/null)" = served ] || rpcbind_open "$1"
 }
 
 # Sets key $1 of this machine's Kerberos state to $2, written whole beside it and moved over it; nothing without a state.
@@ -3149,7 +3166,7 @@ kerberos_set() {
 # on the machine's own settings.
 kerberos_clear() {
     local gssd_was conf_dir dropin_dir
-    [ -f "$KERBEROS_DIR/state" ] || { rpcbind_open "rpcbind did not start again"; return 0; }
+    [ -f "$KERBEROS_DIR/state" ] || { rpcbind_given_back "rpcbind did not start again"; return 0; }
     [ -z "$(kerberos_mounts ours)" ] || refuse "a folder is mounted with Kerberos, so the settings stay"
     gssd_was="$(kerberos_state gssd_was_active)"
     conf_dir="$(kerberos_state nfs_conf_dir_made)"
@@ -3171,7 +3188,7 @@ kerberos_clear() {
         systemctl stop rpc-gssd 2>/dev/null || true
     fi
     nfsidmap -c >/dev/null 2>&1 || true
-    rpcbind_open "rpcbind did not start again"
+    rpcbind_given_back "rpcbind did not start again"
     rm -f -- "$KERBEROS_DIR/krb5.keytab" "$KERBEROS_DIR/krb5.conf" "$KERBEROS_DIR/idmapd.conf.orig" \
         "$KERBEROS_DIR/state"
     rmdir -- "$KERBEROS_DIR" 2>/dev/null || true
@@ -7423,17 +7440,21 @@ serve_groups() {
     done
 }
 
-# Reads the served state on stdin into SERVE_PORT, SERVE_ADDRESSES, SERVE_ACCOUNTS ("<name> <NT hash> <groups>") and
-# SERVE_SHARES ("<name> <folder> <group> <readers> <writers>"), every line judged before anything changes. A line of
+# Reads the served state on stdin into SERVE_PORT, SERVE_ADDRESSES, SERVE_ACCOUNTS ("<name> <NT hash> <groups>"),
+# SERVE_SHARES ("<name> <folder> <group> <readers> <writers>"), SERVE_NFS_PORT and SERVE_OPENED ("<name> <fsid> <read
+# ranges> <write ranges>", a share opened by NFS, since 92), every line judged before anything changes. A line of
 # another shape is refused naming its kind alone, never the line: an account's line holds its NT hash.
 serve_parse() {
     local line kind hex='^[0-9a-f]{32}$' share='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$' number='^[1-9][0-9]{0,4}$'
     local address='^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]{2,39}$' place='^/[A-Za-z0-9_./-]{1,4000}$'
+    local fsid='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
     local -a fields
     SERVE_PORT=""
     SERVE_ADDRESSES=()
     SERVE_ACCOUNTS=()
     SERVE_SHARES=()
+    SERVE_NFS_PORT=""
+    SERVE_OPENED=()
     while IFS= read -r line || [ -n "$line" ]; do
         read -r -a fields <<< "$line"
         [ ${#fields[@]} -gt 0 ] || continue
@@ -7462,6 +7483,18 @@ serve_parse() {
                     || refuse "a share line of the served state is not <name> <folder> <group> <readers> <writers>; nothing was changed"
                 SERVE_SHARES+=("${fields[1]} ${fields[2]} ${fields[3]} ${fields[4]} ${fields[5]}")
                 ;;
+            nfs)
+                [ ${#fields[@]} -eq 2 ] && [[ "${fields[1]}" =~ $number ]] && [ "${fields[1]}" -le 65535 ] \
+                    || refuse "an nfs line of the served state is not one port; nothing was changed"
+                SERVE_NFS_PORT="${fields[1]}"
+                ;;
+            export)
+                [ ${#fields[@]} -eq 5 ] && [[ "${fields[1]}" =~ $share ]] && [[ "${fields[2]}" =~ $fsid ]] \
+                    && serve_ranges "${fields[3]}" && serve_ranges "${fields[4]}" \
+                    && [ "${fields[3]}${fields[4]}" != -- ] \
+                    || refuse "an export line of the served state is not <name> <fsid> <read ranges> <write ranges>; nothing was changed"
+                SERVE_OPENED+=("${fields[1]} ${fields[2]} ${fields[3]} ${fields[4]}")
+                ;;
             *) refuse "a line of the served state is of no kind it has; nothing was changed" ;;
         esac
     done
@@ -7470,8 +7503,9 @@ serve_parse() {
 # Judges the parsed state whole before anything changes: names once each, every share's folder a shared folder of
 # this machine carrying the share's group and named as the share, every reader and writer an account of the state, an
 # account's groups those of the shares it writes, each group free or the one files-serve named, each account free or
-# one files-serve made; a state serving shares names its port and an address. Sets SERVE_KEPT (the accounts' names)
-# and SERVE_NEEDED (the groups an account is given), each space-separated between spaces.
+# one files-serve made; a state serving shares names its port and an address; every folder opened by NFS a share of it,
+# once. Sets SERVE_KEPT (the accounts' names) and SERVE_NEEDED (the groups an account is given), each space-separated
+# between spaces, and SERVE_EXPORTS ("<name> <folder> <group> <fsid> <read ranges> <write ranges>").
 serve_judge() {
     local entry name hash groups path group readers writers who listed named shares=" " writes=" " seen
     SERVE_KEPT=" "
@@ -7521,6 +7555,25 @@ serve_judge() {
     if [ ${#SERVE_SHARES[@]} -gt 0 ]; then
         [ -n "$SERVE_PORT" ] && [ ${#SERVE_ADDRESSES[@]} -gt 0 ] \
             || refuse "a state serving shares names no port or no address; nothing was changed"
+    fi
+    SERVE_EXPORTS=()
+    shares=" "
+    for entry in ${SERVE_OPENED[@]+"${SERVE_OPENED[@]}"}; do
+        read -r who hash readers writers <<< "$entry"
+        case "$shares" in *" $who "*) refuse "$who is opened by NFS twice; nothing was changed" ;; esac
+        shares="$shares$who "
+        listed=""
+        for seen in ${SERVE_SHARES[@]+"${SERVE_SHARES[@]}"}; do
+            read -r name path group _ <<< "$seen"
+            [ "$name" != "$who" ] || listed="$name $path $group $hash $readers $writers"
+        done
+        [ -n "$listed" ] || refuse "$who is opened by NFS and is no share of the state; nothing was changed"
+        SERVE_EXPORTS+=("$listed")
+    done
+    if [ -n "$SERVE_NFS_PORT" ]; then
+        [ ${#SERVE_ADDRESSES[@]} -gt 0 ] || refuse "a state opening folders by NFS names no address; nothing was changed"
+    elif [ ${#SERVE_EXPORTS[@]} -gt 0 ]; then
+        refuse "a state opening folders by NFS names no port; nothing was changed"
     fi
 }
 
@@ -7753,6 +7806,266 @@ serve_read() {
           if (s == "global") { if (k == "smb ports") port = val; if (k == "interfaces") ifs = val; if (k == "bind interfaces only") bio = val }
           else { if (k == "path") p = val; if (k == "valid users") v = val; if (k == "write list") w = val; if (k == "available") a = val } }
         END { flush() }')"
+}
+
+# --- a server opening its shared folders by NFS (files-serve since 92) ----------------------------------------------
+# AIDEV-NOTE: measured on Daystrom 2027-01-02 (Debian 13, kernel 6.12, nfs-utils 2.8.3): with NFS 4.2 alone a new file
+# is rw-rw-r-- whatever the computer's umask, as its default ACL is applied here (NFS 4.0, 4.1 and 3 apply the umask at
+# the computer, so the folder's group could not change it); every writer lands as FILES_USER in the folder's group.
+
+# Whether $1 is "-" or a comma list of IPv4 addresses and blocks, none wider than a /8.
+serve_ranges() {
+    local range octet='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+    [ "$1" != - ] || return 0
+    case "$1" in ''|,*|*,|*,,*) return 1 ;; esac
+    for range in ${1//,/ }; do
+        [[ "$range" =~ ^($octet\.){3}$octet(/(8|9|[12][0-9]|3[0-2]))?$ ]] || return 1
+    done
+}
+
+# Prints, one per line, what of this machine's NFS server Hohenheim did not write: a file exporting a folder, or the
+# server itself while it runs without Hohenheim's settings.
+nfs_foreign() {
+    local file
+    while IFS= read -r file; do
+        [ -n "$file" ] && [ "$file" != "$NFS_EXPORTS" ] || continue
+        ! grep -qsE '^[[:space:]]*[^#[:space:]]' -- "$file" || printf '%s\n' "$file"
+    done <<< "$(printf '%s\n' /etc/exports; find /etc/exports.d -maxdepth 1 -name '*.exports' 2>/dev/null)"
+    [ -f "$NFS_CONF" ] || ! systemctl is-active --quiet nfs-server || printf 'nfs-server\n'
+}
+
+# Keeps nfsd, which its package starts at once on every address, from running before files-serve's first write, and
+# rpcbind (port 111), which NFS 4 never asks, from opening where this install is what brings it along. Returns 1 where
+# that cannot be made sure.
+nfs_install_closed() {
+    systemctl mask --quiet nfs-server.service >/dev/null 2>&1 || return 1
+    command -v mount.nfs >/dev/null 2>&1 && return 0
+    mkdir -p -m 0755 -- "$PROGRAMS_INSTALLED" && : > "$PROGRAMS_INSTALLED/nfs-common" || return 1
+    [ "$(rpcbind_units)" != absent ] || [ -z "$(rpcbind_close served)" ]
+}
+
+# Closes rpcbind before nfsd first starts, where nothing of this machine needs it (rpcbind_kept), and has Hohenheim's
+# record say it is closed for this too, so taking the machine's Kerberos away does not open it again.
+nfs_rpcbind_close() {
+    remote_lock kerberos "$REMOTE_LOCK_WAIT" "this machine's Kerberos"
+    if [ -f "$RPCBIND_CLOSED" ]; then
+        replace_file "$RPCBIND_CLOSED" $'served\n' 0644
+    elif [ -z "$(rpcbind_kept)" ]; then
+        rpcbind_close served >/dev/null
+    fi
+    exec 8>&-
+}
+
+# Prints nfsd's settings for the parsed state: NFS 4.2 alone, on the served addresses alone. vers2 is named because
+# rpc.mountd else answers the mount protocol of NFS 2 on ports of its own.
+nfs_conf() {
+    local address hosts=""
+    for address in "${SERVE_ADDRESSES[@]}"; do hosts="${hosts:+$hosts,}$address"; done
+    printf '%s\n' "# Written by hohenheim-helper files-serve; do not edit, it is rewritten whole." \
+        '[nfsd]' "host=$hosts" "port=$SERVE_NFS_PORT" 'udp=n' 'vers2=n' 'vers3=n' 'vers4=y' 'vers4.0=n' 'vers4.1=n' \
+        'vers4.2=y' '[mountd]' 'cache-use-ipaddr=y'
+}
+
+# Prints the exports of the parsed state: a line per folder, each range once with what it may, the narrowest block
+# first, as of two blocks holding a computer nfsd takes the first.
+nfs_exports() {
+    local entry name path group fsid ro rw range line
+    printf '%s\n' "# Written by hohenheim-helper files-serve from Hohenheim's served state; do not edit, it is rewritten whole."
+    for entry in ${SERVE_EXPORTS[@]+"${SERVE_EXPORTS[@]}"}; do
+        read -r name path group fsid ro rw <<< "$entry"
+        line="$path"
+        while read -r _ range entry; do
+            [ -n "$range" ] || continue
+            line="$line $range($entry,sync,no_subtree_check,all_squash,anonuid=$FILES_UID,anongid=$group,sec=sys,fsid=$fsid)"
+        done <<< "$( { [ "$rw" = - ] || printf '%s rw\n' ${rw//,/ }; [ "$ro" = - ] || printf '%s ro\n' ${ro//,/ }; } \
+            | awk '{ n = split($1, block, "/"); print (n > 1 ? block[2] : 32), $0 }' | sort -k1,1nr -k2,2)"
+        printf '%s\n' "$line"
+    done
+}
+
+# Prints nfs-server's drop-in of the name nfs-utils' own generator writes, which this one stands in for: the folders'
+# mounts are waited for at boot, but one that is away keeps nfsd from nothing, and a pool that closes stops no nfsd
+# (the generator's RequiresMountsFor does both).
+nfs_order() {
+    local entry path
+    printf '%s\n' "# Written by hohenheim-helper files-serve; do not edit, it is rewritten whole." '[Unit]'
+    for entry in ${SERVE_EXPORTS[@]+"${SERVE_EXPORTS[@]}"}; do
+        read -r _ path _ <<< "$entry"
+        printf 'WantsMountsFor=%s\n' "$path"
+    done
+}
+
+# Prints each address nfsd listens on at port $1, :: for every one of IPv6, as the kernel lists its listeners.
+nfs_listens() {
+    local at state port
+    port="$(printf '%04X' "$1")"
+    while read -r _ at _ state _; do
+        [ "$state" = 0A ] && [ "${at##*:}" = "$port" ] || continue
+        at="${at%%:*}"
+        if [ ${#at} -gt 8 ]; then
+            printf '::\n'
+        else
+            printf '%d.%d.%d.%d\n' "0x${at:6:2}" "0x${at:4:2}" "0x${at:2:2}" "0x${at:0:2}"
+        fi
+    done <<< "$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null)" | sort -u
+}
+
+# Prints the versions nfsd answers that it is not to, as it says them now: every one but 4 and 4.2.
+nfs_other_versions() {
+    tr ' ' '\n' < "$NFSD/versions" 2>/dev/null | sed -n 's/^+//p' | grep -vxE '4|4\.2' | tr '\n' ' ' || true
+}
+
+# Whether nfsd runs exactly as nfs_conf says: its version alone, on the served addresses alone.
+nfs_as_set() {
+    systemctl is-active --quiet nfs-server && [ -z "$(nfs_other_versions)" ] \
+        && [ "$(nfs_listens "$SERVE_NFS_PORT")" = "$(printf '%s\n' "${SERVE_ADDRESSES[@]}" | sort -u)" ]
+}
+
+# Has nfsd give up every file and lease computers hold in the file system the folder $1 lies on, so nothing of an
+# opening taken away waits on a computer that may not answer any more; one still opened there opens its files again.
+nfs_give_up() {
+    local mount
+    mount="$(findmnt -n -o TARGET --target "$1" 2>/dev/null | tail -n 1)"
+    [ -z "$mount" ] || [ ! -e "$NFSD/unlock_filesystem" ] || printf '%s\n' "$mount" > "$NFSD/unlock_filesystem" || true
+}
+
+# Makes this machine open exactly the parsed, judged exports by NFS: what Hohenheim did not write is refused by name
+# and left as it is; nfsd starts with the settings written here, or takes the exports as they are now while it runs so
+# (it is never restarted for them: a restart has every computer wait out its grace period); what an opening gave that
+# the new state does not is given up at once. A state that names the port and no folder (every opened one lies on a pool
+# that is closed) keeps nfsd answering, so a computer is told its folder is not there instead of waiting for it; one
+# without the port stops nfsd and its files go.
+# AIDEV-NOTE: run in a subshell whose status is asked, so nothing here leans on errexit: every step says its refusal.
+nfs_write() {
+    local before="" text="" order changed="" path range mode gone="" said foreign failed=""
+    [ -n "$SERVE_NFS_PORT" ] || [ -f "$NFS_CONF" ] || return 0
+    exec 4>"$SERVE_LOCK" || refuse "the lock of serving shared folders cannot be opened; nothing was changed"
+    flock -w 60 4 || refuse "another change of the served shared folders works on this machine now; nothing was changed"
+    command -v exportfs >/dev/null 2>&1 \
+        || refuse "exportfs is missing (package nfs-kernel-server: Install what is missing); nothing was changed"
+    [ ! -f "$NFS_EXPORTS" ] || before="$(cat -- "$NFS_EXPORTS")"
+    if [ -n "$SERVE_NFS_PORT" ]; then
+        foreign="$(nfs_foreign | tr '\n' ' ')"
+        [ -z "$foreign" ] || refuse "this machine's NFS server is not Hohenheim's (${foreign% }); nothing was changed"
+        files_account
+        text="$(nfs_exports)"
+        order="$(nfs_order)"
+        mkdir -p -- "${NFS_CONF%/*}" "${NFS_EXPORTS%/*}" "${NFS_ORDER%/*}" || refuse "the folders of nfsd's settings cannot be made"
+        if [ "$(cat -- "$NFS_CONF" 2>/dev/null)" != "$(nfs_conf)" ]; then
+            replace_file "$NFS_CONF" "$(nfs_conf)"$'\n' 0644
+            changed=yes
+        fi
+        if [ "$(cat -- "$NFS_ORDER" 2>/dev/null)" != "$order" ]; then
+            replace_file "$NFS_ORDER" "$order"$'\n' 0644
+            systemctl daemon-reload || refuse "systemd did not read nfs-server's settings"
+        fi
+    fi
+    [ "$before" = "$text" ] || replace_file "$NFS_EXPORTS" "${text:+$text$'\n'}" 0644
+    if [ -z "$changed" ] && [ -n "$text" ] && nfs_as_set; then
+        said="$(exportfs -ra 2>&1)" || failed="nfsd did not take the folders opened now: ${said##*$'\n'}"
+    elif [ -n "$text" ]; then
+        nfs_rpcbind_close
+        systemctl unmask --quiet nfs-server.service >/dev/null 2>&1 || refuse "nfsd could not be let start"
+        systemctl enable --quiet nfs-server.service >/dev/null 2>&1 || true
+        systemctl restart nfs-server.service >/dev/null 2>&1 && nfs_as_set \
+            || failed="nfsd did not start with its settings"
+    elif systemctl is-active --quiet nfs-server; then
+        exportfs -ra >/dev/null 2>&1 || true
+    fi
+    while read -r path range mode; do
+        [ -n "$path" ] || continue
+        case "$gone" in *" $path "*) continue ;; esac
+        grep -qxE "$(printf '%s %s (%s|rw)' "${path//./\\.}" "${range//./\\.}" "$mode")" \
+            <<< "$(nfs_exported <<< "$text")" && continue
+        gone="$gone $path "
+        nfs_give_up "$path"
+    done <<< "$(nfs_exported <<< "$before")"
+    # Said only now: a folder nfsd does not take never keeps another's computers in what was taken from them.
+    [ -z "$failed" ] || refuse "$failed"
+    if [ -z "$text" ]; then
+        systemctl disable --now --quiet nfs-server.service >/dev/null 2>&1 || true
+        ! systemctl is-active --quiet nfs-server || refuse "nfsd did not stop"
+        systemctl mask --quiet nfs-server.service >/dev/null 2>&1 || true
+        rm -f -- "$NFS_EXPORTS" "$NFS_CONF" "$NFS_ORDER"
+        systemctl daemon-reload || true
+    fi
+}
+
+# Prints "<folder> <range> ro|rw" for every range of the exports on stdin.
+nfs_exported() {
+    awk '!/^#/ { for (i = 2; i <= NF; i++) { split($i, client, "("); print $1, client[1], substr(client[2], 1, 2) } }'
+}
+
+# Prints what is in force of the folders opened by NFS, nothing on a machine where Hohenheim opens none: whether nfsd
+# runs, its port and the addresses it listens on, every folder as rpc.mountd answers for it ("export <name> <folder>
+# <group> <fsid> <read ranges> <write ranges>", a group "-" where not every writer lands in it), what is in force that
+# files-serve did not write ("nfs-foreign ..."), each computer connected now ("nfs-client <address> <since> <its name>
+# <folders it opened in the last half hour>"), and each folder on a join that forgets what computers hold of it
+# ("forgets <name>", a join mounted before 92).
+nfs_read() {
+    local port running=no line path ranges group fsid info address since name opened point
+    [ -f "$NFS_CONF" ] || return 0
+    systemctl is-active --quiet nfs-server && running=yes
+    if [ "$running" = yes ]; then printf 'nfsd running\n'; else printf 'nfsd stopped\n'; fi
+    while IFS= read -r line; do [ -z "$line" ] || printf 'nfs-foreign %s\n' "$line"; done <<< "$(nfs_foreign)"
+    [ "$running" = yes ] || return 0
+    line="$(nfs_other_versions)"
+    [ -z "$line" ] || printf 'nfs-foreign NFS %s\n' "${line% }"
+    port="$(sed -n 's/^port=//p' "$NFS_CONF")"
+    printf 'nfs %s\n' "$port"
+    while IFS= read -r line; do [ -z "$line" ] || printf 'nfs-address %s\n' "$line"; done <<< "$(nfs_listens "$port")"
+    awk -F'\t' '{
+            path = $1; at = index($2, "("); range = substr($2, 1, at - 1); options = "," substr($2, at + 1); sub(/\)$/, ",", options)
+            group = "-"; fsid = "-"
+            if (options ~ /,all_squash,/ && match(options, /,anongid=[0-9]+,/)) group = substr(options, RSTART + 9, RLENGTH - 10)
+            if (match(options, /,fsid=[0-9a-f-]+,/)) fsid = substr(options, RSTART + 6, RLENGTH - 7)
+            if (!(path in groups)) { order[++count] = path; groups[path] = group; ids[path] = fsid }
+            if (groups[path] != group) groups[path] = "-"
+            if (options ~ /^,rw,/) writes[path] = writes[path] "," range; else reads[path] = reads[path] "," range
+        }
+        END { for (i = 1; i <= count; i++) { path = order[i]; name = path; sub(/.*\//, "", name)
+            print "export", name, path, groups[path], ids[path], (reads[path] == "" ? "-" : substr(reads[path], 2)),
+                (writes[path] == "" ? "-" : substr(writes[path], 2)) } }' "$NFS_ETAB" 2>/dev/null || true
+    while IFS= read -r info; do
+        [ -n "$info" ] || continue
+        address="$(sed -n 's/^address: "\(.*\):[0-9]*"$/\1/p' "$info" 2>/dev/null)" || continue
+        [ -n "$address" ] || continue
+        since="$(stat -c %Y -- "${info%/info}" 2>/dev/null)" || continue
+        name="$(sed -n 's/^name: ".* \([A-Za-z0-9][A-Za-z0-9._-]*\)"$/\1/p' "$info" 2>/dev/null)" || name=""
+        opened="$(awk -v who="\$$address(" '$1 != "#" && index($2, who) == 1 && $1 ~ /\/shared\/[^\/]+$/ { sub(/.*\//, "", $1); print $1 }' \
+            /proc/net/rpc/nfsd.export/content 2>/dev/null | sort -u | tr '\n' ',')"
+        opened="${opened%,}"
+        printf 'nfs-client %s %s %s %s\n' "$address" "$since" "${name:--}" "${opened:--}"
+    done <<< "$(find "$NFSD/clients" -mindepth 2 -maxdepth 2 -name info 2>/dev/null)"
+    while read -r path _; do
+        [ -n "$path" ] || continue
+        point="$(findmnt -n -o TARGET,FSTYPE --target "$path" 2>/dev/null | awk '$2 == "fuse.mergerfs" { print $1 }')"
+        [ -n "$point" ] || continue
+        [ "$(getfattr --only-values -n user.mergerfs.never-forget-nodes -- "$point/.mergerfs" 2>/dev/null)" = true ] \
+            || printf 'forgets %s\n' "${path##*/}"
+    done <<< "$(nfs_exported < "$NFS_EXPORTS" | sort -u -k1,1)"
+}
+
+# Whether nfsd holds anything below the mount point $1: a folder it looked up there, or a file a computer has open.
+nfs_holds() {
+    [ -e "$NFSD/unlock_filesystem" ] && grep -qsF -- "$1/" /proc/net/rpc/nfsd.export/content
+}
+
+# Unmounts the mount point $1 where nfsd holds something below it, once nfsd let go of that; nothing where it holds
+# nothing, or where the mount stays in use all the same, which the caller's own unmount then says.
+# AIDEV-NOTE: measured on Daystrom 2027-01-02: "exportfs -f" has nfsd drop what it looked up only when the second is
+# another than the one of the flush before it (else at its own cleaning, up to half a minute later), and the revoked
+# files of computers keep their folder until then too; so each try waits into a new second, and flushes once. A
+# computer that still asks for the folder has nfsd look it up again, hence the tries.
+nfs_leaves() {
+    local try
+    for try in 1 2 3 4; do
+        nfs_holds "$1" || return 0
+        sleep 1.1
+        printf '%s\n' "$1" > "$NFSD/unlock_filesystem" || true
+        exportfs -f >/dev/null 2>&1 || true
+        ! umount -c -- "$1" 2>/dev/null || return 0
+    done
 }
 
 # A storage root in a loop file (loop-direct, since 76): where the kernel says of each loop device whether it reads and
@@ -8986,6 +9299,7 @@ case "$verb" in
                     specs+=("$spec")
                 done
                 # Unmounted first: a mount that stays (something holds the pool open) keeps its unit, refused in words.
+                nfs_leaves "$mnt"
                 if [ -f "$unit" ]; then
                     systemctl stop "srv-pool-$pool.mount" >/dev/null 2>&1 || true
                 fi
@@ -9486,6 +9800,7 @@ case "$verb" in
                 [ $# -eq 0 ] || usage
                 pool_lock "$pool"
                 join_unit "$join"
+                nfs_leaves "$join"
                 systemctl stop "$UNIT" >/dev/null 2>&1 || true
                 if mountpoint -q -- "$join"; then
                     umount -- "$join" 2>/dev/null || { join_lost "$pool" && umount -l -- "$join"; } \
@@ -9520,6 +9835,7 @@ case "$verb" in
                 # Nothing is forgotten before every mount let go: a mount that does not let go leaves the units and the
                 # boot's target as they were, so the pool opens again at its next look or boot.
                 join_unit "$join"
+                nfs_leaves "$join"
                 systemctl stop "$UNIT" >/dev/null 2>&1 || true
                 ! mountpoint -q -- "$join" || refuse "$join is in use, so pool $pool stays"
                 for uuid in "$@"; do
@@ -9739,6 +10055,7 @@ case "$verb" in
                 [ $# -eq 0 ] || usage
                 pool_lock "$pool"
                 join_unit "$join"
+                nfs_leaves "$join"
                 systemctl stop "$UNIT" >/dev/null 2>&1 || true
                 one_source "$join"
                 if [ -n "$SOURCE" ]; then
@@ -9759,6 +10076,7 @@ case "$verb" in
                 pool_lock "$pool"
                 # Nothing is forgotten before the mount let go: a mount that does not leaves the units as they were.
                 join_unit "$join"
+                nfs_leaves "$join"
                 systemctl stop "$UNIT" >/dev/null 2>&1 || true
                 one_source "$join"
                 [ -z "$SOURCE" ] || refuse "$join is in use, so pool $pool stays"
@@ -9845,6 +10163,11 @@ case "$verb" in
             if [ "$PACKAGE_STEP" = serve ] && [ "$PACKAGE" = samba ] \
                     && ! systemctl mask --quiet smbd nmbd samba-ad-dc >/dev/null 2>&1; then
                 echo "failed $program its service could not be kept from starting before Hohenheim's settings"
+                continue
+            fi
+            # nfsd starts as it is installed, as Samba does, and brings rpcbind along, which opens port 111.
+            if [ "$PACKAGE_STEP" = serve ] && [ "$PACKAGE" = nfs-kernel-server ] && ! nfs_install_closed; then
+                echo "failed $program its services could not be kept from starting before Hohenheim's settings"
                 continue
             fi
             # auditd starts as it is installed and writes a log of its own: kept from it, as Hohenheim runs it in a unit
@@ -10825,13 +11148,20 @@ case "$verb" in
         # (serve_read). An account's NT hash is as good as its password: it travels on stdin, leaves it only into
         # pdbedit's import file in a folder of root's for the moment pdbedit reads it, and is never an argument, a log
         # line or a refusal.
+        # The folders it opens by NFS (since 92) are nfs_write's and nfs_read's: each of the two programs is set
+        # whatever became of the other, so an account taken away ends though nfsd failed, which its last line then says.
         [ $# -eq 1 ] || usage
         case "$1" in
-            read) serve_read ;;
+            read)
+                serve_read
+                nfs_read
+                ;;
             write)
                 serve_parse
                 serve_judge
+                nfs_said="$(nfs_write 2>&1)" && nfs_said="" || nfs_said="${nfs_said:-nfsd was not set}"
                 serve_write
+                [ -z "$nfs_said" ] || printf 'nfs-refused %s\n' "${nfs_said##*hohenheim-helper: refused: }"
                 ;;
             *) usage ;;
         esac

@@ -95,7 +95,8 @@ public interface ServerProgram {
         JOIN(null, true),
 
         /**
-         * Samba of a server serving its shared folders to computers: never installed by the installer's run, only by
+         * Samba of a server serving its shared folders to computers, and the NFS server where a folder is opened so:
+         * never installed by the installer's run, only by
          * Install what is missing once the server is switched to serve them.
          */
         SERVE(null, true),

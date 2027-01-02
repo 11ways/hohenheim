@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.host.FolderServing;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.ProgramUse;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerProgram;
@@ -58,7 +59,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 /**
- * THE mechanism of a server serving its shared folders to computers over SMB: its serving state ({@link ServedState})
+ * THE mechanism of a server serving its shared folders to computers over SMB, and to those its NFS openings name over
+ * NFS ({@link NfsOpenings}): its serving state ({@link ServedState})
  * computed whole from its switch ({@link HostModel#SERVES_FOLDERS}), its shared folders and their groups, the accounts
  * of every {@link ServedAccounts} source and its local network, then written through its helper
  * ({@link FolderServing}) with the server door in front of it, and both read back.
@@ -74,6 +76,10 @@ import java.util.function.Function;
  * A state that cannot be computed (the local network not read yet, two sources naming one account) leaves what is in
  * force as it is and says why: refusing to write is an action too. A firewall that is off withdraws what is served:
  * the door is what keeps the folders to the local network.
+ *
+ * AIDEV-NOTE: NFS is judged apart from SMB: an NFS server that does not do as set (one somebody else runs there, a
+ * helper that knows none) is said and alerted as not as set ({@link Unsettled#nfsOnly}), while the folders' SMB
+ * addresses, read back in force, go on being offered.
  *
  * AIDEV-NOTE: serving is the MACHINE's (ServerMachines): one Samba and one door per machine, so its state is computed
  * whole from every record of the machine that is switched on, to the machine's local network
@@ -111,6 +117,12 @@ public final class ServedFolders {
     /** The servers whose switch was just turned on, while Samba is installed there before they are settled. */
     private static final Set<Integer> INSTALLING = ConcurrentHashMap.newKeySet();
 
+    /** The servers a folder of was just opened by NFS, while that program is installed there before they are settled. */
+    private static final Set<Integer> INSTALLING_NFS = ConcurrentHashMap.newKeySet();
+
+    /** Per machine, what its NFS server last said it opens and who is connected, and when it was asked. */
+    private static final Map<String, NfsRead> NFS_READ = new ConcurrentHashMap<>();
+
     private static volatile boolean installed;
 
     static {
@@ -141,10 +153,15 @@ public final class ServedFolders {
     /**
      * Why a server does not serve its shared folders as set.
      *
-     * @param since when it stopped being as set
-     * @param why   the reason, in words
+     * @param since   when it stopped being as set
+     * @param why     the reason, in words
+     * @param nfsOnly whether only what it opens by NFS is not as set, its folders served over SMB as they should be
      */
-    public record Unsettled(@NonNull Instant since, @NonNull Microcopy why) {
+    public record Unsettled(@NonNull Instant since, @NonNull Microcopy why, boolean nfsOnly) {
+    }
+
+    /** What a machine's NFS server said it opens, and when. */
+    private record NfsRead(@NonNull ServedNfs said, @NonNull Instant at) {
     }
 
     /** A state that cannot be computed now, with why. */
@@ -197,7 +214,7 @@ public final class ServedFolders {
             Row server = context.getRow();
             if (context.getAttribute(TOGGLED) != null && server != null && server.get(HostModel.ID) != null) {
                 if (Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS))) {
-                    installThenSettle(server.get(HostModel.ID));
+                    installThenSettle(server.get(HostModel.ID), ProgramUses.SERVED_FOLDERS, INSTALLING);
                 } else {
                     afterCommit(server.get(HostModel.ID));
                 }
@@ -269,48 +286,57 @@ public final class ServedFolders {
     }
 
     /**
-     * Once the write that switched the server on committed, installs Samba and its tools where the server lacks them
-     * and then settles it, in the background: the switch is the operator's act that asks for them
-     * (ServerProgramInstall), and the server's page says it installs while this runs ({@link #installing}).
+     * Once the write that switched the server on, or opened a folder of it by NFS, committed, installs the programs
+     * that takes where the server lacks them and then settles it, in the background: that write is the operator's act
+     * that asks for them (ServerProgramInstall), and the page he made it on says so while this runs
+     * ({@link #installing}, {@link #nfsOf}).
      *
      * AIDEV-NOTE: an install that did not complete is the not-as-set reason in its own words, per program; nothing is
-     * written to Samba then. The minute's look installs nothing: only the switch does, as only an operator's act may.
+     * written then. The minute's look installs nothing: only that write does, as only an operator's act may.
+     *
+     * @param use     what the programs are for
+     * @param running where the server is kept while this runs
      */
-    private static void installThenSettle(int serverId) {
+    private static void installThenSettle(int serverId, @NonNull ProgramUse use, @NonNull Set<Integer> running) {
         Runnable start = () -> {
-            INSTALLING.add(serverId);
+            running.add(serverId);
             HandlerSupport.inBackgroundLogged("SERVED FOLDERS: install", () -> {
                 try {
                     Row server = Models.get(HostModel.class).findById(serverId);
                     if (server == null || !Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS))) {
                         return;
                     }
-                    List<String> commands = ProgramUses.SERVED_FOLDERS.programs().stream()
-                        .map(ServerProgram::command).toList();
+                    List<String> commands = use.programs().stream().map(ServerProgram::command).toList();
+                    boolean nfsOnly = use != ProgramUses.SERVED_FOLDERS;
                     try {
                         ServerProgramInstall.before(server, FolderServing.forHost(server).install(commands),
                             ServerHeartbeats::askNow);
                     } catch (Violations notInstalled) {
-                        judge(server, notInstalled.all().getFirst().message());
+                        judge(server, notInstalled.all().getFirst().message(), nfsOnly);
                         return;
                     }
                     catch (RuntimeException failed) {
                         judge(server, HohenheimMicrocopy.VIOLATIONS.of("served_folders_failed")
-                            .withArg("reason", HohenheimViolations.wordsOf(failed)));
+                            .withArg("reason", HohenheimViolations.wordsOf(failed)), nfsOnly);
                         return;
                     }
                     settle(server);
                 } finally {
-                    INSTALLING.remove(serverId);
+                    running.remove(serverId);
                 }
             });
         };
-        Datasource datasource = Models.get(HostModel.class).getResolvedDatasource();
-        if (datasource.hasActiveTransaction()) {
-            datasource.afterCommit(start);
-        } else {
-            start.run();
-        }
+        afterCommit(start);
+    }
+
+    /** A folder of the server was opened by NFS: its NFS server is installed where it lacks one, then it is settled. */
+    static void openedByNfs(int serverId) {
+        installThenSettle(serverId, ProgramUses.NFS_OPENINGS, INSTALLING_NFS);
+    }
+
+    /** An opening by NFS of a folder of the server was closed: it is settled at once. */
+    static void closedByNfs(int serverId) {
+        afterCommit(serverId);
     }
 
     /** @return whether Samba is being installed on the server, its switch just turned on */
@@ -363,7 +389,9 @@ public final class ServedFolders {
     public static @NonNull TaskBatch settleAll() {
         TaskBatch batch = new TaskBatch();
         for (Row server : Models.get(HostModel.class).find().all()) {
-            if (!touched(server)) {
+            // A machine whose programs are being installed is settled by that install as it ends (installThenSettle):
+            // looked at before, it lacks a program it is about to have.
+            if (!touched(server) || beingInstalled(server)) {
                 continue;
             }
             if (settle(server)) {
@@ -373,6 +401,13 @@ public final class ServedFolders {
             }
         }
         return batch;
+    }
+
+    /** @return whether Samba or the NFS server is being installed on the server's machine */
+    private static boolean beingInstalled(@NonNull Row server) {
+        return !(INSTALLING.isEmpty() && INSTALLING_NFS.isEmpty()) && machineOf(server).stream()
+            .map(record -> (Integer) record.get(HostModel.ID))
+            .anyMatch(id -> INSTALLING.contains(id) || INSTALLING_NFS.contains(id));
     }
 
     /** @return per server whose serving is not as set, since when and why */
@@ -411,12 +446,16 @@ public final class ServedFolders {
         }
         settle(through, place, folders, true);
         Set<String> withdrawn = namesOf(folders);
-        for (ServedState.Share share : FolderServing.forHost(through).read().shares()) {
-            if (place != null && share.path().startsWith(place + "/") || withdrawn.contains(share.name())) {
-                throw new IllegalStateException("the share " + share.name() + " of " + through.get(HostModel.NAME)
+        ServedState after = FolderServing.forHost(through).read();
+        Map<String, String> left = new LinkedHashMap<>();
+        after.shares().forEach(share -> left.put(share.name(), share.path()));
+        after.nfs().exports().forEach(export -> left.put(export.name(), export.path()));
+        left.forEach((name, path) -> {
+            if (place != null && path.startsWith(place + "/") || withdrawn.contains(name)) {
+                throw new IllegalStateException("the share " + name + " of " + server.get(HostModel.NAME)
                     + " is still served; it was not withdrawn");
             }
-        }
+        });
     }
 
     /** @return the names of those shared folders, by id; one query */
@@ -479,7 +518,7 @@ public final class ServedFolders {
                 want = compute(server, place, folders, record -> FolderServing.forHost(record).vpnThrough());
             } catch (Uncomputed uncomputed) {
                 if (!withdrawing) {
-                    judge(server, uncomputed.why);
+                    judge(server, uncomputed.why, false);
                     return false;
                 }
                 // What goes must go whatever else is unknown: what was written, less it.
@@ -489,34 +528,66 @@ public final class ServedFolders {
                 why = uncomputed.why;
                 want = narrowed(WRITTEN.getOrDefault(machine, ServedState.NOTHING), place, folders);
             }
-            if (want.serves() && !door.isEnabled()) {
+            if (want.answers() && !door.isEnabled()) {
                 why = firewallOff(server);
                 want = ServedState.NOTHING;
             }
+            boolean nfsOnly = false;
             try {
-                converge(server, want, door);
+                Microcopy nfs = converge(server, want, door);
+                if (why == null && nfs != null) {
+                    why = nfs;
+                    nfsOnly = true;
+                }
             } catch (IOException | RuntimeException failed) {
                 why = HohenheimMicrocopy.VIOLATIONS.of("served_folders_failed")
                     .withArg("reason", HohenheimViolations.wordsOf(failed));
                 Blast.log("SERVED FOLDERS:", server.get(HostModel.NAME), "does not serve its folders as set -",
                     HohenheimViolations.reasonOf(failed));
+                leftOfNfs(machine, server, want.nfs());
             }
-            judge(server, why);
+            judge(server, why, nfsOnly);
             return why == null;
         }
     }
 
     /**
-     * Makes the server serve {@code want}: the door applied first while it serves, Samba written where what is in
-     * force differs (or the hashes this process wrote do), the door removed once Samba serves nothing, then both read
+     * What a settle that failed left of NFS, asked of the machine: its helper sets NFS before Samba in one call, so
+     * what it opens may be the new state, the old one, or not to be read at all. Only the new one, read back, goes on
+     * being said to be open ({@link #nfsOf}).
+     */
+    private static void leftOfNfs(@NonNull String machine, @NonNull Row server, @NonNull ServedNfs want) {
+        ServedNfs known = ServedNfs.NONE;
+        try {
+            ServedNfs said = FolderServing.forHost(server).read().nfs();
+            NFS_READ.put(machine, new NfsRead(said, Now.instant()));
+            if (said.foreign().isEmpty() && want.inForce(said)) {
+                known = want;
+            }
+        } catch (RuntimeException unread) {
+            Blast.log("SERVED FOLDERS:", server.get(HostModel.NAME), "does not say what it opens by NFS -",
+                HohenheimViolations.reasonOf(unread));
+        }
+        ServedNfs open = known;
+        WRITTEN.computeIfPresent(machine, (key, was) -> was.with(open));
+    }
+
+    /**
+     * Makes the server serve {@code want}: the door applied first while it serves, Samba and NFS written where what is
+     * in force differs (or the hashes this process wrote do), the door removed once neither answers, then all read
      * back.
+     *
+     * AIDEV-NOTE: the first look after a start writes what is opened by NFS though it is in force: what nfsd looked up
+     * of a folder whose pool was mounted after it started is stale until it is told again (measured 2027-01-02).
      *
      * AIDEV-NOTE: what is in force that the helper did not write (ServedState#foreign: Debian's own smb.conf and its
      * [homes], [printers] and [print$], as a server serving on a helper before 46 holds them) makes it differ, so the
      * write replaces it whole by a reload; one still there after it is said by name, never served around.
+     *
+     * @return why what it opens by NFS is not as set, null where it is; Samba's own is thrown
      */
-    private static void converge(@NonNull Row server, @NonNull ServedState want, @NonNull WorkloadNetworkPolicy door)
-            throws IOException {
+    private static @Nullable Microcopy converge(@NonNull Row server, @NonNull ServedState want,
+                                                @NonNull WorkloadNetworkPolicy door) throws IOException {
         String machine = ServerMachines.keyOf(server);
         FolderServing serving = FolderServing.forHost(server);
         ServedState inForce = serving.read();
@@ -525,28 +596,32 @@ public final class ServedFolders {
         WorkloadNetworkPolicy.Through through = want.vpn();
         WorkloadNetworkPolicy beside = door.besideVpnClient(() -> through == null ? null
             : new VpnClientAccepts(through.iface()));
-        boolean wrote = want.serves() && !beside.isEnforcedServerDoor(rules);
+        boolean wrote = want.answers() && !beside.isEnforcedServerDoor(rules);
         if (wrote) {
             door.applyServerDoor(rules);
         }
         ServedState written = WRITTEN.get(machine);
         // The VPN's way in is the door's alone: a change of it alone never rewrites Samba.
-        if (!want.inForce(inForce) || !want.accounts().isEmpty() && (written == null
-                || !want.forSamba().equals(written.forSamba()))) {
+        String nfsRefused = null;
+        if (!want.inForce(inForce) || !want.nfs().inForce(inForce.nfs())
+                || written == null && !want.nfs().exports().isEmpty()
+                || !want.accounts().isEmpty() && (written == null || !want.forSamba().equals(written.forSamba()))) {
             List<String> shrunk = inForce.shrunkIn(want);
-            List<String> closed = serving.write(want);
+            FolderServing.Written did = serving.write(want);
+            nfsRefused = did.nfsRefused();
             for (String share : shrunk) {
-                if (!closed.contains(share)) {
+                if (!did.closed().contains(share)) {
                     throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_not_closed")
                         .withArg("share", share));
                 }
             }
         }
-        if (!want.serves()) {
+        if (!want.answers()) {
             door.removeServerDoor();
             VPN_PAST_DOOR.remove(machine);
         }
         ServedState after = serving.read();
+        NFS_READ.put(machine, new NfsRead(after.nfs(), Now.instant()));
         if (!after.foreign().isEmpty()) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_foreign")
                 .withArg("what", String.join(", ", after.foreign())));
@@ -554,7 +629,7 @@ public final class ServedFolders {
         if (!want.inForce(after)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_not_in_force"));
         }
-        if (want.serves()) {
+        if (want.answers()) {
             WorkloadNetworkPolicy.Reading read = beside.readServerDoor(rules);
             if (!read.exact()) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_door_not_in_force"));
@@ -569,11 +644,17 @@ public final class ServedFolders {
                 }
             }
         }
-        if (want.serves() || !want.accounts().isEmpty()) {
-            WRITTEN.put(machine, want);
+        Microcopy nfs = nfsRefused != null ? HohenheimMicrocopy.VIOLATIONS.of("served_nfs_refused")
+                .withArg("reason", Microcopy.literal(nfsRefused))
+            : !after.nfs().foreign().isEmpty() ? HohenheimMicrocopy.VIOLATIONS.of("served_nfs_foreign")
+                .withArg("what", String.join(", ", after.nfs().foreign()))
+            : !want.nfs().inForce(after.nfs()) ? HohenheimMicrocopy.VIOLATIONS.of("served_nfs_not_in_force") : null;
+        if (want.answers() || !want.accounts().isEmpty()) {
+            WRITTEN.put(machine, nfs == null ? want : want.with(ServedNfs.NONE));
         } else {
             WRITTEN.remove(machine);
         }
+        return nfs;
     }
 
     /**
@@ -581,7 +662,8 @@ public final class ServedFolders {
      * shared folder on the own storage of a record switched on that has its group, less those on a pool of the machine
      * that is not open (or whose place is about to be unmounted) and those about to be deleted, each with the accounts
      * the sources give it, served on the machine's local network address to its range, and to the VPN's devices where
-     * the machine routes that network into the VPN ({@link #overVpn}) and its client says where they arrive.
+     * the machine routes that network into the VPN ({@link #overVpn}) and its client says where they arrive; and what
+     * of them its openings open by NFS ({@link NfsOpenings#computed}).
      *
      * @param vpn where the VPN's devices arrive on the machine, asked of its record only while it routes its network
      * @throws Uncomputed when the machine's local network is not known, or two sources name one account
@@ -617,9 +699,13 @@ public final class ServedFolders {
             pools.addAll(Models.get(DiskPoolModel.class).findByServerId(record.get(HostModel.ID)));
         }
         List<ServedState.Share> shares = new ArrayList<>();
+        Map<Integer, ServedState.Share> byFolder = new LinkedHashMap<>();
+        Set<Integer> openable = new HashSet<>();
         Map<String, List<Integer>> groups = new LinkedHashMap<>();
         for (Row record : serving) {
-            for (Row folder : served(record, pools, place, folders)) {
+            List<Row> own = Models.get(SharedFolderModel.class).findOnServer(record.get(HostModel.ID));
+            own.forEach(folder -> openable.add(folder.get(SharedFolderModel.ID)));
+            for (Row folder : served(own, record, pools, place, folders)) {
                 int folderId = folder.get(SharedFolderModel.ID);
                 int group = folder.get(SharedFolderModel.GROUP_ID);
                 Set<String> readers = new HashSet<>();
@@ -633,19 +719,23 @@ public final class ServedFolders {
                         groups.computeIfAbsent(account.name(), ignored -> new ArrayList<>());
                     }
                 }
-                shares.add(new ServedState.Share(folder.get(SharedFolderModel.NAME), SharedFolders.hostPathOf(folder),
-                    group, readers, writers));
+                ServedState.Share share = new ServedState.Share(folder.get(SharedFolderModel.NAME),
+                    SharedFolders.hostPathOf(folder), group, readers, writers);
+                shares.add(share);
+                byFolder.put(folderId, share);
             }
         }
+        openable.removeAll(folders);
+        ServedNfs nfs = NfsOpenings.computed(openable, byFolder, reach.address(), reach.range());
         if (shares.isEmpty()) {
             // No folder to serve (none made, or every one on a pool that is closed): Samba serves nothing.
-            return ServedState.NOTHING;
+            return ServedState.NOTHING.with(nfs);
         }
         List<ServedState.Account> served = new ArrayList<>();
         groups.forEach((account, written) -> served.add(new ServedState.Account(account, null,
             accounts.get(account).ntHash(), written)));
         return new ServedState(RemoteFolderKinds.SMB.servedPort(), List.of(reach.address()), List.of(reach.range()),
-            shares, served, List.of(), reach.routed() ? vpn.apply(server) : null);
+            shares, served, List.of(), reach.routed() ? vpn.apply(server) : null, nfs);
     }
 
     private static @NonNull Set<Integer> union(@NonNull Set<Integer> one, @NonNull Set<Integer> other) {
@@ -699,14 +789,15 @@ public final class ServedFolders {
     }
 
     /**
+     * @param own   the server's shared folders
      * @param pools every pool of the server's machine
-     * @return the server's shared folders on its own storage that hold their group, less those on a pool that is not
+     * @return those of them on its own storage that hold their group, less those on a pool that is not
      *         open or whose place is {@code place}, and those of {@code folders}
      */
-    private static @NonNull List<Row> served(@NonNull Row server, @NonNull List<Row> pools, @Nullable String place,
-                                             @NonNull Set<Integer> folders) {
+    private static @NonNull List<Row> served(@NonNull List<Row> own, @NonNull Row server, @NonNull List<Row> pools,
+                                             @Nullable String place, @NonNull Set<Integer> folders) {
         List<Row> served = new ArrayList<>();
-        for (Row folder : Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID))) {
+        for (Row folder : own) {
             if (RemoteFolders.isRemote(folder) || folder.get(SharedFolderModel.GROUP_ID) == null
                     || folders.contains((Integer) folder.get(SharedFolderModel.ID))) {
                 continue;
@@ -738,8 +829,11 @@ public final class ServedFolders {
                 kept.addAll(share.accounts());
             }
         }
+        // nfsd goes on answering for what was opened, so a computer hears that its folder is away.
+        ServedNfs nfs = new ServedNfs(state.nfs().port(), state.nfs().addresses(), state.nfs().exports().stream()
+            .filter(export -> shares.stream().anyMatch(share -> share.name().equals(export.name()))).toList());
         if (shares.isEmpty()) {
-            return ServedState.NOTHING;
+            return ServedState.NOTHING.with(nfs);
         }
         List<ServedState.Account> accounts = new ArrayList<>();
         for (ServedState.Account account : state.accounts()) {
@@ -754,7 +848,60 @@ public final class ServedFolders {
             }
         }
         return new ServedState(state.port(), state.addresses(), state.ranges(), shares, accounts, List.of(),
-            state.vpn());
+            state.vpn(), nfs);
+    }
+
+    /**
+     * How one of a server's folders is opened by NFS now, as its read and its page say it.
+     *
+     * @param export  what its NFS server was set to open and read back in force; null while it opens nothing of it
+     * @param why     why what is opened by record is not open now, null where it is
+     * @param left    what the NFS server last said it still opens of it though it is not set to, null for nothing
+     * @param clients the computers that used it in the last half hour, as its NFS server last said
+     * @param readAt  when it last said so, null while it was not asked since Hohenheim started
+     * @param forgets whether what a computer holds of it may have to be opened again: its pool was last mounted
+     *                before that was kept (ServedNfs#forgets)
+     */
+    public record FolderNfs(ServedNfs.@Nullable Export export, @Nullable Microcopy why, ServedNfs.@Nullable Export left,
+                            @NonNull List<ServedNfs.Client> clients, @Nullable Instant readAt, boolean forgets) {
+    }
+
+    /**
+     * THE answer of whether a folder is open by NFS now: only once this process wrote what its server's machine opens
+     * and read it back.
+     *
+     * @param opening the opening asked of, open only once every computer it names is let in; null for the folder whoever
+     *                it is open to
+     */
+    public static @NonNull FolderNfs nfsOf(@NonNull Row server, @NonNull String folder, @Nullable Row opening) {
+        String name = String.valueOf((Object) server.get(HostModel.NAME));
+        String machine = ServerMachines.keyOf(server);
+        ServedState written = WRITTEN.get(machine);
+        ServedNfs.Export export = written == null ? null : written.nfs().export(folder);
+        if (export != null && opening != null && !export.letsIn(NfsOpenings.rangesOf(opening, written.ranges()))) {
+            export = null;
+        }
+        NfsRead read = NFS_READ.get(machine);
+        ServedNfs said = read == null ? ServedNfs.NONE : read.said();
+        List<ServedNfs.Client> clients = said.clients().stream().filter(client -> client.folders().contains(folder))
+            .toList();
+        Instant readAt = read == null ? null : read.at();
+        if (export != null) {
+            return new FolderNfs(export, null, null, clients, readAt, said.forgets().contains(folder));
+        }
+        Microcopy why = null;
+        if (beingInstalled(server)) {
+            why = HohenheimMicrocopy.SHARED_FOLDER.of("nfs_opening_now").withArg("server", name);
+        }
+        for (Row record : why == null ? machineOf(server) : List.<Row>of()) {
+            Unsettled unsettled = UNSETTLED.get((Integer) record.get(HostModel.ID));
+            if (unsettled != null) {
+                why = HohenheimMicrocopy.SHARED_FOLDER.of("nfs_not_open_why").withArg("why", unsettled.why());
+                break;
+            }
+        }
+        return new FolderNfs(null, why != null ? why : HohenheimMicrocopy.SHARED_FOLDER.of(on(server)
+            ? "nfs_not_open" : "nfs_not_open_off").withArg("server", name), said.export(folder), clients, readAt, false);
     }
 
     /**
@@ -796,7 +943,7 @@ public final class ServedFolders {
         }
         for (Row record : machineOf(server)) {
             Unsettled unsettled = UNSETTLED.get((Integer) record.get(HostModel.ID));
-            if (unsettled != null) {
+            if (unsettled != null && !unsettled.nfsOnly()) {
                 return new FolderServed(null, HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_unsettled")
                     .withArg("server", String.valueOf((Object) record.get(HostModel.NAME)))
                     .withArg("why", unsettled.why()), null, null);
@@ -849,13 +996,13 @@ public final class ServedFolders {
     }
 
     /** Latches the server's serving settled, or not as set with why; the latch's won move sends the one alert. */
-    private static void judge(@NonNull Row server, @Nullable Microcopy why) {
+    private static void judge(@NonNull Row server, @Nullable Microcopy why, boolean nfsOnly) {
         int id = server.get(HostModel.ID);
         String name = String.valueOf((Object) server.get(HostModel.NAME));
         if (why == null) {
             UNSETTLED.remove(id);
         } else {
-            UNSETTLED.compute(id, (key, was) -> new Unsettled(was == null ? Now.instant() : was.since(), why));
+            UNSETTLED.compute(id, (key, was) -> new Unsettled(was == null ? Now.instant() : was.since(), why, nfsOnly));
         }
         HostAlerts.of(server).judge(LATCH, why == null ? Serving.SETTLED : Serving.UNSETTLED, Serving::ofToken,
             Alerts.about(HostModel.MODEL_ID, id),

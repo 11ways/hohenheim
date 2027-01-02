@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SiteFileBackupModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
+import be.elevenways.hohenheim.model.NfsOpeningModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SshProgramModel;
 import be.elevenways.hohenheim.model.SshSignInModel;
@@ -79,6 +80,7 @@ public final class RoleGatedKindReads {
         operatorsRead(NetworkModel.REF);
         operatorsRead(NetworkMemberModel.REF);
         operatorsRead(SharedFolderUseModel.REF);
+        operatorsRead(NfsOpeningModel.REF);
         operatorsRead(ReconcileFindingModel.REF);
         operatorsRead(ReleasedRouteClaimModel.REF);
         operatorsRead(SiteAuthProviderModel.REF);

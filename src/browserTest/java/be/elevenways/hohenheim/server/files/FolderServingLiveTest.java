@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
+import be.elevenways.hohenheim.model.NfsOpeningModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.host.FolderServing;
@@ -45,6 +46,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -55,7 +57,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * server as the server, the REAL helper installed into it by install-host.sh and Samba brought by its programs-install
  * arm, a second virtual machine on the same network as a computer that mounts over SMB 3, and a container on that
  * network outside the door's range; the states are written through the production seam (FolderServing over the
- * machine's shell) and the door through the production applier, its nft run in the machine.
+ * machine's shell) and the door through the production applier, its nft run in the machine. The same computer mounts
+ * the pool's folder by NFS too (steps 8c to 8e, 10 and 11): what it makes there is the folder's group's to change
+ * whoever it works as, and an opening closed ends what it holds.
  *
  * AIDEV-NOTE: the machines, their network and the test server's forward rules for that network are named
  * {@code s3c-<random>} (with the server's two drives) and removed at the end, also when a step fails. The door's
@@ -143,7 +147,7 @@ class FolderServingLiveTest {
                 + HostShell.quote(apt + "sudo acl nftables docker.io docker-cli ca-certificates btrfs-progs attr curl"
                     + " >/dev/null")
                 + " & a=$!; incus exec " + prefix + "-cli -- sh -c " + HostShell.quote(apt
-                + "cifs-utils smbclient >/dev/null") + " & b=$!; incus exec " + prefix + "-out -- sh -c "
+                + "cifs-utils smbclient nfs-common >/dev/null") + " & b=$!; incus exec " + prefix + "-out -- sh -c "
                 + HostShell.quote(apt + "smbclient >/dev/null") + " & c=$!; wait $a && wait $b && wait $c"));
             HostShell.Result pushed = daystrom.hostCommandGiving(Files.readString(HostFixtures.INSTALLER), 120, "incus",
                 "exec", server, "-T", "--", "sh", "-c", HostShell.quote("cat > /root/install-host.sh"));
@@ -203,7 +207,7 @@ class FolderServingLiveTest {
             //    is the state, the accounts numbered from its window; Samba listens on the server's address alone.
             door.applyServerDoor(rules);
             assertThat(door.isEnforcedServerDoor(rules)).as("step 1: the door").isTrue();
-            assertThat(serving.write(both)).as("step 1: nothing closed").isEmpty();
+            assertThat(serving.write(both).closed()).as("step 1: nothing closed").isEmpty();
             ServedState read = serving.read();
             assertThat(both.inForce(read)).as("step 1: in force: " + read).isTrue();
             assertThat(read.accounts().stream().map(account -> account.name() + " " + account.uid()).toList())
@@ -258,7 +262,7 @@ class FolderServingLiveTest {
             ServedState alone = new ServedState(port, List.of("10.231.0.2"), ranges, List.of(filmsShare,
                 new ServedState.Share("Music", ROOT + "/shared/Music", music, Set.of(), Set.of("kalice"))),
                 List.of(new ServedState.Account("kalice", null, alice, List.of(music))));
-            assertThat(serving.write(alone)).as("step 4: Music closed").containsExactly("Music");
+            assertThat(serving.write(alone).closed()).as("step 4: Music closed").containsExactly("Music");
             assertThat(alone.inForce(serving.read())).as("step 4: in force").isTrue();
             assertThat(said(prefix + "-cli", "cat /mnt/b/song.txt; sleep 2; ls /mnt/b"))
                 .as("step 4: the reader's session ended")
@@ -275,7 +279,7 @@ class FolderServingLiveTest {
             ServedState reading = new ServedState(port, List.of("10.231.0.2"), ranges, List.of(filmsShare,
                 new ServedState.Share("Music", ROOT + "/shared/Music", music, Set.of("kalice"), Set.of())),
                 List.of(new ServedState.Account("kalice", null, alice, List.of())));
-            assertThat(serving.write(reading)).as("step 4b: Music closed").containsExactly("Music");
+            assertThat(serving.write(reading).closed()).as("step 4b: Music closed").containsExactly("Music");
             assertThat(reading.inForce(serving.read())).as("step 4b: in force").isTrue();
             assertThat(said(prefix + "-cli", "for i in 1 2 3 4 5 6; do ls /mnt/a >/dev/null 2>&1 && break; sleep 2;"
                 + " done; echo again > /mnt/a/again.txt")).as("step 4b: its write refused").contains("Permission denied");
@@ -293,7 +297,7 @@ class FolderServingLiveTest {
             // 6. Nothing served: every share closed, Samba stopped, the accounts and the groups' names gone, the door
             //    removed.
             in(prefix + "-cli", "umount -l /mnt/a /mnt/b", 30);
-            assertThat(serving.write(ServedState.NOTHING)).as("step 6: both closed")
+            assertThat(serving.write(ServedState.NOTHING).closed()).as("step 6: both closed")
                 .containsExactlyInAnyOrder("Films", "Music");
             door.removeServerDoor();
             assertThat(serving.read()).as("step 6: nothing in force").isEqualTo(ServedState.NOTHING);
@@ -430,6 +434,8 @@ class FolderServingLiveTest {
             .contains("laptop.txt");
         lap("levelled");
 
+        Row writes = openedByNfs(serving, folder, place, helper);
+
         // 9. The file password revoked: its account is gone and tardis closed, so the open session ends; its next
         //    sign-in fails.
         assertThat(ApiKeyService.revoke(roel, laptop.row().get(ApiKeyModel.ID))).as("step 9: revoked").isTrue();
@@ -460,6 +466,11 @@ class FolderServingLiveTest {
         Row pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(host.get(HostModel.ID), "tardis"));
         assertThat(pool.get(DiskPoolModel.STATE)).as("step 10: closed").isEqualTo("not_mounted");
         assertThat(helper.read().shares()).as("step 10: withdrawn").isEmpty();
+        ServedNfs away = helper.read().nfs();
+        assertThat(List.of(Objects.requireNonNull(away.port()), away.exports())).as("step 10: nothing of it by NFS,"
+            + " its NFS server answering").isEqualTo(List.of(2049, List.of()));
+        assertThat(said(prefix + "-cli", "ls /mnt/n/music")).as("step 10: the NFS computer hears it is away, at once")
+            .contains("Stale file handle").doesNotContain("nfs-1.txt");
         assertThat(said(prefix + "-cli", list)).as("step 10: the request fails, nothing stale answers")
             .contains("NT_STATUS_").doesNotContain("laptop.txt");
         attachDrive("p2");
@@ -468,6 +479,8 @@ class FolderServingLiveTest {
         assertThat(pool.get(DiskPoolModel.STATE)).as("step 10: open again").isEqualTo("ready");
         assertThat(in(prefix + "-cli", list, 60)).as("step 10: the same account signs in again")
             .contains("on-p1.txt");
+        assertThat(in(prefix + "-cli", "cat /mnt/n/music/nfs-1.txt", 60)).as("step 10: and the NFS computer's mount"
+            + " works again as it stands").isEqualTo("from-nfs\napp");
         // p2 joins the open pool as its drive answers again (P2: joined last at runtime); its files then show too.
         String joined = in(server, "for i in $(seq 1 60); do [ -e " + place + "/music/on-p2.txt ] && break; sleep 1;"
             + " done; ls " + place + "/music | sort | tr '\\n' ' '", 90);
@@ -482,9 +495,112 @@ class FolderServingLiveTest {
                 in(prefix + "-cli", list, 60).contains("laptop.txt")))
             .as("step 10: the pool's health, its folder in the join, and the file written over SMB served again;"
                 + " the machine: " + seen)
-            .isEqualTo(List.of("healthy", "laptop.txt on-p1.txt on-p2.txt", true));
+            .isEqualTo(List.of("healthy", "laptop.txt nfs-1.txt on-p1.txt on-p2.txt", true));
         lap("pool");
         ApiKeyService.revoke(roel, desktop.row().get(ApiKeyModel.ID));
+        closedByNfs(folder, writes, helper);
+    }
+
+    /**
+     * Steps 8c to 8e: tardis opened by NFS to a computer named by address, through the kernel's own NFS server and
+     * client.
+     *
+     * @return the opening the computer writes by
+     */
+    private static @NonNull Row openedByNfs(@NonNull Row serving, @NonNull Row folder, @NonNull String place,
+                                            @NonNull FolderServing helper) {
+        // 8c. Opened to another computer first: the NFS server is installed, NFS 4.2 alone on the served address alone
+        //     (no port 111, no mountd), exactly that export in force; the computer at .10 gets no answer.
+        nfs(folder, "10.231.0.77", true);
+        String fsid = ServedNfs.fsidOf(place);
+        assertThat(helper.read().nfs()).as("step 8c: that export alone").isEqualTo(new ServedNfs(2049,
+            List.of("10.231.0.2"), List.of(new ServedNfs.Export("tardis", place, 8602, fsid, new TreeSet<>(),
+                new TreeSet<>(Set.of("10.231.0.77"))))));
+        assertThat(ServedFolders.unsettled()).as("step 8c: settled").isEmpty();
+        assertThat(in(server, "ss -ltunH | awk '{ print $5 }' | grep -vE ':(445|53|5355|68)$' | sort | tr '\\n' ' ';"
+            + " cat /proc/fs/nfsd/versions", 30).trim()).as("step 8c: what listens for it, and its versions")
+            .isEqualTo("10.231.0.2:2049 -3 +4 -4.0 -4.1 +4.2");
+        String mount = "mkdir -p /mnt/n && timeout 15 mount -t nfs -o vers=4.2 10.231.0.2:" + place + " /mnt/n";
+        assertThat(said(prefix + "-cli", mount + "; echo ended $?")).as("step 8c: an address not named")
+            .contains("ended 124");
+        lap("nfs installed");
+
+        // 8d. Opened to it too: an ordinary user there whose umask keeps others out makes a file and a folder, which
+        //     land as the served files' account in the folder's group, writable by it; an app in that group changes and
+        //     renames the file and makes one, which the computer changes and removes, as root there too. What the
+        //     server says of it: the computer, by its address, in tardis.
+        Row writes = nfs(folder, "10.231.0.10", true);
+        in(prefix + "-cli", mount + " && { id kid >/dev/null 2>&1 || useradd -u 1234 kid; } && su kid -c 'umask 077;"
+            + " echo from-nfs > /mnt/n/music/nfs.txt && mkdir /mnt/n/music/album'", 60);
+        assertThat(in(server, "stat -c '%A %U %g' " + place + "/music/nfs.txt " + place + "/music/album", 30).trim())
+            .as("step 8d: the folder's group writes both").isEqualTo("-rw-rw-r-- hohenheim-files 8602\n"
+                + "drwxrwsr-x hohenheim-files 8602");
+        in(server, "docker run --rm --user 1000:1000 --group-add 8602 -v " + place + ":/data alpine:3.21 sh -c 'cd"
+            + " /data/music && echo app >> nfs.txt && mv nfs.txt nfs-1.txt && echo app > app.txt && rmdir album'", 120);
+        assertThat(in(prefix + "-cli", "cat /mnt/n/music/nfs-1.txt && su kid -c 'echo kid >> /mnt/n/music/app.txt' &&"
+            + " cat /mnt/n/music/app.txt && rm /mnt/n/music/app.txt && ls /mnt/n/music | sort | tr '\\n' ' '", 60)
+            .trim()).as("step 8d: each changes the other's").isEqualTo("from-nfs\napp\napp\nkid\nlaptop.txt nfs-1.txt"
+                + " on-p1.txt on-p2.txt");
+        assertThat(helper.read().nfs().clients()).as("step 8d: the computer connected").singleElement().satisfies(
+            client -> assertThat(client.address() + " " + client.name() + " " + client.folders())
+                .isEqualTo("10.231.0.10 " + prefix + "-cli [tardis]"));
+        assertThat(helper.read().nfs().forgets()).as("step 8d: its join keeps what computers hold").isEmpty();
+
+        // 8e. Hohenheim starts again while the computer writes: its first look writes the same state, and no write of
+        //     the computer fails or waits.
+        in(prefix + "-cli", "nohup sh -c 'for i in $(seq 1 60); do echo $i >> /mnt/n/music/beat.txt || echo failed $i;"
+            + " sleep 0.1; done; echo done' > /root/beat.log 2>&1 & sleep 1", 30);
+        ServedState same;
+        try {
+            same = ServedFolders.compute(serving, null, Set.of(), record -> null);
+        } catch (Exception uncomputed) {
+            throw new IllegalStateException(uncomputed);
+        }
+        assertThat(helper.write(same)).as("step 8e: written again, nothing closed").isEqualTo(new FolderServing.Written(
+            List.of(), null));
+        assertThat(in(prefix + "-cli", "for i in $(seq 1 20); do grep -q done /root/beat.log && break; sleep 1; done;"
+            + " cat /root/beat.log; wc -l < /mnt/n/music/beat.txt; rm /mnt/n/music/beat.txt", 60).trim())
+            .as("step 8e: every write landed").isEqualTo("done\n60");
+        lap("nfs");
+        return writes;
+    }
+
+    /** Step 11: the openings by NFS closed one after another, until nothing of NFS answers. */
+    private static void closedByNfs(@NonNull Row folder, @NonNull Row writes, @NonNull FolderServing helper) {
+        // 11. Opened to its whole part of the network to read beside its own opening: the narrower counts, so it goes
+        //     on writing; its own closed, it reads and writes no longer; every one closed, what it has open ends at
+        //     once, and the NFS server is stopped and kept from starting.
+        NfsOpeningModel openings = Models.get(NfsOpeningModel.class);
+        Row reads = nfs(folder, "10.231.0.0/28", false);
+        in(prefix + "-cli", "echo more >> /mnt/n/music/nfs-1.txt", 30);
+        openings.delete(writes);
+        assertThat(said(prefix + "-cli", "cat /mnt/n/music/nfs-1.txt; echo no >> /mnt/n/music/nfs-1.txt"))
+            .as("step 11: it reads alone").contains("from-nfs").containsPattern("Read-only|Permission|Stale");
+        assertThat(in(server, "tail -n 1 /srv/pool/tardis/shared/tardis/music/nfs-1.txt", 30).trim())
+            .as("step 11: nothing written").isEqualTo("more");
+        in(prefix + "-cli", "ls /mnt/n/music >/dev/null", 30);
+        openings.delete(reads);
+        assertThat(said(prefix + "-cli", "ls /mnt/n/music")).as("step 11: ended at once")
+            .contains("Stale file handle").doesNotContain("nfs-1.txt");
+        openings.findOf(List.of((Integer) folder.get(SharedFolderModel.ID))).forEach(openings::delete);
+        assertThat(helper.read().nfs()).as("step 11: nothing by NFS").isEqualTo(ServedNfs.NONE);
+        assertThat(in(server, "systemctl is-active nfs-server; systemctl is-enabled nfs-server; ss -ltnH | grep -c"
+            + " ':2049' || true", 30).trim()).as("step 11: and nothing answers").isEqualTo("inactive\nmasked\n0");
+        assertThat(ServedFolders.unsettled()).as("step 11: settled").isEmpty();
+        in(prefix + "-cli", "umount -l /mnt/n", 30);
+        lap("nfs closed");
+    }
+
+    /** Opens the folder by NFS to those addresses and waits until its server was set. */
+    private static @NonNull Row nfs(@NonNull Row folder, @NonNull String to, boolean writes) {
+        NfsOpeningModel openings = Models.get(NfsOpeningModel.class);
+        Row opening = openings.createEmptyRow();
+        opening.set(NfsOpeningModel.FOLDER_ID, folder.get(SharedFolderModel.ID));
+        opening.set(NfsOpeningModel.OPEN_TO, to);
+        opening.set(NfsOpeningModel.WRITES, writes);
+        openings.save(opening);
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(180))).as("opened by NFS to " + to).isTrue();
+        return opening;
     }
 
     /**

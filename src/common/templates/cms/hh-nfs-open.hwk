@@ -1,0 +1,66 @@
+{#- Open it by NFS (board FO183 screen 6): to which computers (every one on the server's local network, and the
+    addresses typed while their box is ticked), what they may, what that trusts in the words of what is chosen, and how
+    such a computer names the folder. The form's entries are NfsOpeningParts.OPEN's; the three it only shows
+    (folder_name, address, installs_on) post nothing. -#}
+{% tag HhNfsOpen {
+    public required form: FormState
+
+    /* The choice of what they may is published here by its cards (zf-choice-field). */
+    public state zenitforms.scope.values as chosen: Map<String, Object> = ZenitForms.newValueMap()
+
+    /* Whether the addresses typed are meant: an unticked box sends none of them. */
+    private these: Boolean = true
+
+    style {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-lg);
+
+        > .hh-nfs-open-who {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-sm);
+        }
+    }
+
+    template {
+        {% if form.formLevelViolations %}
+        <pl-alert variant="destructive" data-hh-nfs-open-refused>{% each form.formLevelViolations as violation %}<pl-alert-description>{{ violation.message }}</pl-alert-description>{% /each %}</pl-alert>
+        {% /if %}
+        <div class="hh-nfs-open-who" role="group" aria-label={% t("nfs_open_for", scope: "shared_folder") %}>
+            <pl-label>{{ t("nfs_open_for", scope: "shared_folder") }}</pl-label>
+            {% each form.entries as entry %}
+            {% match entry %}
+            {% when PlainState plain %}
+            {% if plain.name == "local_network" %}
+            <pl-field layout="inline">
+                <pl-checkbox name={% plain.path %} value="true" checked={% plain.value == true %} data-hh-nfs-open-local></pl-checkbox>
+                <pl-label>{{ plain.label }}</pl-label>
+            </pl-field>
+            {% else %}
+            <pl-field layout="inline">
+                <pl-checkbox bind:checked={% these %} data-hh-nfs-open-these></pl-checkbox>
+                <pl-label>{{ plain.label }}</pl-label>
+            </pl-field>
+            <pl-field attr:invalid={% plain.violations.size() > 0 %}>
+                <pl-input name={% plain.path %} value="{% plain.value ?? "" %}" placeholder={% plain.placeholder ?? "" %} ariaLabel={% plain.label %} disabled={% !these{:} %} data-hh-nfs-open-addresses></pl-input>
+                <pl-field-description>{{ t("nfs_open_addresses_how", scope: "shared_folder") }}</pl-field-description>
+                <zf-field-errors path={% plain.path %} violations={% plain.violations %}></zf-field-errors>
+            </pl-field>
+            {% /if %}
+            {% else %}
+            {% /match %}
+            {% /each %}
+        </div>
+        {% each form.entries as may %}
+        {% if may.name == "may" %}
+        {#- Its label is the placement's own word (OPEN_PLACED's entryLabel), drawn by the entry's template. -#}
+        {% render may.templateId var:entry=may %}
+        <pl-alert variant="warning" data-hh-nfs-open-trusts><pl-alert-title>{{ ZenitForms.liveText(chosen{:}, may.path, "") == "read" ? t("nfs_open_trusts_read", scope: "shared_folder") : t("nfs_open_trusts_write", scope: "shared_folder") }}</pl-alert-title></pl-alert>
+        {% /if %}
+        {% /each %}
+        {#- The facts the form only shows, in the order the placement gives them. -#}
+        <p data-hh-nfs-open-as>{% each form.entries as fact %}{% match fact %}{% when ComputedState said %}{% if said.name == "folder_name" %}{{ t("nfs_open_as", scope: "shared_folder", folder: said.computedValue) }} {% elseif said.name == "address" %}<span class="font-mono">{{ said.computedValue }}</span>. {% /if %}{% else %}{% /match %}{% /each %}{{ t("nfs_open_version", scope: "shared_folder") }}</p>
+        {% each form.entries as fact %}{% match fact %}{% when ComputedState said %}{% if said.name == "installs_on" and said.computedValue != null %}<p class="text-muted" data-hh-nfs-open-installs>{{ t("nfs_open_installs", scope: "shared_folder", server: said.computedValue) }}</p>{% /if %}{% else %}{% /match %}{% /each %}
+    }
+} %}

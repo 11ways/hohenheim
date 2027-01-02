@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.server.dns.DnsPeerMirrors;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.files.FilePasswords;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.files.NfsOpenings;
 import be.elevenways.hohenheim.server.files.ServedFolders;
 import be.elevenways.hohenheim.server.files.SiteStorageGuards;
 import be.elevenways.hohenheim.server.game.GameDomains;
@@ -140,6 +141,8 @@ public final class HohenheimWriteHooks implements ZenitModule {
         LocalNetworks.install();
         // A server serving its shared folders to computers follows its switch, its folders and its local network.
         ServedFolders.install();
+        // What of them is opened by NFS, and to which computers.
+        NfsOpenings.install();
         // Its accounts follow the file passwords minted and every change of who may open which folder.
         FilePasswords.install();
         // SFTP follows the local server's switch at once: its listener starts or stops, and the ban rule its port.

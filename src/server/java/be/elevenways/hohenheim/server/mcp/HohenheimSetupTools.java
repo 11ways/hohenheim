@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.cms.InstanceQuotaParts;
 import be.elevenways.hohenheim.server.cms.LocalNetworkParts;
 import be.elevenways.hohenheim.server.cms.NetworkMemberParts;
 import be.elevenways.hohenheim.server.cms.NetworkParts;
+import be.elevenways.hohenheim.server.cms.NfsOpeningParts;
 import be.elevenways.hohenheim.server.cms.OwnNetworkNameParts;
 import be.elevenways.hohenheim.server.cms.SharedFolderActions;
 import be.elevenways.hohenheim.server.cms.SharedFolderParts;
@@ -154,6 +155,12 @@ final class HohenheimSetupTools {
                 SharedFolderUseModel.CONTAINER_PATH.getInputName()), HohenheimTools.words("shared_folder_app_thing"))
             .route(SharedFolderUseParts.WRITES.change(), HohenheimMcpAnswers::changed)
             .build();
+        // A shared folder opened by NFS: made on the folder, closed by the delete tool, never changed.
+        McpHostTool nfsOpeningMake = McpCodeTool.builder("nfs_opening_make",
+                HohenheimTools.words("mcp_tool_nfs_opening_make"), HohenheimTools.writes())
+            .subject("folder", HohenheimTools.words("mcp_code_nfs_opening_make"))
+            .route(NfsOpeningParts.OPEN, HohenheimMcpAnswers::said)
+            .build();
         // A hook's URL is a credential: it waits on the app's Build hooks tab, never in the answer.
         McpHostTool buildHookSet = McpCodeTool.builder("build_hook_set",
                 HohenheimTools.words("mcp_tool_build_hook_set"), HohenheimTools.writes())
@@ -211,7 +218,7 @@ final class HohenheimSetupTools {
             .route(WatchedThingParts.CHANGE, HohenheimMcpAnswers::changed)
             .build();
         return List.of(templateVariableSet, templateDatabaseSet, templateVolumeSet, gameAddressSet, proxyBackendSet,
-            networkSet, networkAppSet, localNetworkSet, localNetworkNameSet, sharedFolderSet, sharedFolderAppSet,
+            networkSet, networkAppSet, localNetworkSet, localNetworkNameSet, sharedFolderSet, sharedFolderAppSet, nfsOpeningMake,
             buildHookSet, quotaSet, certificateSet, certificateSign, zoneImport, peerSet, watchSet, networkNameSet);
     }
 

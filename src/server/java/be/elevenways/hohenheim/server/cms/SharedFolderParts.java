@@ -149,7 +149,7 @@ public final class SharedFolderParts {
      * A read of shared folders, as each one's page says them: where it lives, for another machine's folder what the
      * minute's watch last found there (never a call to its server), the apps using it by code, where each finds it
      * and whether it writes, and for a folder of its server's own storage how it is opened from anywhere (FO183 screen
-     * 2: the address and the reader's sign-in in one line) and who may open it; the same few queries however many
+     * 2: the address and the reader's sign-in in one line), by which computers by NFS, and who may open it; the same few queries however many
      * folders are read. Where it lives and its apps are said to whoever manages its server alone: a person it is
      * shared with reads it too (TenantScopes.SHARED_FOLDERS).
      */
@@ -196,6 +196,8 @@ public final class SharedFolderParts {
         // reads them; a person it is shared with reads how he opens it and who may (FO183 screen 2), never another
         // app's code.
         boolean manages = HohenheimAccess.isAdmin(access);
+        String byNfsLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("nfs_read_label"));
+        Map<Integer, List<Microcopy>> byNfs = manages ? NfsOpeningParts.readWords(folders, servers) : Map.of();
         // (G1) Per app given a folder with writes, whether its RUNNING program changes all of it through the folder's
         // groups: the same few statements for every folder read, a running app's program read on its server.
         Map<Integer, Optional<Boolean>> byNameOf = new HashMap<>();
@@ -241,6 +243,9 @@ public final class SharedFolderParts {
                     said.add(new RecordReadLines.Line(anywhereLabel, access.text(way)));
                 }
                 said.addAll(smbLines(folder, servers, access));
+                for (Microcopy opened : byNfs.getOrDefault(folderId, List.of())) {
+                    said.add(new RecordReadLines.Line(byNfsLabel, access.text(opened)));
+                }
                 Set<String> opening = reaching.getOrDefault(folderId, Set.of());
                 said.addAll(signInLines(access, ownPasswords, opening));
                 said.add(new RecordReadLines.Line(mayOpenLabel, access.text(HohenheimMicrocopy.SHARED_FOLDER
@@ -720,7 +725,11 @@ public final class SharedFolderParts {
         Microcopy body = HohenheimMicrocopy.SHARED_FOLDER
             .of(shared.isEmpty() ? "sf_delete_confirm_named" : "sf_delete_confirm_shared")
             .withArg("name", String.valueOf((Object) folder.get(SharedFolderModel.NAME)));
-        return DeleteConfirmation.body(shared.isEmpty() ? body : body.withArg("people", shared));
+        Microcopy goes = shared.isEmpty() ? body : body.withArg("people", shared);
+        for (Microcopy who : NfsOpeningParts.openTo(folder.get(SharedFolderModel.ID))) {
+            goes = HohenheimMicrocopy.SHARED_FOLDER.of("nfs_delete_also").withArg("first", goes).withArg("who", who);
+        }
+        return DeleteConfirmation.body(goes);
     }
 
     /**

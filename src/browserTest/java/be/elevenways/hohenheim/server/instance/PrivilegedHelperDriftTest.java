@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.cms.ScreenShowsKinds;
 import be.elevenways.hohenheim.server.cms.ServerScreenPages;
+import be.elevenways.hohenheim.server.files.ServedNfs;
 import be.elevenways.hohenheim.server.files.ServedState;
 import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
@@ -125,7 +126,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("91 d7194e65768e94a02e0517e4f560b0759e75442ab401623cf26173aec142cb4b");
+            .isEqualTo("92 06f3a941d61ff7e72cc12027204dd7be7bfca0924166871d4c516456a83fde0e");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -535,7 +536,8 @@ class PrivilegedHelperDriftTest {
         assertThat(body).as("step 25: the account rule is ServedState's")
             .contains("\nSERVE_ACCOUNT_RULE='" + ServedState.ACCOUNT_RULE + "'\n")
             .as("step 25: the state is parsed and judged whole before it is written")
-            .contains("                serve_parse\n                serve_judge\n                serve_write\n")
+            .contains("                serve_parse\n                serve_judge\n                nfs_said=\"$(nfs_write"
+                + " 2>&1)\" && nfs_said=\"\" || nfs_said=\"${nfs_said:-nfsd was not set}\"\n                serve_write\n")
             .as("step 25: the NT hashes reach Samba through an import file, never an argument")
             .contains("pdbedit -i \"smbpasswd:$SERVE_IMPORT\"").doesNotContain("--set-nt-hash")
             .as("step 25: a served folder's group may carry files-serve's name for it")
@@ -782,7 +784,7 @@ class PrivilegedHelperDriftTest {
             .as("step 36: it says which groups every entry names")
             .contains("    print \"\\@\\@every \", join(',', @every), \"\\n\";\n");
         assertThat(script).as("step 36: the join hands an entry's ACL to the kernel")
-            .containsPattern("\nJOIN_OPTIONS=[^\n]*,posix_acl=true\n");
+            .containsPattern("\nJOIN_OPTIONS=[^\n]*,posix_acl=true,never-forget-nodes=true\n");
         assertThat(body.indexOf("system('setfacl', (length $off")).as("step 36: others lose write after the names")
             .isPositive().isLessThan(body.indexOf("chmod($e->{want}, $e->{fh})"));
 
@@ -1220,5 +1222,33 @@ class PrivilegedHelperDriftTest {
         }
         assertThat(script).as("step 60: kept from starting as it is installed")
             .contains("[ \"$PACKAGE_STEP\" = record ] && ! systemctl mask --quiet auditd.service audit-rules.service");
+
+        // 61. (2027-01-02) Helper 92: files-serve opens folders by NFS too. Every computer's file lands as the served
+        //     files' account in the folder's group, over NFS 4.2 alone, whose default access is the server's to apply;
+        //     its server is kept from starting as it is installed, and every line it takes and prints is one
+        //     ServedState writes and reads.
+        assertThat(List.of(PrivilegedHelper.NFS_SINCE, PrivilegedHelper.Verb.FILES_SERVE.since())).as("step 61: asked"
+            + " of no server that opens nothing by NFS").containsExactly(92, 46);
+        String nfs = body.substring(body.indexOf("\n# --- a server opening its shared folders by NFS"),
+            body.indexOf("\n# A storage root in a loop file"));
+        assertThat(nfs).as("step 61: nobody lands as another").contains("($entry,sync,no_subtree_check,all_squash,"
+                + "anonuid=$FILES_UID,anongid=$group,sec=sys,fsid=$fsid)")
+            .as("step 61: NFS 4.2 alone").contains("'vers2=n' 'vers3=n' 'vers4=y' 'vers4.0=n' 'vers4.1=n' \\\n"
+                + "        'vers4.2=y'").doesNotContain("no_root_squash", "chmod", "777");
+        ServedNfs.Export film = new ServedNfs.Export("Films", "/srv/a/shared/Films", 8001,
+            ServedNfs.fsidOf("/srv/a/shared/Films"), new TreeSet<>(), new TreeSet<>(Set.of("10.0.0.9")));
+        ServedState opened = ServedState.NOTHING.with(new ServedNfs(2049, List.of("10.0.0.2"), List.of(film)));
+        for (String line : opened.text().split("\n")) {
+            assertThat(body).as("step 61: the helper takes '" + line + "'").contains("\n            "
+                + line.split(" ")[0] + ")\n");
+        }
+        assertThat(ServedState.read("nfsd running\nnfs 2049\nnfs-address 10.0.0.2\nexport Films /srv/a/shared/Films 8001 "
+                + film.fsid() + " - 10.0.0.9\n").nfs()).as("step 61: and what it prints is read as the same")
+            .isEqualTo(opened.nfs());
+        for (String fact : List.of("nfsd running", "nfs %s", "nfs-address %s", "nfs-foreign %s", "nfs-client %s",
+                "forgets %s", "\"export\", name, path, groups[path], ids[path],")) {
+            assertThat(nfs).as("step 61: it prints " + fact).contains(fact);
+        }
+        assertThat(script).as("step 61: kept from starting as it is installed").contains("! nfs_install_closed; then\n");
     }
 }

@@ -72,7 +72,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "git_connection_set", "history", "hostname_set", "image_cleanup", "linked_server_people_set", "list", "local_network_name_set",
         "local_network_set",
         "local_network_set_name_server", "logs", "mail_way_move", "mail_way_set", "network_app_set", "network_name_set",
-        "network_set",
+        "network_set", "nfs_opening_make",
         "notification_channel_set", "notification_mark_read",
         "path_redirect_set", "person_reset", "person_set", "power", "preview_run", "project_address_set",
         "project_allowance_set", "project_look_set", "project_person_set", "project_set", "protected_path_set",

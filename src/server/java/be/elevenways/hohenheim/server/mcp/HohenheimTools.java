@@ -39,6 +39,7 @@ import be.elevenways.hohenheim.server.cms.KindSettingsWrites;
 import be.elevenways.hohenheim.server.cms.HostParts;
 import be.elevenways.hohenheim.server.cms.InstanceTemplateParts;
 import be.elevenways.hohenheim.server.cms.NetworkParts;
+import be.elevenways.hohenheim.server.cms.NfsOpeningParts;
 import be.elevenways.hohenheim.server.cms.SharedFolderParts;
 import be.elevenways.hohenheim.server.cms.SharedFolderUseParts;
 import be.elevenways.hohenheim.server.cms.MailWayParts;
@@ -204,6 +205,7 @@ public final class HohenheimTools extends McpToolCollection {
             .route(NetworkParts.DELETE, null)
             .route(SharedFolderParts.DELETE, null)
             .route(SharedFolderUseParts.DELETE, null)
+            .route(NfsOpeningParts.DELETE, null)
             .route(SandboxParts.DESTROY, null);
         // zenit-auth's people and roles are deleted here too, by their own operations, and the caller's own API keys
         // revoked.

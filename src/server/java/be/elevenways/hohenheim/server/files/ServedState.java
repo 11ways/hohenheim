@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
@@ -16,7 +17,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * THE serving state of one server: what it serves its computers over SMB, computed whole from Hohenheim's records
+ * THE serving state of one server: what it serves its computers over SMB and NFS, computed whole from Hohenheim's records
  * (ServedFolders) and written whole by the privileged helper's {@code files-serve} arm, which also prints it back.
  *
  * AIDEV-NOTE: Samba's bind addresses and the firewall's server door are both read from the one value, so they cannot
@@ -37,12 +38,14 @@ import java.util.stream.Collectors;
  * @param vpn       the VPN's devices the door lets reach {@link #port} too, by the machine's own VPN client's
  *                  interface and range; null where the machine routes its local network into no VPN, and in a read
  *                  state (the door is the firewall's, never the helper's files-serve)
+ * @param nfs       what of the same folders is opened by NFS
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record ServedState(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<String> ranges,
                           @NonNull List<Share> shares, @NonNull List<Account> accounts,
-                          @NonNull List<String> foreign, WorkloadNetworkPolicy.@Nullable Through vpn) {
+                          @NonNull List<String> foreign, WorkloadNetworkPolicy.@Nullable Through vpn,
+                          @NonNull ServedNfs nfs) {
 
     /** What an account may be called, as the helper's {@code SERVE_ACCOUNT_RULE} takes it: a Unix account's name. */
     public static final String ACCOUNT_RULE = "^[a-z][a-z0-9_-]{0,30}$";
@@ -65,28 +68,38 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
         foreign = List.copyOf(foreign);
     }
 
-    /** A state as computed without the VPN, or as in force with nothing foreign. */
+    /** A state as computed without the VPN and NFS, or as in force with nothing foreign. */
     public ServedState(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<String> ranges,
                        @NonNull List<Share> shares, @NonNull List<Account> accounts) {
-        this(port, addresses, ranges, shares, accounts, List.of(), null);
+        this(port, addresses, ranges, shares, accounts, List.of(), null, ServedNfs.NONE);
     }
 
-    /** A state as a read finds it in force. */
+    /** A state as a read finds it in force, nothing of it opened by NFS. */
     public ServedState(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<String> ranges,
                        @NonNull List<Share> shares, @NonNull List<Account> accounts, @NonNull List<String> foreign) {
-        this(port, addresses, ranges, shares, accounts, foreign, null);
+        this(port, addresses, ranges, shares, accounts, foreign, null, ServedNfs.NONE);
+    }
+
+    /** @return this state with {@code nfs} opened by NFS */
+    public @NonNull ServedState with(@NonNull ServedNfs nfs) {
+        return new ServedState(this.port, this.addresses, this.ranges, this.shares, this.accounts, this.foreign,
+            this.vpn, nfs);
     }
 
     /** @return the server door's rules for this state, none for a state serving nothing */
     public @NonNull List<String> doorRules() {
-        return this.port == null ? List.of() : WorkloadNetworkPolicy.serverDoorRules(this.port, this.ranges,
-            this.vpn == null ? List.of() : List.of(this.vpn));
+        List<String> rules = new ArrayList<>();
+        if (this.port != null) {
+            rules.addAll(WorkloadNetworkPolicy.serverDoorRules(this.port, this.ranges,
+                this.vpn == null ? List.of() : List.of(this.vpn)));
+        }
+        rules.addAll(this.nfs.doorRules());
+        return List.copyOf(rules);
     }
 
-    /** @return this state as Samba takes it: without {@link #vpn}, which only the door reads */
+    /** @return this state as Samba takes it: without {@link #vpn}, which only the door reads, and {@link #nfs} */
     public @NonNull ServedState forSamba() {
-        return this.vpn == null ? this : new ServedState(this.port, this.addresses, this.ranges, this.shares,
-            this.accounts, this.foreign, null);
+        return new ServedState(this.port, this.addresses, this.ranges, this.shares, this.accounts, this.foreign);
     }
 
     /**
@@ -143,6 +156,11 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
         return !this.shares.isEmpty();
     }
 
+    /** @return whether a program of it answers computers, over SMB or NFS: what its door stands in front of */
+    public boolean answers() {
+        return this.serves() || this.nfs.port() != null;
+    }
+
     /** @return the share named so, null for none */
     public @Nullable Share share(@NonNull String name) {
         for (Share share : this.shares) {
@@ -154,9 +172,9 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
     }
 
     /**
-     * @return whether what a server's read says is in force serves exactly this: the port, the addresses, every share
-     *         with its folder, group and accounts, every account with its groups, and nothing foreign beside them;
-     *         numbers and hashes, which a read and a computed state each lack, are not compared
+     * @return whether what a server's read says is in force serves exactly this over SMB: the port, the addresses,
+     *         every share with its folder, group and accounts, every account with its groups, and nothing foreign
+     *         beside them; numbers and hashes, which a read and a computed state each lack, are not compared
      */
     public boolean inForce(@NonNull ServedState read) {
         return Objects.equals(this.port, read.port) && Set.copyOf(this.addresses).equals(Set.copyOf(read.addresses))
@@ -193,7 +211,9 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
         if (this.port != null) {
             text.append("port ").append(this.port).append('\n');
         }
-        for (String address : this.addresses) {
+        Set<String> answering = new LinkedHashSet<>(this.addresses);
+        answering.addAll(this.nfs.addresses());
+        for (String address : answering) {
             text.append("address ").append(address).append('\n');
         }
         for (Account account : this.accounts) {
@@ -206,13 +226,20 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
                 .append(share.group()).append(' ').append(names(share.readers())).append(' ')
                 .append(names(share.writers())).append('\n');
         }
+        if (this.nfs.port() != null) {
+            text.append("nfs ").append(this.nfs.port()).append('\n');
+        }
+        for (ServedNfs.Export export : this.nfs.exports()) {
+            text.append("export ").append(export.name()).append(' ').append(export.fsid()).append(' ')
+                .append(names(export.reads())).append(' ').append(names(export.writes())).append('\n');
+        }
         return text.toString();
     }
 
     /**
      * @return what a helper's {@code files-serve read} printed: a share only while smbd runs, an account without its
-     *         hash, and what it names foreign whether smbd runs or not; lines it does not know (a refusal merged in)
-     *         are skipped
+     *         hash, and what it names foreign whether smbd runs or not; what it opens by NFS only while nfsd runs;
+     *         lines it does not know (a refusal merged in) are skipped
      */
     public static @NonNull ServedState read(@NonNull String text) {
         boolean running = false;
@@ -221,6 +248,13 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
         List<Share> shares = new ArrayList<>();
         List<Account> accounts = new ArrayList<>();
         List<String> foreign = new ArrayList<>();
+        boolean nfsd = false;
+        Integer nfsPort = null;
+        List<String> nfsAddresses = new ArrayList<>();
+        List<ServedNfs.Export> exports = new ArrayList<>();
+        List<String> nfsForeign = new ArrayList<>();
+        List<ServedNfs.Client> clients = new ArrayList<>();
+        Set<String> forgets = new LinkedHashSet<>();
         for (String line : text.split("\n")) {
             String[] words = line.trim().split("\\s+");
             switch (words[0]) {
@@ -249,13 +283,45 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
                         foreign.add(line.trim().substring("foreign".length()).trim());
                     }
                 }
+                case "nfsd" -> nfsd = words.length == 2 && "running".equals(words[1]);
+                case "nfs" -> nfsPort = words.length == 2 && words[1].matches("\\d{1,5}") ? Integer.valueOf(words[1])
+                    : null;
+                case "nfs-address" -> {
+                    if (words.length == 2) {
+                        nfsAddresses.add(words[1]);
+                    }
+                }
+                case "export" -> {
+                    if (words.length == 7 && words[3].matches("-|\\d{1,10}")) {
+                        exports.add(new ServedNfs.Export(words[1], words[2], "-".equals(words[3]) ? -1
+                            : Integer.parseInt(words[3]), words[4], new TreeSet<>(namesOf(words[5])),
+                            new TreeSet<>(namesOf(words[6]))));
+                    }
+                }
+                case "nfs-foreign" -> {
+                    if (words.length > 1) {
+                        nfsForeign.add(line.trim().substring("nfs-foreign".length()).trim());
+                    }
+                }
+                case "nfs-client" -> {
+                    if (words.length == 5 && words[2].matches("\\d{1,12}")) {
+                        clients.add(new ServedNfs.Client(words[1], Instant.ofEpochSecond(Long.parseLong(words[2])),
+                            "-".equals(words[3]) ? null : words[3], namesOf(words[4])));
+                    }
+                }
+                case "forgets" -> {
+                    if (words.length == 2) {
+                        forgets.add(words[1]);
+                    }
+                }
                 default -> {
                     // another line of the helper's, or its refusal merged in: no fact of the state
                 }
             }
         }
-        return running && !shares.isEmpty() ? new ServedState(port, addresses, List.of(), shares, accounts, foreign)
-            : new ServedState(null, List.of(), List.of(), List.of(), accounts, foreign);
+        ServedNfs nfs = new ServedNfs(nfsd ? nfsPort : null, nfsAddresses, exports, nfsForeign, clients, forgets);
+        return (running && !shares.isEmpty() ? new ServedState(port, addresses, List.of(), shares, accounts, foreign)
+            : new ServedState(null, List.of(), List.of(), List.of(), accounts, foreign)).with(nfs);
     }
 
     private static @NonNull String names(@NonNull Set<String> names) {
