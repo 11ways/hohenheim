@@ -262,6 +262,18 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
                 .as("step 4: renamed").isFalse();
             assertThat(hub.hits("/zn/comms/hub/status")).as("step 4: not tried again").isEqualTo(tried);
 
+            // 4b. A test mail goes by the way it names alone, as the sender asked for, and a refusal is told in the hub's words.
+            assertThat(admin.call("test", Map.of("code", second, "to", "ops@example.test", "sender",
+                "abuse@example.test")).text()).as("step 4b: taken by the mail server").contains("handed off");
+            assertThat(catcher.mails().getLast().header("From")).as("step 4b: as asked").isEqualTo("abuse@example.test");
+            hub.serve("/zn/comms/hub/send", new StubHost.Answer(400, "application/json",
+                "{\"error\":{\"type\":\"invalid_request\",\"message\":\"This project sends as hh@example.test\"}}"
+                    .getBytes(UTF_8), Map.of()));
+            String told = admin.call("test", Map.of("code", first, "to", "ops@example.test")).text();
+            assertThat(told).as("step 4b: and the hub says why not").contains("not sent")
+                .contains("This project sends as hh@example.test").doesNotContain(token);
+            hub.serve("/zn/comms/hub/send", StubHost.Answer.ok("application/json", "{\"transaction_id\":\"ctx_1\"}"));
+
             // 5. A mail leaves by the hub; away, by the mail server, and says so; back, by the hub again. The ways are
             //    read from what is stored, by an outbox made anew as a restart makes it.
             assertThat(sentBy("one-" + tag)).as("step 5: by the first").isEqualTo("Hub " + tag);
@@ -269,7 +281,7 @@ class HohenheimSpamNotificationToolsTest extends HohenheimHttpTestBase {
             Deliveries.install(DeliveryOutbox.fromSettings());
             assertThat(sentBy("two-" + tag)).as("step 5: by the second while the first is away")
                 .isEqualTo("Own server " + tag);
-            assertThat(catcher.mails()).as("step 5: the mail server took one").hasSize(1);
+            assertThat(catcher.mails()).as("step 5: the mail server took one more").hasSize(2);
             hub.serve("/zn/comms/hub/send", StubHost.Answer.ok("application/json", "{\"transaction_id\":\"ctx_2\"}"));
             assertThat(sentBy("three-" + tag)).as("step 5: the first is tried again").isEqualTo("Hub " + tag);
 

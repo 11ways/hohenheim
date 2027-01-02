@@ -67,6 +67,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpToolCollection;
 import be.elevenways.zenit.auth.server.mcp.AccountTools;
 import be.elevenways.zenit.auth.server.mcp.AuthTools;
 import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.delivery.server.cms.MailWayResource;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
@@ -289,6 +290,7 @@ public final class HohenheimTools extends McpToolCollection {
             .route(BackupTargetParts.TEST, HohenheimMcpAnswers::tested)
             .route(HostParts.PROBE, HohenheimMcpAnswers::said)
             .route(NotificationChannelParts.TEST, HohenheimMcpAnswers::delivered)
+            .route(MailWayResource.TEST, HohenheimMcpAnswers::delivered)
             .route(GitProviderOperations.TEST_CONNECTION, HohenheimMcpAnswers::connection)
             .route(StackOperations.REFRESH, HohenheimMcpAnswers::output)
             .route(SiteOperations.TEST_APP_ADDRESS, HohenheimMcpAnswers::said)
