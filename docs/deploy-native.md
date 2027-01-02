@@ -553,7 +553,9 @@ For a machine that cannot open a network folder with a name and a password. Off 
   computer, the narrower one counts.
 - **Who owns what it makes.** Every computer writes as `hohenheim-files` in the folder's own group, whoever it says it is, so an app
   that writes the folder can change its files and it can change the app's. A program that gives its own file a mode (`cp -p`,
-  `rsync -a`, `mktemp` and then `mv`) keeps that mode until the folder's keeping puts it right, within the hour, as it does for an app.
+  `rsync -a`, `mktemp` and then `mv`) keeps that mode until the folder's keeping puts it right, within the hour, as it does for an app. The
+  first opening that may write has the whole folder walked once, a minute later: what was in it before gets the folder's access, and
+  every folder in it passes that on to what is made there.
 - **NFS 4.2 alone.** Older versions leave the access of a new file to the computer's own umask, so they get no answer. A media player
   whose NFS is version 3 or 4.0 (Kodi's built-in one) cannot open a folder this way; mount it in its operating system, or use SMB.
 - **What the helper writes**: `/etc/nfs.conf.d/hohenheim-nfsd.conf`, `/etc/exports.d/hohenheim.exports` and
@@ -562,6 +564,8 @@ For a machine that cannot open a network folder with a name and a password. Off 
 - **A pool of drives**: closing it takes its folders away first, and a computer hears that its folder is away instead of waiting; once
   it is open again the computer's mount works as it stands. A pool joined by an older helper keeps what computers hold only from the
   next time it is opened (or the server restarts); the folder's page says so until then.
+- Unmount a folder on the computer before its opening is closed: afterwards it gets no answer any more, so whatever it does there
+  waits, unmounting it too.
 - A computer that is switched off while it holds a file can keep the first program that writes that file waiting once, 90 seconds at
   most: the kernel gives it that long to come back.
 

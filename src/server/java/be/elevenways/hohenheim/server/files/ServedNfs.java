@@ -31,14 +31,17 @@ import java.util.UUID;
  * @param clients   the computers a read found connected; none in a computed state
  * @param forgets   the folders a read found on a pool's join that forgets what computers hold of it, as one mounted
  *                  by a helper before 92 does; none in a computed state
+ * @param away      the addresses and blocks that openings of folders on a closed pool name, which the door lets in as
+ *                  before: nfsd tells them that the folder is away, where a closed door would have them wait
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record ServedNfs(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<Export> exports,
-                        @NonNull List<String> foreign, @NonNull List<Client> clients, @NonNull Set<String> forgets) {
+                        @NonNull List<String> foreign, @NonNull List<Client> clients, @NonNull Set<String> forgets,
+                        @NonNull Set<String> away) {
 
     /** A server opening nothing by NFS. */
-    public static final ServedNfs NONE = new ServedNfs(null, List.of(), List.of(), List.of(), List.of(), Set.of());
+    public static final ServedNfs NONE = new ServedNfs(null, List.of(), List.of());
 
     public ServedNfs {
         addresses = List.copyOf(addresses);
@@ -46,11 +49,23 @@ public record ServedNfs(@Nullable Integer port, @NonNull List<String> addresses,
         foreign = List.copyOf(foreign);
         clients = List.copyOf(clients);
         forgets = Set.copyOf(forgets);
+        away = Set.copyOf(away);
     }
 
     /** What a server opens, as computed. */
     public ServedNfs(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<Export> exports) {
         this(port, addresses, exports, List.of(), List.of(), Set.of());
+    }
+
+    /** What a server's read says is in force. */
+    public ServedNfs(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<Export> exports,
+                     @NonNull List<String> foreign, @NonNull List<Client> clients, @NonNull Set<String> forgets) {
+        this(port, addresses, exports, foreign, clients, forgets, Set.of());
+    }
+
+    /** @return this with {@link #away} */
+    @NonNull ServedNfs withAway(@NonNull Set<String> ranges) {
+        return new ServedNfs(this.port, this.addresses, this.exports, this.foreign, this.clients, this.forgets, ranges);
     }
 
     /**
@@ -106,12 +121,15 @@ public record ServedNfs(@Nullable Integer port, @NonNull List<String> addresses,
         return null;
     }
 
-    /** @return the server door's rules for it: its port from every address an export names, dropped from elsewhere */
+    /**
+     * @return the server door's rules for it: its port from every address an export names and from those of
+     *         {@link #away}, dropped from elsewhere
+     */
     public @NonNull List<String> doorRules() {
         if (this.port == null) {
             return List.of();
         }
-        SortedSet<String> named = new TreeSet<>();
+        SortedSet<String> named = new TreeSet<>(this.away);
         for (Export export : this.exports) {
             named.addAll(export.reads());
             named.addAll(export.writes());

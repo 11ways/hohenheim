@@ -2956,8 +2956,9 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             //    nothing, so a computer hears it is away; open again, it is as it was, under the same number.
             DiskPoolUnmountHook.runBefore(host, host, place.substring(0, place.lastIndexOf("/shared/")));
             assertThat(serving.written).as("step 9: withdrawn").last().isEqualTo("address 192.168.179.10\nnfs 2049\n");
-            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 9: no computer let in")
-                .isEqualTo(List.of("tcp dport 2049 drop"));
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 9: the computer is let in as before, to"
+                + " hear it, and nobody over SMB").isEqualTo(List.of("ip saddr 192.168.179.13 tcp dport 2049 accept",
+                    "tcp dport 2049 drop"));
             DiskPoolUnmountHook.runAfterMount(host, host, place.substring(0, place.lastIndexOf("/shared/")));
             assertThat(serving.written).as("step 9: as it was").last()
                 .isEqualTo(share + export + "- 192.168.179.13\n");

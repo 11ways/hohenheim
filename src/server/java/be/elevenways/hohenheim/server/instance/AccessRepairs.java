@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.files.NfsOpenings;
 import be.elevenways.hohenheim.server.host.AccessWalk;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -542,23 +543,32 @@ public final class AccessRepairs {
      * @param workload the app's own record, or its release's
      */
     static void appStarted(@NonNull Row workload) {
-        Duration wait = settlesIn;
-        if (wait == null) {
+        if (settlesIn == null) {
             return;
         }
         for (Row use : Models.get(SharedFolderUseModel.class).findOfApp(ApplicationReleases.linkOwnerOf(workload))) {
-            Integer folderId = use.get(SharedFolderUseModel.FOLDER_ID);
-            if (!Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES)) || !LOOKING.add(folderId)) {
-                continue;
+            if (Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES))) {
+                writerCame(use.get(SharedFolderUseModel.FOLDER_ID));
             }
-            Datasource datasource = Db.currentOrDefault();
-            try {
-                LOOKS.get().schedule(() -> ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.FOLDER_ACCESS,
-                    () -> HandlerSupport.inScope(datasource, () -> settled(folderId))), wait.toMillis());
-            } catch (IllegalStateException stopped) {
-                // The runtime stops: the keeping at the next start looks.
-                LOOKING.remove(folderId);
-            }
+        }
+    }
+
+    /**
+     * Has a folder looked at once its new writer settled ({@link #appStarted}), a computer it was just opened to by NFS
+     * too: what was in it before has to give the folder's access to what that writer makes.
+     */
+    public static void writerCame(int folderId) {
+        Duration wait = settlesIn;
+        if (wait == null || !LOOKING.add(folderId)) {
+            return;
+        }
+        Datasource datasource = Db.currentOrDefault();
+        try {
+            LOOKS.get().schedule(() -> ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.FOLDER_ACCESS,
+                () -> HandlerSupport.inScope(datasource, () -> settled(folderId))), wait.toMillis());
+        } catch (IllegalStateException stopped) {
+            // The runtime stops: the keeping at the next start looks.
+            LOOKING.remove(folderId);
         }
     }
 
@@ -608,7 +618,7 @@ public final class AccessRepairs {
             FolderStanding standing = standingOf(folder).read(apps);
             FolderNames wanted = standing.wanted(FolderReach.groupsOf(folder));
             boolean keeps = !Boolean.FALSE.equals(folder.get(SharedFolderModel.KEEPS_ACCESS));
-            boolean writes = apps.stream().anyMatch(app -> app.program() != null);
+            boolean writes = apps.stream().anyMatch(app -> app.program() != null) || NfsOpenings.writtenBy(folderId);
             boolean owes = standing.owes(wanted, writes, Now.instant());
             standing = standing.owed(!owes ? null : standing.owedSince() != null ? standing.owedSince()
                 : Now.instant());

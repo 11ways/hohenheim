@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.ports.PortFrom;
 import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
@@ -28,6 +29,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -67,6 +69,9 @@ public final class NfsOpenings {
             Row folder = opening == null ? null : folderOf(opening);
             if (folder != null) {
                 ServedFolders.openedByNfs(folder.get(SharedFolderModel.SERVER_ID));
+                if (Boolean.TRUE.equals(opening.get(NfsOpeningModel.WRITES))) {
+                    AccessRepairs.writerCame(folder.get(SharedFolderModel.ID));
+                }
             }
         });
         NfsOpeningModel.SCHEMA.addBeforeRemoveHook(context -> {
@@ -192,6 +197,16 @@ public final class NfsOpenings {
         return ranges;
     }
 
+    /**
+     * @return whether a computer may write the folder by NFS: as with an app that writes in it, every folder in it must
+     *         then give its access to what is made there (AccessRepairs), for NFS, unlike SMB, leaves a new file what
+     *         the folder round it and the computer's umask make of it
+     */
+    public static boolean writtenBy(int folderId) {
+        return Models.get(NfsOpeningModel.class).findOf(List.of(folderId)).stream()
+            .anyMatch(opening -> Boolean.TRUE.equals(opening.get(NfsOpeningModel.WRITES)));
+    }
+
     /** @return whether any shared folder of the server is opened by NFS while it serves its folders */
     public static boolean opensAny(@NonNull Row server) {
         if (!Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS))) {
@@ -225,9 +240,14 @@ public final class NfsOpenings {
             return ServedNfs.NONE;
         }
         List<ServedNfs.Export> exports = new ArrayList<>();
+        Set<String> away = new TreeSet<>();
         given.forEach((folderId, ranges) -> {
             ServedState.Share share = shares.get(folderId);
-            if (share == null || ranges.isEmpty()) {
+            if (share == null) {
+                away.addAll(ranges.keySet());
+                return;
+            }
+            if (ranges.isEmpty()) {
                 return;
             }
             TreeSet<String> reads = new TreeSet<>();
@@ -236,6 +256,6 @@ public final class NfsOpenings {
             exports.add(new ServedNfs.Export(share.name(), share.path(), share.group(), ServedNfs.fsidOf(share.path()),
                 reads, writes));
         });
-        return new ServedNfs(RemoteFolderKinds.NFS.servedPort(), List.of(address), exports);
+        return new ServedNfs(RemoteFolderKinds.NFS.servedPort(), List.of(address), exports).withAway(away);
     }
 }

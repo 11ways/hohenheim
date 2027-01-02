@@ -830,8 +830,18 @@ public final class ServedFolders {
             }
         }
         // nfsd goes on answering for what was opened, so a computer hears that its folder is away.
-        ServedNfs nfs = new ServedNfs(state.nfs().port(), state.nfs().addresses(), state.nfs().exports().stream()
-            .filter(export -> shares.stream().anyMatch(share -> share.name().equals(export.name()))).toList());
+        ServedNfs was = state.nfs();
+        Set<String> away = new HashSet<>(was.away());
+        List<ServedNfs.Export> open = new ArrayList<>();
+        for (ServedNfs.Export export : was.exports()) {
+            if (shares.stream().anyMatch(share -> share.name().equals(export.name()))) {
+                open.add(export);
+            } else {
+                away.addAll(export.reads());
+                away.addAll(export.writes());
+            }
+        }
+        ServedNfs nfs = new ServedNfs(was.port(), was.addresses(), open).withAway(away);
         if (shares.isEmpty()) {
             return ServedState.NOTHING.with(nfs);
         }
