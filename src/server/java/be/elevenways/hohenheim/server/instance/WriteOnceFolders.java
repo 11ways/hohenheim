@@ -184,7 +184,13 @@ public final class WriteOnceFolders {
     public static @NonNull List<Microcopy> heldWords(@NonNull Row backup) {
         List<Microcopy> said = new ArrayList<>();
         for (Map<String, Object> folder : InstanceBackupModel.writeOnceOf(backup)) {
-            if (!(folder.get("files") instanceof Number files) || !(folder.get("sent") instanceof Number sent)) continue;
+            if (!(folder.get("files") instanceof Number files)) continue;
+            if (!(folder.get("sent") instanceof Number sent)) {
+                // One found in its storage (FoundBackups): what it sent is written down nowhere.
+                said.add(HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_write_once_found")
+                    .withArg("name", String.valueOf(folder.get("name"))).withArg("files", files));
+                continue;
+            }
             // Nothing to compare with, or it could not be read: not said to be none.
             boolean compared = folder.get("gone") instanceof Number && folder.get("changed") instanceof Number;
             Microcopy words = HohenheimMicrocopy.INSTANCE_BACKUP.of(compared ? "backup_write_once"

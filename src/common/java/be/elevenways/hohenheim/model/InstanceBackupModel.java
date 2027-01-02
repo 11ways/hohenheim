@@ -243,6 +243,11 @@ public class InstanceBackupModel extends Model {
         return folders;
     }
 
+    /** @return the names of the folders of {@link #writeOnceOf}, which a restore brings back beside its host volumes */
+    public static @NonNull List<String> writeOnceNamesOf(@NonNull Row backup) {
+        return writeOnceOf(backup).stream().map(folder -> String.valueOf(folder.get("name"))).toList();
+    }
+
     /**
      * The summary key naming the managed databases the app used when the backup was taken, each with the facts that
      * name it without a secret ({@link UsedDatabase}); absent in a backup of an older build, whose databases are not

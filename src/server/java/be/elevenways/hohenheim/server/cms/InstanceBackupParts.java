@@ -228,9 +228,9 @@ public final class InstanceBackupParts {
     }
 
     /**
-     * The contents card (its data disks, its host volumes), null for a backup that carries nothing beside the instance
-     * itself. A card of its own, so it sits in the overview's column the way the fields card does, never as a bare
-     * fact list under it.
+     * The contents card (its data disks, its host volumes, its folders whose files never change), null for a backup
+     * that carries nothing beside the instance itself. A card of its own, so it sits in the overview's column the way
+     * the fields card does, never as a bare fact list under it.
      */
     private static @Nullable WidgetInstance contents(@NonNull Row backup, @NonNull Conduit conduit) {
         List<WidgetFact> facts = new ArrayList<>();

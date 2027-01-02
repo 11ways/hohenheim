@@ -1927,6 +1927,7 @@ public final class InstanceBackups {
                 kind == null ? HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", kindId)
                     : destinationRefusal(serverId, kind, Map.of(), installMedia,
                         !InstanceBackupModel.hostVolumesOf(backup).isEmpty()
+                            || !InstanceBackupModel.writeOnceOf(backup).isEmpty()
                             || !InstanceBackupModel.notKeptOf(backup).isEmpty()
                             || summary.get("volume_count") instanceof Number count && count.intValue() > 0)));
         }
@@ -2932,7 +2933,8 @@ public final class InstanceBackups {
         String kindId = Texts.stringOrNull(summary.get("kind"));
         return kindId != null && InstanceKinds.getHandler(kindId) != null
             && (!InstanceKinds.isReleaseManaged(kindId) || !InstanceBackupModel.foldersOf(backup).isEmpty()
-                || !InstanceBackupModel.hostVolumesOf(backup).isEmpty());
+                || !InstanceBackupModel.hostVolumesOf(backup).isEmpty()
+                || !InstanceBackupModel.writeOnceOf(backup).isEmpty());
     }
 
     /** @return the words naming the folders a backup carries that a restore as a new app does not make, null for none */
@@ -3067,6 +3069,9 @@ public final class InstanceBackups {
      * What a restore in place of an application's backup carrying its kept folders, or of a backup of an app's Docker
      * volumes, puts back and what it does not, said before the choice: its confirmation's body and the backup's read.
      *
+     * AIDEV-NOTE: a folder whose files never change is only added to (WriteOnceFolders.Held.putBack), while the app runs:
+     * it is said apart from the folders swapped, whose present files are kept as a snapshot first.
+     *
      * @return null for a backup of another kind, or one of an application carrying no kept folder it lays in place
      */
     public static @Nullable Microcopy restoreInPlaceWords(@NonNull Row backup) {
@@ -3079,17 +3084,24 @@ public final class InstanceBackups {
             return HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_volumes")
                 .withArg("name", String.valueOf(summary.get("name"))).withArg("at", InstanceBackupModel.title(backup));
         }
-        if (kindId == null || !InstanceKinds.isReleaseManaged(kindId) || kept.isEmpty() || sourceId == null) {
+        List<String> neverChanging = InstanceBackupModel.writeOnceNamesOf(backup);
+        if (kindId == null || !InstanceKinds.isReleaseManaged(kindId) || kept.isEmpty() && neverChanging.isEmpty()
+                || sourceId == null) {
             return null;
         }
         List<String> owned = InstanceBackupModel.foldersOf(backup);
         List<Microcopy> each = ApplicationFolderRestore.databaseWords(sourceId,
             backup.get(InstanceBackupModel.STARTED_AT));
-        return HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_app")
+        return HohenheimMicrocopy.INSTANCE_BACKUP.of(kept.isEmpty() ? "restore_in_place_app_added_to"
+                : "restore_in_place_app")
+            .withArg("never_changing", neverChanging.isEmpty() ? Microcopy.literal("")
+                : HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_never_changing")
+                    .withArg("folders", String.join(", ", neverChanging)))
             .withArg("name", String.valueOf(summary.get("name"))).withArg("kept", String.join(", ", kept))
             .withArg("at", InstanceBackupModel.title(backup))
             .withArg("shared", owned.isEmpty() ? Microcopy.literal("")
-                : HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_app_shared")
+                : HohenheimMicrocopy.INSTANCE_BACKUP.of(kept.isEmpty() ? "restore_in_place_owned_alone"
+                    : "restore_in_place_app_shared")
                     .withArg("folders", String.join(", ", owned)))
             .withArg("not_kept", ApplicationFolderRestore.listOrNone(InstanceBackupModel.notKeptOf(backup)))
             .withArg("databases", each.isEmpty() ? HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restore_no_database")
@@ -3098,11 +3110,12 @@ public final class InstanceBackups {
     }
 
     /**
-     * @return the kept folders a backup carries, by name; a backup of an older build, which names none in its
+     * @return the kept folders a backup carries, by name, those whose files never change last; a backup of an older build, which names none in its
      *         summary, by their number
      */
     private static @NonNull Microcopy keptWords(@NonNull Row backup, @NonNull Map<String, Object> summary) {
-        List<String> kept = InstanceBackupModel.hostVolumesOf(backup);
+        List<String> kept = new ArrayList<>(InstanceBackupModel.hostVolumesOf(backup));
+        kept.addAll(InstanceBackupModel.writeOnceNamesOf(backup));
         if (!kept.isEmpty()) {
             return Microcopy.literal(String.join(", ", kept));
         }

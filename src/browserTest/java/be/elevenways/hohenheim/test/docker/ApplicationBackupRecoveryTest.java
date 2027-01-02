@@ -29,6 +29,7 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
@@ -75,6 +76,7 @@ import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.server.backup.FoundBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
@@ -86,6 +88,7 @@ import be.elevenways.hohenheim.server.instance.RuntimeImageSeeder;
 import be.elevenways.hohenheim.server.instance.RuntimeImages;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.WorkspaceUids;
+import be.elevenways.hohenheim.server.instance.WriteOnceFolders;
 import be.elevenways.hohenheim.server.runtime.ConsoleStreamSupport;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
@@ -662,6 +665,61 @@ class ApplicationBackupRecoveryTest {
                                 .get(InstanceModel.ID)))))
                         .as("step 7h: THE ASSERTION, its way back holds what it held, and it runs again")
                         .isEqualTo(List.of("changed since", true));
+
+                    // 7h2. A folder whose files never change comes back too, in place and as a new app: what is gone or
+                    //      different now, beside the files added since; each text that says what comes back names it.
+                    //      Its backups remove none of those the steps after it read.
+                    Integer keptBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.RETENTION);
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 0);
+                    Row photos = InstanceVolumes.declare(appId, "photos", "/data/photos", null, false, false, null);
+                    photos.set(InstanceVolumeModel.WRITE_ONCE, true);
+                    Models.get(InstanceVolumeModel.class).save(photos);
+                    InstanceVolumes.mountsFor(appId, here, null);
+                    Path album = Files.createDirectories(volumes.directoryOf(here,
+                        InstanceVolumes.hostPathFor(appId, "photos")));
+                    Files.writeString(album.resolve("one.jpg"), "first photo");
+                    Files.writeString(album.resolve("two.jpg"), "other photo");
+                    Integer folderTarget = Models.get(InstanceBackupModel.class).findById(withFolders)
+                        .get(InstanceBackupModel.TARGET_ID);
+                    Row withPhotos = Models.get(InstanceBackupModel.class).findById(backups.backupNow(appId,
+                        folderTarget, BackupStorages.forTarget(folderTarget)));
+                    assertThat(MicrocopyText.say(Objects.requireNonNull(InstanceBackups.restoreInPlaceWords(withPhotos))))
+                        .as("step 7h2: the confirmation says how it comes back").contains("its kept folders settings are put"
+                            + " back").contains("Its folders whose files never change (photos) get back, beside what stands"
+                            + " there, every file of the backup that is gone or different now; files added since stay.");
+                    assertThat(MicrocopyText.say(Objects.requireNonNull(InstanceBackups.restoreToNewWords(withPhotos))))
+                        .as("step 7h2: and so does that of a new app").contains("its kept folders (settings, photos)");
+                    Files.delete(album.resolve("one.jpg"));
+                    Files.writeString(album.resolve("two.jpg"), "other photo, retouched");
+                    Files.writeString(album.resolve("three.jpg"), "third photo");
+                    backups.restoreInPlace(withPhotos.get(InstanceBackupModel.ID), () -> { });
+                    assertThat(List.of(Files.readString(album.resolve("one.jpg")),
+                            Files.readString(album.resolve("two.jpg")), Files.readString(album.resolve("three.jpg"))))
+                        .as("step 7h2: THE ASSERTION, both of the backup and the one added since")
+                        .containsExactly("first photo", "other photo", "third photo");
+                    //      Its record lost, a look through the storage finds it again, of this app and with that folder's
+                    //      list, which its restore needs.
+                    Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(
+                        withPhotos.get(InstanceBackupModel.ID))).delete();
+                    FoundBackups.look(Models.get(BackupTargetModel.class).findById(folderTarget), part -> { },
+                        () -> false);
+                    Row found = Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.REMOTE_KEY.eq(
+                        withPhotos.get(InstanceBackupModel.REMOTE_KEY))).first();
+                    assertThat(Arrays.asList(found.get(InstanceBackupModel.INSTANCE_ID),
+                            InstanceBackupModel.hostVolumesOf(found), InstanceBackupModel.writeOnceNamesOf(found),
+                            InstanceBackupModel.foldersOf(found), found.get(InstanceBackupModel.SIZE_BYTES)))
+                        .as("step 7h2: THE ASSERTION, found with all it holds").isEqualTo(Arrays.asList(appId,
+                            List.of("settings"), List.of("photos"), InstanceBackupModel.foldersOf(withPhotos),
+                            withPhotos.get(InstanceBackupModel.SIZE_BYTES)));
+                    assertThat(WriteOnceFolders.heldWords(found).stream().map(MicrocopyText::say).toList())
+                        .as("step 7h2: as its page and read say").containsExactly("photos: 2 files");
+                    Files.delete(album.resolve("one.jpg"));
+                    backups.restoreInPlace(found.get(InstanceBackupModel.ID), () -> { });
+                    assertThat(Files.readString(album.resolve("one.jpg"))).as("step 7h2: and it restores")
+                        .isEqualTo("first photo");
+                    Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.ID.eq(
+                        photos.get(InstanceVolumeModel.ID))).delete();
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, keptBefore);
 
                     // 7i. (2026-12-18) Its stored archive damaged three ways, a row each: cut in the middle, one byte
                     //     flipped in the middle, a manifest naming one folder more than the archive holds. Each is
