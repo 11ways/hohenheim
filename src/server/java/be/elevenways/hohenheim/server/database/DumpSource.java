@@ -11,6 +11,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PushbackInputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
@@ -138,19 +139,47 @@ public sealed interface DumpSource {
         public static @NonNull Sealed verified(@NonNull Path artifact, @NonNull BackupKeys keys,
                                                @Nullable String sha256, @NonNull OutputStream plain)
                 throws IOException {
-            boolean deflated = !Arrays.equals(BackupCipher.readMagic(artifact, DatabaseBackups.MAGIC_PLAIN.length),
-                DatabaseBackups.MAGIC_PLAIN);
+            Read read = read(Files.newInputStream(artifact), artifact.toString(), keys, sha256, plain);
+            return new Sealed(artifact, read.deflated(), keys, read.plainBytes());
+        }
+
+        /**
+         * What one read of a sealed dump from its first byte to its last found.
+         *
+         * @param deflated   whether it is the compressed form
+         * @param sha256     the checksum of its bytes as they came
+         * @param plainBytes how many plain bytes it held
+         */
+        public record Read(boolean deflated, @NonNull String sha256, long plainBytes) {
+        }
+
+        /**
+         * {@link #verified} of a sealed dump as it comes, kept nowhere.
+         *
+         * @param stored the artifact from its first byte; closed here
+         * @param source what it is, as a refusal names it
+         */
+        public static @NonNull Read read(@NonNull InputStream stored, @NonNull String source, @NonNull BackupKeys keys,
+                                         @Nullable String sha256, @NonNull OutputStream plain) throws IOException {
             MessageDigest digest = SecureTokens.sha256();
             long plainBytes = 0;
+            boolean deflated;
             IOException unreadable = null;
-            try (InputStream read = new DigestInputStream(Files.newInputStream(artifact), digest)) {
+            try (PushbackInputStream read = new PushbackInputStream(new DigestInputStream(new BufferedInputStream(stored,
+                    64 * 1024), digest), DatabaseBackups.MAGIC_PLAIN.length)) {
+                byte[] magic = read.readNBytes(DatabaseBackups.MAGIC_PLAIN.length);
+                // Anything but HDB1 must be the compressed form: a foreign magic is refused by the cipher, naming it.
+                deflated = !Arrays.equals(magic, DatabaseBackups.MAGIC_PLAIN);
+                read.unread(magic);
                 InputStream decrypted = null;
                 try {
-                    // Anything but HDB1 must be the compressed form: a foreign magic is refused by the cipher,
-                    // naming it.
-                    decrypted = plaintextOf(read, deflated, artifact.toString(), keys);
+                    decrypted = plaintextOf(read, deflated, source, keys);
                     plainBytes = decrypted.transferTo(plain);
                 } catch (IOException refused) {
+                    if (sha256 == null && refused instanceof BackupCipher.NoKey) {
+                        // No record to judge it by either: nothing more of it is read.
+                        throw refused;
+                    }
                     unreadable = refused;
                 }
                 // The rest of a refused artifact is still hashed, so a changed one is named as changed.
@@ -165,7 +194,7 @@ public sealed interface DumpSource {
             }
             String found = SecureTokens.hex(digest.digest());
             if (sha256 != null && !sha256.equals(found)) {
-                throw RestoreFailure.failedCheck(new IOException("The stored dump " + artifact + " does not match its"
+                throw RestoreFailure.failedCheck(new IOException("The stored dump " + source + " does not match its"
                     + " recorded checksum (recorded sha256 " + sha256 + ", found " + found + "); it is refused whole"));
             }
             if (unreadable instanceof RestoreFailure failure) {
@@ -174,7 +203,7 @@ public sealed interface DumpSource {
             if (unreadable != null) {
                 throw RestoreFailure.failedCheck(unreadable);
             }
-            return new Sealed(artifact, deflated, keys, plainBytes);
+            return new Read(deflated, found, plainBytes);
         }
 
         @Override

@@ -634,6 +634,7 @@ public final class ReleaseCopies {
                     InstanceBackupModel.CREATED_AT)
                 .where(InstanceBackupModel.INSTANCE_ID.in(List.copyOf(left.keySet())))
                 .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE))
+                .orderBy(InstanceBackupModel.CREATED_AT, SortOrder.DESC)
                 .orderBy(InstanceBackupModel.ID, SortOrder.DESC).all()) {
             Integer app = backup.get(InstanceBackupModel.INSTANCE_ID);
             Instant made = InstanceBackupModel.madeAt(backup);

@@ -96,6 +96,16 @@ public final class BackupCipher {
     private BackupCipher() {
     }
 
+    /** The refusal of an artifact sealed under a key the keys given do not hold; nothing of it was read but that. */
+    public static final class NoKey extends IOException {
+
+        private NoKey(@NonNull String keyId) {
+            super("Backup artifact was encrypted under key '" + keyId
+                + "', which this controller's keyring does not contain; restore needs"
+                + " the keyring the backup was written under");
+        }
+    }
+
     /** What a caller writes as the plaintext of one artifact, onto a stream that encrypts it as it goes. */
     @FunctionalInterface
     public interface Plaintext {
@@ -363,7 +373,8 @@ public final class BackupCipher {
     /**
      * Reads an artifact's header, for decryption.
      *
-     * @throws IOException naming a wrong magic, a truncated header or a key this keyring does not hold
+     * @throws NoKey       for a key this keyring does not hold
+     * @throws IOException naming a wrong magic or a truncated header
      */
     private static @NonNull Header opened(byte @NonNull [] magic, @NonNull InputStream in,
                                           @NonNull BackupKeys keyring) throws IOException {
@@ -385,9 +396,7 @@ public final class BackupCipher {
         }
         String keyId = new String(keyIdBytes, StandardCharsets.UTF_8);
         if (!keyring.containsKey(keyId)) {
-            throw new IOException("Backup artifact was encrypted under key '" + keyId
-                + "', which this controller's keyring does not contain; restore needs"
-                + " the keyring the backup was written under");
+            throw new NoKey(keyId);
         }
         return new Header(magic.clone(), keyIdBytes, keyring.keyById(keyId).getEncoded(), iv);
     }

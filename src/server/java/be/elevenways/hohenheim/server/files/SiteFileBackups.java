@@ -69,7 +69,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class SiteFileBackups {
 
-    private static final KeyedLocks<Integer> TURNS = new KeyedLocks<>();
+    private static final KeyedLocks<String> TURNS = new KeyedLocks<>();
 
     private static final UploadLedger LEDGER = new UploadLedger(SiteFileBackupModel.class, SiteFileBackupModel.ID,
         SiteFileBackupModel.TARGET_ID, SiteFileBackupModel.STATUS, SiteFileBackupModel.REMOTE_KEY,
@@ -162,15 +162,15 @@ public final class SiteFileBackups {
 
     /** {@link #backUp(int, ProgressSink)}, asking {@code way} before each file it sends. */
     public static @NonNull Row backUp(int siteId, @NonNull ProgressSink progress, @NonNull Way way) {
-        try (KeyedLocks.Held turn = turnOf(siteId)) {
+        try (KeyedLocks.Held turn = turnOf(ownerOf(siteId))) {
             Row made = backUpHeld(SiteFiles.requireSite(siteId), progress, way);
             keep(siteId);
             return made;
         }
     }
 
-    private static KeyedLocks.@NonNull Held turnOf(int siteId) {
-        KeyedLocks.Held turn = TURNS.tryHold(siteId);
+    private static KeyedLocks.@NonNull Held turnOf(@NonNull String owner) {
+        KeyedLocks.Held turn = TURNS.tryHold(owner);
         if (turn == null) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(BUSY));
         }
@@ -200,7 +200,7 @@ public final class SiteFileBackups {
             Row before = newest(siteId, targetId);
             Path journal = InstanceBackups.stagingRoot().resolve("file-sets")
                 .resolve("site-" + siteId + "-" + targetId + ".journal");
-            FileSets.Made made = setsOf(storage, siteId).send(new Source(siteId),
+            FileSets.Made made = setsOf(storage, ownerOf(siteId)).send(new Source(siteId),
                 before == null ? null : before.get(SiteFileBackupModel.REMOTE_KEY), journal, new FileSets.Watch() {
                     @Override
                     public void beforeSending() throws IOException {
@@ -273,7 +273,9 @@ public final class SiteFileBackups {
             .where(SiteFileBackupModel.SITE_ID.eq(siteId))
             .where(SiteFileBackupModel.STATUS.eq(BackupStatus.COMPLETE.key()));
         if (targetId != null) query = query.where(SiteFileBackupModel.TARGET_ID.eq(targetId));
-        return query.orderBy(SiteFileBackupModel.ID, SortOrder.DESC).first();
+        // By when it was made: a found one's record is younger than itself.
+        return query.orderBy(SiteFileBackupModel.CREATED_AT, SortOrder.DESC)
+            .orderBy(SiteFileBackupModel.ID, SortOrder.DESC).first();
     }
 
     /** @return each listed site's newest complete backup, in one read; a site without one is absent */
@@ -288,12 +290,24 @@ public final class SiteFileBackups {
     }
 
     private static @NonNull QueryBuilder<Row> newestFirst() {
-        return Models.get(SiteFileBackupModel.class).find().noCache().orderBy(SiteFileBackupModel.ID, SortOrder.DESC);
+        // By when it was made: a found one's record is younger than itself.
+        return Models.get(SiteFileBackupModel.class).find().noCache()
+            .orderBy(SiteFileBackupModel.CREATED_AT, SortOrder.DESC).orderBy(SiteFileBackupModel.ID, SortOrder.DESC);
     }
 
-    private static @NonNull FileSets setsOf(@NonNull StorageAdapter storage, int siteId) {
-        return new FileSets(storage, ControllerIdentity.token() + "/files/" + SiteModel.CODE.prefix() + siteId,
-            BackupKeys.of(FieldEncryption.requireKeyring()));
+    /** @return the folder in a storage that holds the files of the address's backups, one address's alone */
+    private static @NonNull String ownerOf(int siteId) {
+        return ControllerIdentity.token() + "/files/" + SiteModel.CODE.prefix() + siteId;
+    }
+
+    /** @return the folder the backup's own list lies in: a found one may be of an address not known here */
+    private static @NonNull String ownerOf(@NonNull Row backup) {
+        String list = backup.get(SiteFileBackupModel.REMOTE_KEY);
+        return list != null ? FileSets.prefixOf(list) : ownerOf(backup.get(SiteFileBackupModel.SITE_ID));
+    }
+
+    private static @NonNull FileSets setsOf(@NonNull StorageAdapter storage, @NonNull String owner) {
+        return new FileSets(storage, owner, BackupKeys.of(FieldEncryption.requireKeyring()));
     }
 
     // -- the end of old backups ---------------------------------------------------------------------------------------
@@ -304,7 +318,8 @@ public final class SiteFileBackups {
      */
     private static void keep(int siteId) {
         Set<Integer> touched = new HashSet<>();
-        RETENTION.sweep(siteId, old -> {
+        // A found one is a person's to delete (FoundBackups).
+        RETENTION.sweep(siteId, null, SiteFileBackupModel.FOUND_AT.isNull(), old -> {
             touched.add(old.get(SiteFileBackupModel.TARGET_ID));
             try {
                 LEDGER.delete(old);
@@ -316,24 +331,24 @@ public final class SiteFileBackups {
         Row newest = newest(siteId, null);
         // The storage just written to as well: a run that failed there earlier left objects no list names.
         if (newest != null) touched.add(newest.get(SiteFileBackupModel.TARGET_ID));
-        touched.forEach(targetId -> sweep(siteId, targetId));
+        touched.forEach(targetId -> sweep(ownerOf(siteId), targetId));
     }
 
-    private static void sweep(int siteId, @Nullable Integer targetId) {
+    private static void sweep(@NonNull String owner, @Nullable Integer targetId) {
         try {
-            setsOf(BackupStorages.forTarget(targetId), siteId).sweep();
+            setsOf(BackupStorages.forTarget(targetId), owner).sweep();
         } catch (RuntimeException closed) {
-            Blast.log("FILE BACKUP: what site", siteId, "keeps no longer is removed when its storage answers -",
+            Blast.log("FILE BACKUP: what", owner, "keeps no longer is removed when its storage answers -",
                 HohenheimViolations.reasonOf(closed));
         }
     }
 
     /** Removes one backup, and every file no other backup of the site names. */
     public static void delete(@NonNull Row backup) {
-        int siteId = backup.get(SiteFileBackupModel.SITE_ID);
-        try (KeyedLocks.Held turn = turnOf(siteId)) {
+        String owner = ownerOf(backup);
+        try (KeyedLocks.Held turn = turnOf(owner)) {
             LEDGER.delete(backup);
-            sweep(siteId, backup.get(SiteFileBackupModel.TARGET_ID));
+            sweep(owner, backup.get(SiteFileBackupModel.TARGET_ID));
         }
     }
 
@@ -393,14 +408,14 @@ public final class SiteFileBackups {
 
     private static @NonNull Restored restore(@NonNull Row backup, int siteId, @Nullable String path, boolean inPlace,
                                              @NonNull ProgressSink progress) {
-        int ownerId = backup.get(SiteFileBackupModel.SITE_ID);
+        String owner = ownerOf(backup);
         Row site = SiteFiles.requireSite(siteId);
         String wanted = pathOf(path);
         // The turn of the backup's owner: none of its objects may go while they are read.
-        try (KeyedLocks.Held turn = turnOf(ownerId);
+        try (KeyedLocks.Held turn = turnOf(owner);
              SiteFiles.Moving still = SiteFiles.moveStarts(siteId, HohenheimMicrocopy.VIOLATIONS.of(
                  "site_files_restoring"))) {
-            FileSets sets = setsOf(BackupStorages.forTarget(backup.get(SiteFileBackupModel.TARGET_ID)), ownerId);
+            FileSets sets = setsOf(BackupStorages.forTarget(backup.get(SiteFileBackupModel.TARGET_ID)), owner);
             List<FileSetList.Entry> entries = new ArrayList<>();
             for (FileSetList.Entry entry : sets.read(backup.get(SiteFileBackupModel.REMOTE_KEY)).values()) {
                 if (wanted.isEmpty() || entry.path().equals(wanted) || entry.path().startsWith(wanted + "/")) {

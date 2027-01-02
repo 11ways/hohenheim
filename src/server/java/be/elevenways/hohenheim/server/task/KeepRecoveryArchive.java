@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.SiteFileBackupModel;
 import be.elevenways.hohenheim.server.backup.BackupSchedules;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
+import be.elevenways.hohenheim.server.recovery.PutBack;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
@@ -86,6 +87,10 @@ public class KeepRecoveryArchive extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
+        if (PutBack.standing() != null) {
+            // First what was made since the archive this Hohenheim was put back from, then an archive that knows it.
+            PutBack.look(ctx::shouldStop);
+        }
         if (!owed(Now.instant()) || OffScheduleRuns.start(BackupControlPlane.ID,
                 "after backups the recovery archive does not know") == TaskStart.UNAVAILABLE) {
             ctx.reportIdle();
@@ -98,7 +103,8 @@ public class KeepRecoveryArchive extends ScheduledTask {
      * one: its failure was told, and the next night tries again.
      */
     public static boolean owed(@NonNull Instant now) {
-        if (new BackupControlPlane().notSetUp() != null) {
+        if (new BackupControlPlane().notSetUp() != null || PutBack.standing() != null) {
+            // Put back and still looking for the backups made since: an archive made now would not know those either.
             return false;
         }
         Instant made = ControlPlaneBackups.newestMadeAt();

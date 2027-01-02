@@ -549,6 +549,7 @@ public final class BackupTargetParts {
                 .label(HohenheimMicrocopy.BACKUP_TARGET.of("test_connection"))
                 .icon(Icon.of("plug-circle-check"))
                 .build(),
+                StorageLook.action(),
                 PanelAction.<Row, Tried>places(trying, ActionPlacement.FORM,
                     (request, tried) -> triedWords(Objects.requireNonNull(tried, "a Test answers")))
                 .label(HohenheimMicrocopy.BACKUP_TARGET.of("test_connection"))
@@ -1174,6 +1175,11 @@ public final class BackupTargetParts {
                     access.text(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_private_addresses")),
                     access.text(HohenheimMicrocopy.BACKUP_TARGET.of(allowed ? "private_address_on"
                         : "private_address_off"))))));
+        }
+
+        WidgetInstance looked = StorageLook.card(storage, panelSlug, access);
+        if (looked != null) {
+            main.add(looked);
         }
 
         List<WidgetInstance> side = new ArrayList<>();

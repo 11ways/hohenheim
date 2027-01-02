@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.SiteFileBackupModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.hohenheim.server.backup.FoundBackups;
 import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.cms.SiteBackupParts;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -206,6 +207,24 @@ class SiteFileBackupJourneyTest extends HohenheimTestBase {
         assertThat(SiteFileBackups.newest(siteId, null).get(SiteFileBackupModel.SENT_BYTES)).as("step 10: the new film")
             .isEqualTo(3L);
         assertThat(SiteFileBackups.newest(otherId, null)).as("step 10: said to need none").isNull();
+
+        // 10b. The records are lost, as by a restore of an older Hohenheim: a look through the storage gives every list
+        //     its record again, of this address and at the moment it was made, and the files come back from one.
+        SiteFileBackupModel ledger = Models.get(SiteFileBackupModel.class);
+        List<String> recorded = ledger.find().where(SiteFileBackupModel.STATUS.eq(BackupStatus.COMPLETE.key())).all().stream()
+            .map(row -> row.get(SiteFileBackupModel.REMOTE_KEY) + " " + row.get(SiteFileBackupModel.FILES)).sorted().toList();
+        ledger.find().where(SiteFileBackupModel.SITE_ID.eq(siteId)).delete();
+        FoundBackups.Looked looked = Objects.requireNonNull(FoundBackups.look(Models.get(BackupTargetModel.class)
+            .find().where(BackupTargetModel.NAME.eq("film-vault")).first(), part -> { }, () -> false));
+        assertThat(List.of(looked.backups(), looked.unopened())).as("step 10b: what it says")
+            .containsExactly(recorded.size(), List.of());
+        assertThat(ledger.find().where(SiteFileBackupModel.SITE_ID.eq(siteId)).all().stream().map(row ->
+                row.get(SiteFileBackupModel.REMOTE_KEY) + " " + row.get(SiteFileBackupModel.FILES)).sorted().toList())
+            .as("step 10b: THE ASSERTION, every one is this address's again, its files counted").isEqualTo(recorded);
+        Files.delete(own.resolve("films/new.mp4"));
+        SiteFileBackups.restoreInPlace(Objects.requireNonNull(SiteFileBackups.newest(siteId, null)), null,
+            ProgressSink.SILENT);
+        assertThat(contentsOf(own)).as("step 10b: and it restores").containsEntry("films/new.mp4", "NEW");
 
         // 11. A storage that is gone fails the backup in words, and the row says so.
         Files.move(vault, vault.resolveSibling(vault.getFileName() + "-away"));

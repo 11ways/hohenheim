@@ -301,7 +301,8 @@ public final class HohenheimStorages implements DeclaredStorages {
     }
 
     /** @return whether the settings are an SSH-era row's link to a host record */
-    private static boolean isHostRecordLink(@NonNull Identifier kind, @NonNull Map<String, Object> stored) {
+    /** @return whether these stored settings name a server's record of the same Hohenheim, as an SSH-era row's do */
+    public static boolean isHostRecordLink(@NonNull Identifier kind, @NonNull Map<String, Object> stored) {
         return SftpStorageKind.ID.equals(kind) && stored.containsKey(SSH_HOST_RECORD);
     }
 

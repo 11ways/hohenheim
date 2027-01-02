@@ -123,6 +123,9 @@ public class BackupTargetModel extends Model {
     public static final BooleanField RECOVERY_SEALED = SCHEMA.addField(
         BooleanField.builder("recovery_sealed").nullable(true).build());
 
+    /** What the newest look for backups without a record found here (FoundBackups.Looked); null before one. */
+    public static final SchemaField LOOKED = SCHEMA.addField(SchemaField.builder("looked").build());
+
     static {
         SCHEMA.setDisplayFields(NAME);
         // Deleting a target used to succeed while COMPLETE backup rows still pointed at

@@ -69,7 +69,6 @@ import java.util.function.DoubleConsumer;
  */
 public final class WriteOnceFolders {
 
-    private static final String LISTS = "/lists/";
     private static final int PIPE_BYTES = 1 << 20;
     private static final int LISTING_MOST_BYTES = 1 << 30;
     private static final int NAMED = 5;
@@ -344,10 +343,11 @@ public final class WriteOnceFolders {
                 .where(InstanceBackupModel.INSTANCE_ID.eq(backup.get(InstanceBackupModel.INSTANCE_ID)))
                 .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE))
                 .where(target == null ? InstanceBackupModel.TARGET_ID.isNull() : InstanceBackupModel.TARGET_ID.eq(target))
+                .orderBy(InstanceBackupModel.CREATED_AT, SortOrder.DESC)
                 .orderBy(InstanceBackupModel.ID, SortOrder.DESC).all()) {
             for (Map<String, Object> folder : InstanceBackupModel.writeOnceOf(before)) {
                 String key = String.valueOf(folder.get("key"));
-                if (name.equals(folder.get("name")) && key.startsWith(prefix + LISTS)) return key;
+                if (name.equals(folder.get("name")) && key.startsWith(prefix + FileSets.LISTS)) return key;
             }
         }
         return null;
@@ -365,7 +365,7 @@ public final class WriteOnceFolders {
                 : BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID));
             for (Map<String, Object> folder : folders) {
                 String key = String.valueOf(folder.get("key"));
-                String prefix = prefixOf(key);
+                String prefix = FileSets.prefixOf(key);
                 BackupStorages.delete(storage, key);
                 synchronized (HELD) {
                     // In use: the removal after the next backup finds the rest.
@@ -388,10 +388,6 @@ public final class WriteOnceFolders {
 
     private static @NonNull String prefixOf(int volumeId) {
         return ControllerIdentity.token() + "/files/" + InstanceVolumeModel.CODE.prefix() + volumeId;
-    }
-
-    private static @NonNull String prefixOf(@NonNull String listKey) {
-        return listKey.substring(0, listKey.lastIndexOf(LISTS));
     }
 
     private static @NonNull BackupKeys keys() {
@@ -425,7 +421,7 @@ public final class WriteOnceFolders {
         }
 
         private @NonNull FileSets setsOf(BackupManifest.@NonNull WriteOnceEntry folder) {
-            return new FileSets(Objects.requireNonNull(this.storage), prefixOf(folder.listKey()), keys());
+            return new FileSets(Objects.requireNonNull(this.storage), FileSets.prefixOf(folder.listKey()), keys());
         }
 
         /** Fills the folders of a new app, each made here first; nothing runs on them yet. */
@@ -562,8 +558,8 @@ public final class WriteOnceFolders {
                                   @Nullable String folder) throws IOException {
         for (BackupManifest.WriteOnceEntry entry : manifest.writeOnce()) {
             if (folder != null && !folder.equals(entry.declaration().name())) continue;
-            use(prefixOf(entry.listKey()));
-            held.prefixes.add(prefixOf(entry.listKey()));
+            use(FileSets.prefixOf(entry.listKey()));
+            held.prefixes.add(FileSets.prefixOf(entry.listKey()));
             if (!BackupStorages.storedSha256(storage, entry.listKey()).equals(entry.listSha())) {
                 throw new BackupStorages.Failure(HohenheimMicrocopy.INSTANCE.of("back_up_not_whole"));
             }

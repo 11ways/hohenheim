@@ -251,6 +251,10 @@ public final class HohenheimVerbs {
     public static final OperationVerb SET_NAME_SERVER = OperationVerb.declare(HohenheimVerbs.class,
         "set_name_server", Effect.WRITES);
 
+    /** Reads everything the subject holds and records what was not known of it. */
+    public static final OperationVerb LOOK_THROUGH = OperationVerb.declare(HohenheimVerbs.class, "look_through",
+        Effect.WRITES);
+
     private HohenheimVerbs() {
     }
 }

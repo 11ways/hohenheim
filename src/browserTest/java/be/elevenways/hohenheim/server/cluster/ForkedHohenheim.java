@@ -89,6 +89,7 @@ import be.elevenways.hohenheim.server.task.CleanOrphanCertificates;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
+import be.elevenways.hohenheim.server.recovery.PutBack;
 import be.elevenways.hohenheim.server.speed.SpeedHeld;
 import be.elevenways.hohenheim.server.speed.SpeedProgram;
 import be.elevenways.hohenheim.server.speed.SpeedResults;
@@ -1081,6 +1082,12 @@ public final class ForkedHohenheim implements AutoCloseable {
                 }
                 // "tasks": "tasks <whether its task runtime runs>".
                 case "tasks" -> "tasks " + TaskRuntime.isRunning();
+                // "put-back": whether it still looks for the backups made since the archive it was put back from.
+                case "put-back" -> "put-back " + (PutBack.standing() == null ? "no" : "looks");
+                case "stored-backups" -> StoredBackups.all();
+                case "unopened-files" -> StoredBackups.unopened();
+                case "night-after" -> StoredBackups.nightAfter(words[1]);
+                case "restore-found" -> StoredBackups.restoreFound(words[1], words[2]);
                 // "fire TYPE": the type's schedule fires now through its own claim, as its boot slot fires it, measured
                 // on this thread: "run <the schedule's newest run's key> <its code, or none while it waits for one>
                 // new <whether this fire wrote that run> boot <the schedule's last boot fire before, or never> tx

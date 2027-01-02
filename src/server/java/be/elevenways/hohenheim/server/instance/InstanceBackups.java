@@ -100,6 +100,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
@@ -4381,8 +4382,10 @@ public final class InstanceBackups {
                 repositories.add(storage.get(BackupTargetModel.ID));
             }
         }
+        // Nor is a found one: it is a person's to delete (FoundBackups).
+        Criteria made = InstanceBackupModel.FOUND_AT.isNull();
         RETENTION.sweep(instanceId, null,
-            repositories.isEmpty() ? null : InstanceBackupModel.TARGET_ID.notIn(repositories),
+            repositories.isEmpty() ? made : Criteria.and(made, InstanceBackupModel.TARGET_ID.notIn(repositories)),
             old -> {
                 LEDGER.delete(old, currentTargetId, currentTarget);
                 WriteOnceFolders.forget(old, Objects.equals(old.get(InstanceBackupModel.TARGET_ID), currentTargetId)

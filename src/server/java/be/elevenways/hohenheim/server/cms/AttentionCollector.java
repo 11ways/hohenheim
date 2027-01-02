@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.recovery.PutBack;
 import be.elevenways.hohenheim.server.sandbox.SandboxDoor;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.CountryGate;
@@ -156,6 +157,7 @@ public final class AttentionCollector {
         sshChecks(items);
         SshTrapParts.attention(items);
         borgPassphrasesNeverShown(items);
+        putBackLooking(items);
         BorgAttention.repositories(items, Now.instant());
         BorgAttention.pinnedBorg(items, Now.instant());
         if (HohenheimRoles.enabled(Role.DNS)) {
@@ -636,6 +638,26 @@ public final class AttentionCollector {
     private static @Nullable Microcopy failureOf(@Nullable String stored) {
         Microcopy message = TaskRunErrors.message(stored);
         return message == null || !message.isLiteral() ? message : HohenheimViolations.storedMessage(message.key());
+    }
+
+    /**
+     * This Hohenheim was put back from a recovery archive and did not yet look through every storage for the backups
+     * made after it (PutBack): until it did, the newest ones may be missing from its lists.
+     */
+    static void putBackLooking(@NonNull List<AttentionItem> items) {
+        PutBack.Mark mark = PutBack.standing();
+        if (mark == null) {
+            return;
+        }
+        List<String> waiting = PutBack.waiting(mark).stream()
+            .map(storage -> String.valueOf((Object) storage.get(BackupTargetModel.NAME))).toList();
+        items.add(item(AttentionSeverity.WARNING, "magnifying-glass",
+            HohenheimMicrocopy.ATTENTION_TITLE.of("put_back_looking"), (mark.madeAt() == null
+                ? HohenheimMicrocopy.ATTENTION_DETAIL.of("put_back_looking_undated")
+                : HohenheimMicrocopy.ATTENTION_DETAIL.of("put_back_looking").withArg("at", mark.madeAt()))
+                .withArg("storages", String.join(", ", waiting)),
+            CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.BACKUP_TARGETS),
+            HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_storages")));
     }
 
     /**

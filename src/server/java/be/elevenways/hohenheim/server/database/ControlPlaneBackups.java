@@ -7,6 +7,8 @@ import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgDumps;
 import be.elevenways.hohenheim.server.cluster.KeptArchive;
+import be.elevenways.hohenheim.server.recovery.KeptSettings;
+import be.elevenways.hohenheim.server.recovery.PutBack;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
@@ -522,6 +524,13 @@ public final class ControlPlaneBackups {
             deleteQuietly(opened);
         }
         RecoveryArchive.Manifest manifest = restored.manifest();
+        try {
+            PutBack.mark(manifest.created());
+        } catch (IOException unmarked) {
+            // Everything is restored: what is lost is that the first start looks for later backups by itself.
+            Blast.log("RECOVERY: the restore could not be marked, so the first start does not look through the"
+                + " storages by itself -", unmarked.getMessage());
+        }
         Blast.log("Restored control-plane recovery archive", archive.toString(),
             "-> database", database != null ? database.toString() : "the empty one database.url names",
             "+ keyring", keyring.toString(),

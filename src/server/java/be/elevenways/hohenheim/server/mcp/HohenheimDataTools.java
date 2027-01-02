@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.cms.DatabaseDumpParts;
 import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.cms.SiteBackupParts;
+import be.elevenways.hohenheim.server.cms.StorageLook;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.files.InstanceFileOperations;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
@@ -181,6 +182,11 @@ public final class HohenheimDataTools {
                 HohenheimTools.words("backup_target_thing"))
             .route(BackupTargetParts.WRITES.change(), HohenheimMcpAnswers::changed)
             .build();
+        McpHostTool targetLook = McpCodeTool.builder("backup_target_look",
+                HohenheimTools.words("mcp_tool_backup_target_look"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_backup_target_look"))
+            .route(StorageLook.LOOK, null)
+            .build();
         // One effect per tool: in_place destroys, a restore into a new app only writes; the tool says destroy.
         McpHostTool backupRestore = McpCodeTool.builder("backup_restore",
                 HohenheimTools.words("mcp_tool_backup_restore"), HohenheimTools.destroys())
@@ -195,7 +201,7 @@ public final class HohenheimDataTools {
             .route(SiteBackupParts.RESTORE_INTO, null, IN_PLACE, "false")
             .route(SiteBackupParts.RESTORE_IN_PLACE, null, IN_PLACE, "true")
             .build();
-        return List.of(databaseSet, engineSet, attach, targetSet, backupRestore, moveToShared, dumpRestore,
+        return List.of(databaseSet, engineSet, attach, targetSet, targetLook, backupRestore, moveToShared, dumpRestore,
             snapshotSet, snapshotRestore, fileRead, fileWrite, fileDelete, fileMove, move);
     }
 

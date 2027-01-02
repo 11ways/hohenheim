@@ -121,6 +121,12 @@ public class InstanceBackupModel extends Model {
     public static final DateTimeField FINISHED_AT = SCHEMA.addField(DateTimeField.builder().name("finished_at")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("finished_at")).build());
 
+    /**
+     * When it was found in its storage without a record of making it (FoundBackups); null for one made here. Such a
+     * backup no keep rule counts or removes.
+     */
+    public static final DateTimeField FOUND_AT = SCHEMA.addField(DateTimeField.builder().name("found_at").build());
+
     private static final Noun NOUN = new Noun(Map.of(
         "en", new Noun.Forms("app backup", "app backups", Map.of(NounFact.ARTICLE, "an")),
         "nl", new Noun.Forms("app-back-up", "app-back-ups", Map.of(NounFact.GENDER, "common"))));
@@ -374,8 +380,9 @@ public class InstanceBackupModel extends Model {
 
     /** @return each listed instance's newest completed backup, in one read; one without any is absent */
     public @NonNull Map<Integer, Row> newestCompleteOfEach(@NonNull Collection<Integer> instanceIds) {
-        return this.find().where(STATUS.eq(STATUS_COMPLETE)).orderBy(ID, SortOrder.DESC)
-            .firstOfEach(INSTANCE_ID, instanceIds);
+        // By when it was made: a found one's record is younger than itself.
+        return this.find().where(STATUS.eq(STATUS_COMPLETE)).orderBy(CREATED_AT, SortOrder.DESC)
+            .orderBy(ID, SortOrder.DESC).firstOfEach(INSTANCE_ID, instanceIds);
     }
 
     /** @return each listed instance's completed backups made since, newest first, in one read */

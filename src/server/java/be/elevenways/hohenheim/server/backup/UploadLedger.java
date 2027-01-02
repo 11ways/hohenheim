@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.BootSettle;
+import be.elevenways.hohenheim.server.recovery.PutBack;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -86,6 +87,10 @@ public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull Integ
      */
     public void lookAgain(@NonNull Looked looked) {
         this.eachStorage(BackupStatus.UNCHECKED, (row, storage) -> {
+            if (row.get(this.sha256) == null) {
+                // Nothing to judge it by but what it holds: a look through its storage opens it (FoundBackups).
+                return;
+            }
             String key = row.get(this.remoteKey);
             Microcopy why = null;
             if (!BackupStorages.exists(storage, key)) {
@@ -155,6 +160,20 @@ public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull Integ
         }
     }
 
+    /** Whether something lies under the key, or nobody could look; a closed storage is the caller's to tell. */
+    private boolean mayLie(@NonNull Row row, @NonNull String key, @Nullable StorageAdapter opened) {
+        Integer storageId = row.get(this.targetId);
+        Row storage = storageId == null ? null : Models.get(BackupTargetModel.class).findById(storageId);
+        if (storage == null || (opened == null && AreaStorages.closedWords(storage) != null)) {
+            return false;
+        }
+        try {
+            return BackupStorages.exists(opened != null ? opened : BackupStorages.forTarget(storageId), key);
+        } catch (IOException | RuntimeException unanswered) {
+            return true;
+        }
+    }
+
     /** What an interrupted row's error adds while its artifact could not be removed. */
     private static @NonNull String leftWords(@NonNull String key) {
         return "; the possibly-committed artifact could not be removed and may remain on the target under " + key;
@@ -221,7 +240,11 @@ public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull Integ
     private void settle(@NonNull Row row, @Nullable StorageAdapter opened) {
         Model ledger = Models.get(this.model);
         String key = row.get(this.remoteKey);
-        if (key != null && !key.isBlank() && row.get(this.sha256) != null) {
+        // AIDEV-NOTE: an archive lies under its key once it is whole, and its checksum was written down before that. In a
+        // Hohenheim put back from a recovery archive made while it was being sent, one that lies there was finished
+        // after that, so it is no leftover: the look through the storages opens it (PutBack, FoundBackups).
+        if (key != null && !key.isBlank() && (row.get(this.sha256) != null
+                || (PutBack.standing() != null && this.mayLie(row, key, opened)))) {
             // It was being sent or read back: what its storage holds is judged by its checksum, never thrown away.
             row.set(this.status, BackupStatus.UNCHECKED.key());
             row.set(this.error, StoredRefusalWords.line(uncheckedWords(row.get(this.targetId))));

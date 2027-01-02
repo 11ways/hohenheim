@@ -411,17 +411,18 @@ public final class DatabaseBackups {
     }
 
     /**
-     * @return the dumps a count keeps: those on storages that keep files, null when no storage is a Borg repository,
-     *         whose dumps its own keep rule keeps (BorgDumps)
+     * @return the dumps a count keeps: those made here, on storages that keep files; a Borg repository's own keep rule
+     *         keeps its dumps (BorgDumps), and a found one is a person's to delete (FoundBackups)
      */
-    private static @Nullable Criteria keepingFiles() {
+    private static @NonNull Criteria keepingFiles() {
         List<Integer> repositories = new ArrayList<>();
         for (Row storage : Models.get(BackupTargetModel.class).find().all()) {
             if (BorgBackups.isBorg(storage)) {
                 repositories.add(storage.get(BackupTargetModel.ID));
             }
         }
-        return repositories.isEmpty() ? null : DatabaseDumpModel.TARGET_ID.notIn(repositories);
+        Criteria made = DatabaseDumpModel.FOUND_AT.isNull();
+        return repositories.isEmpty() ? made : Criteria.and(made, DatabaseDumpModel.TARGET_ID.notIn(repositories));
     }
 
     /**
@@ -819,13 +820,16 @@ public final class DatabaseBackups {
 
     /** @return each listed database's newest dump row whatever its status, in one read; one without any is absent */
     public static @NonNull Map<Integer, Row> latestAttemptOf(@NonNull Collection<Integer> databaseIds) {
-        return Models.get(DatabaseDumpModel.class).find().orderBy(DatabaseDumpModel.ID, SortOrder.DESC)
+        return Models.get(DatabaseDumpModel.class).find().orderBy(DatabaseDumpModel.CREATED_AT, SortOrder.DESC)
+            .orderBy(DatabaseDumpModel.ID, SortOrder.DESC)
             .firstOfEach(DatabaseDumpModel.DATABASE_ID, databaseIds);
     }
 
     private static @NonNull QueryBuilder<Row> completeNewestFirst() {
         return Models.get(DatabaseDumpModel.class).find()
             .where(DatabaseDumpModel.STATUS.eq(BackupStatus.COMPLETE.key()))
+            // By when it was made: a found one's record is younger than itself.
+            .orderBy(DatabaseDumpModel.CREATED_AT, SortOrder.DESC)
             .orderBy(DatabaseDumpModel.ID, SortOrder.DESC);
     }
 

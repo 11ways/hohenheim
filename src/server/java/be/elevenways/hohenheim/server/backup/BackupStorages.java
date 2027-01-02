@@ -148,7 +148,7 @@ public final class BackupStorages {
      *
      * @param doing what was asked of the storage, the key with it
      */
-    private static @NonNull Failure storageFailed(@NonNull String doing, @NonNull Exception cause) {
+    static @NonNull Failure storageFailed(@NonNull String doing, @NonNull Exception cause) {
         StringBuilder said = new StringBuilder();
         for (Throwable link = cause; link != null; link = link.getCause()) {
             String line = String.valueOf(link.getMessage());

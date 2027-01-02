@@ -121,6 +121,9 @@ public class DatabaseDumpModel extends Model {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("created_at")).build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
+    /** As {@link InstanceBackupModel#FOUND_AT}. */
+    public static final DateTimeField FOUND_AT = SCHEMA.addField(DateTimeField.builder().name("found_at").build());
+
     private static final Noun NOUN = new Noun(Map.of(
         "en", new Noun.Forms("database dump", "database dumps", Map.of(NounFact.ARTICLE, "a")),
         "nl", new Noun.Forms("databasedump", "databasedumps", Map.of(NounFact.GENDER, "common"))));

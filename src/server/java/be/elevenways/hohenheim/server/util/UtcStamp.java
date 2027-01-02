@@ -2,12 +2,13 @@ package be.elevenways.hohenheim.server.util;
 
 import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 
 /**
  * THE {@code yyyyMMdd-HHmmss} UTC stamp that names backups, snapshots, captures and migration artifacts.
@@ -30,11 +31,15 @@ public final class UtcStamp {
 
     /** @return whether {@code text} is a stamp as {@link #now} writes one */
     public static boolean is(@NonNull String text) {
+        return at(text) != null;
+    }
+
+    /** @return the instant a stamp says, null when {@code text} is none */
+    public static @Nullable Instant at(@NonNull String text) {
         try {
-            FORMAT.parse(text);
-            return true;
-        } catch (DateTimeParseException other) {
-            return false;
+            return FORMAT.parse(text, Instant::from);
+        } catch (DateTimeException other) {
+            return null;
         }
     }
 

@@ -65,6 +65,9 @@ public final class FileSets {
     private static final byte[] OBJECT_MAGIC = {'H', 'F', 'O', '1'};
     private static final byte[] LIST_MAGIC = {'H', 'F', 'L', '1'};
 
+    /** What stands between an owner's folder and the name of a list of its files. */
+    public static final String LISTS = "/lists/";
+
     private static final int COPY_BYTES = 128 * 1024;
 
     /** About what sealing adds to a small file: where its buffer starts, never a bound. */
@@ -107,12 +110,21 @@ public final class FileSets {
         this.keys = keys;
     }
 
+    /** @return the owner's folder a list's key lies in, as the constructor takes it */
+    public static @NonNull String prefixOf(@NonNull String listKey) {
+        int lists = listKey.lastIndexOf(LISTS);
+        if (lists < 0) {
+            throw new IllegalStateException(listKey + " is no list of files");
+        }
+        return listKey.substring(0, lists);
+    }
+
     private @NonNull String objects() {
         return this.prefix + "/objects/";
     }
 
     private @NonNull String lists() {
-        return this.prefix + "/lists/";
+        return this.prefix + LISTS;
     }
 
     /** What one run knows and gathers. */

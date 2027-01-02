@@ -46,6 +46,7 @@ final class ReadBackBackups {
         for (Row backup : Models.get(InstanceBackupModel.class).find()
                 .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId))
                 .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE))
+                .orderBy(InstanceBackupModel.CREATED_AT, SortOrder.DESC)
                 .orderBy(InstanceBackupModel.ID, SortOrder.DESC).all()) {
             if (InstanceBackupModel.isRestorable(backup) && readBack(backup, storages)) {
                 read.add(backup);

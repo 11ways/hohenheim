@@ -8,6 +8,7 @@ import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.Closeable;
 import java.io.EOFException;
@@ -22,7 +23,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.security.DigestInputStream;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -328,13 +328,33 @@ public final class BackupArchive {
      * @throws IOException naming why the archive cannot be trusted
      */
     public static @NonNull String readBack(@NonNull Path archive, @NonNull BackupKeys keys) throws IOException {
-        MessageDigest sha = DigestAlgorithm.SHA_256.digest();
-        try (InputStream stored = new DigestInputStream(Files.newInputStream(archive), sha);
-             InputStream plain = BackupCipher.decrypting(MAGIC, stored, archive.toString(), keys)) {
-            verifyStream(plain);
-            stored.transferTo(OutputStream.nullOutputStream());
+        return readWhole(Files.newInputStream(archive), archive.toString(), keys).sha256();
+    }
+
+    /**
+     * What one read of an archive from its first byte to its last found.
+     *
+     * @param sha256 the sha256 of the archive's bytes as they came
+     * @param size   how many those were
+     */
+    public record Whole(@NonNull BackupManifest manifest, @NonNull String sha256, long size) {}
+
+    /**
+     * Reads an archive as it comes, keeping nothing of it: its tag, its manifest and every payload's checksum
+     * ({@link #verifyStream}).
+     *
+     * @param stored the archive from its first byte; closed here
+     * @throws BackupCipher.NoKey for one sealed under a key {@code keys} does not hold, before anything else is read
+     * @throws IOException        naming why the archive cannot be trusted
+     */
+    public static @NonNull Whole readWhole(@NonNull InputStream stored, @NonNull String source,
+                                           @NonNull BackupKeys keys) throws IOException {
+        try (InputStream in = new BufferedInputStream(stored, 64 * 1024)) {
+            Hashing read = new Hashing(in, null);
+            BackupManifest manifest = checkedOnce(read, source, keys, BackupCipher.Segments.STANDARD, null).manifest();
+            Hashed whole = read.hashed();
+            return new Whole(manifest, whole.sha256(), whole.size());
         }
-        return HexFormat.of().formatHex(sha.digest());
     }
 
     /**

@@ -184,7 +184,9 @@ public final class SiteBackupParts {
                 return made.get(SiteFileBackupModel.ID);
             });
         OperationHandlers.attach(RESTORE_IN_PLACE)
-            .applies(SiteFileBackupModel::isRestorable)
+            // One found for an address not known here goes into another address alone (FoundBackups).
+            .applies(backup -> SiteFileBackupModel.isRestorable(backup)
+                && backup.get(SiteFileBackupModel.SITE_ID) != null)
             .handle(call -> {
                 PathInput input = call.input();
                 SiteFileBackups.Restored restored = SiteFileBackups.restoreInPlace(call.subject(),

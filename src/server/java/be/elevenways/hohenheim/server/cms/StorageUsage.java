@@ -30,6 +30,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -226,22 +227,24 @@ final class StorageUsage {
                 CmsRoutes.detail(panelSlug, HohenheimSlugs.SITES, site.get(SiteModel.ID)).toUrl()));
         }
         if (id != null) {
-            Map<Integer, long[]> dumps = new LinkedHashMap<>();
-            Map<Integer, String> databaseNames = new HashMap<>();
+            // By database; one without a database of this Hohenheim (a found one) by the name it was of.
+            Map<Object, long[]> dumps = new LinkedHashMap<>();
+            Map<Object, String> databaseNames = new HashMap<>();
             List<Row> stored = Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.TARGET_ID.eq(id))
                 .all();
             for (Row dump : stored) {
-                Integer database = dump.get(DatabaseDumpModel.DATABASE_ID);
+                String named = String.valueOf((Object) dump.get(DatabaseDumpModel.DATABASE_NAME));
+                Object database = Objects.requireNonNullElse(dump.get(DatabaseDumpModel.DATABASE_ID), named);
                 long[] held = dumps.computeIfAbsent(database, ignored -> new long[2]);
                 held[0]++;
                 Long size = dump.get(DatabaseDumpModel.SIZE_BYTES);
                 held[1] += size == null ? 0 : size;
-                databaseNames.putIfAbsent(database, String.valueOf((Object) dump.get(DatabaseDumpModel.DATABASE_NAME)));
+                databaseNames.putIfAbsent(database, named);
             }
             Set<Integer> living = living(stored);
             dumps.forEach((database, held) -> {
                 String label = databaseNames.get(database);
-                boolean gone = database == null || !living.contains(database);
+                boolean gone = !(database instanceof Integer known) || !living.contains(known);
                 String value = access.text(HohenheimMicrocopy.BACKUP_TARGET.of(gone ? "keeps_deleted_dumps"
                     : "keeps_dumps").withArg("dumps", HohenheimCounts.of("dumps", held[0])).withArg("bytes", held[1]));
                 // A deleted database has no page: its dumps are reached, restored or deleted in the backups list.

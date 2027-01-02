@@ -17,7 +17,9 @@ import java.util.List;
  *
  * The SSH trap of a server (lane hh-trap, 2027-01-02): how it stands, who got in, what they did and the names they tried.
  *
- * The newest recovery archive on a storage (lane hh-trap, 2027-01-02): when it was made, its name and its seal.
+ * The newest recovery archive on a storage (lane hh-trap, 2027-01-02): when it was made, its name and its seal. What a
+ * look through a storage found there, and the backups that got their record from it. Who keeps its recovery sheet,
+ * and the settings files of this server, which its recovery archive then holds.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -142,12 +144,21 @@ public final class M036_SshChecks extends HohenheimMigration {
             table.addColumn("recovery_made_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("recovery_key", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
             table.addColumn("recovery_sealed", ColumnType.BOOLEAN, column -> column.nullable(true));
+            table.addColumn("looked", ColumnType.JSON, column -> column.nullable(true));
         });
+        for (String backups : List.of("instance_backups", "database_dumps", "site_file_backups")) {
+            builder.alterTable(backups, table ->
+                table.addColumn("found_at", ColumnType.DATETIME, column -> column.nullable(true)));
+        }
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        for (String backups : List.of("instance_backups", "database_dumps", "site_file_backups")) {
+            builder.alterTable(backups, table -> table.dropColumn("found_at"));
+        }
         builder.alterTable("backup_targets", table -> {
+            table.dropColumn("looked");
             table.dropColumn("recovery_sealed");
             table.dropColumn("recovery_key");
             table.dropColumn("recovery_made_at");
