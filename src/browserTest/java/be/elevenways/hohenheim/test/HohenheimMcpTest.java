@@ -180,7 +180,9 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "source hohenheim:reconcile_finding@admin",
         "source hohenheim:release_operation", "source hohenheim:release_operation@admin",
         "source hohenheim:release_operation@admin_picker", "source hohenheim:released_claim@admin",
-        "source hohenheim:spamservice_system_users"};
+        "source hohenheim:spamservice_system_users",
+        "source hohenheim:ssh_trap_line@admin", "source hohenheim:ssh_trap_try@admin",
+        "source hohenheim:ssh_trap_visit@admin"};
 
     @AfterAll
     static void cleanUp() {

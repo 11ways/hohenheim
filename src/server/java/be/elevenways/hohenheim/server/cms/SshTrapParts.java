@@ -85,7 +85,7 @@ public final class SshTrapParts {
     private static final String KEY = "key";
 
     private static final StringField ADDRESS = StringField.builder().name("address").nullable(true)
-        .label(words("from")).build();
+        .label(words("from")).help(words("read_address")).build();
 
     /** What an assistant is told of the trap: how it stands, and its visits, or all one address did there. */
     public record Told(@NonNull Microcopy standing, @NonNull List<Row> visits, @NonNull Map<UUID, List<Row>> lines,
