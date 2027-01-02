@@ -156,9 +156,11 @@ public final class KeptSettings {
                 Map<String, Object> there = new DryFileSource(whole).snapshot();
                 for (String path : FOLDERS) {
                     Object folder = valueAt(there, path);
-                    if (folder != null && !Files.isDirectory(Path.of(String.valueOf(folder)))) {
+                    if (folder == null || !Files.isDirectory(Path.of(String.valueOf(folder)))) {
                         own.setPath(path, valueAt(here, path));
-                        left.add(String.valueOf(folder));
+                        if (folder != null) {
+                            left.add(String.valueOf(folder));
+                        }
                     }
                 }
                 try {
@@ -169,10 +171,12 @@ public final class KeptSettings {
             }
             staged.commit();
         }
-        told.accept("Put the old server's settings back in " + file + (had ? "; what stood there is in " + before : "")
-            + (LOCAL.equals(name) ? ". The panel's port and this machine's folders and roles stay as they were here."
+        told.accept("Put back " + file + (LOCAL.equals(name) ? ", the old server's settings"
+                : ", what on the old server might reach a private address")
+            + (had ? "; what stood there is in " + before : "") + "."
+            + (LOCAL.equals(name) ? " The panel's port and this machine's folders and roles stay as they were here." : "")
             + (left.isEmpty() ? "" : " Folders of the old server that are not there on this machine: "
-                + String.join(", ", left) + ".") : ", which says what may reach a private address."));
+                + String.join(", ", left) + "."));
     }
 
     private static @Nullable Object valueAt(@NonNull Map<String, Object> settings, @NonNull String path) {

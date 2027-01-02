@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.recovery;
 
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.backup.RecoverySheetView;
 import be.elevenways.hohenheim.backup.RecoverySheetView.Fact;
@@ -21,12 +20,12 @@ import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.cms.HohenheimSecrets;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
-import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.edit.FieldLabels;
 import be.elevenways.zenit.common.orm.activity.ZenitActivityAction;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -330,8 +329,20 @@ public final class RecoverySheet {
                 roles.add(role.token());
             }
         }
-        String volumes = own ? blankToNull(Objects.requireNonNullElse(Zenit.SETTINGS_VALUES.getValue(
-            HohenheimSettings.Storage.VOLUME_ROOT), "")) : null;
+        // Whatever keeps folders needs a disk for them: the installer gives a machine without one no folders at all.
+        boolean folders = !own || HohenheimRoles.enabled(HohenheimRoles.Role.INSTANCES)
+            || HohenheimRoles.enabled(HohenheimRoles.Role.DATABASES);
+        String volumes = own ? VolumeBackends.volumeRoot() : "/opt/hohenheim/data/volumes";
+        List<String> install = new ArrayList<>(List.of("apt-get install -y unzip" + (folders ? " btrfs-progs" : "")));
+        if (folders) {
+            install.addAll(List.of("lsblk", "mkfs.btrfs /dev/DISK", "mkdir -p " + word(volumes),
+                "echo \"UUID=$(blkid -s UUID -o value /dev/DISK) " + volumes.replace(" ", "\\\\040")
+                    + " btrfs defaults,nofail 0 0\" >> /etc/fstab", "mount " + word(volumes)));
+        }
+        install.addAll(List.of("unzip -p hohenheim-server.jar hohenheim-host/install-host.sh > install-host.sh",
+            "bash install-host.sh --jar hohenheim-server.jar --roles "
+                + (roles.isEmpty() ? "ROLES" : String.join(",", roles))
+                + (folders ? " --volume-root " + word(volumes) : "")));
         List<String> one = new ArrayList<>();
         if (Boolean.TRUE.equals(storage.get(BackupTargetModel.PRIVATE_ADDRESSES_ALLOWED))) {
             // A fresh machine reaches no storage at a private address; a whole restore brings that with the settings.
@@ -343,14 +354,9 @@ public final class RecoverySheet {
         return List.of(
             new Step(words("step_off"), words("step_off_text").withArg("name", name), null, null),
             new Step(words("step_install"), (own ? words("step_install_text").withArg("version",
-                    LinkedServers.ownVersion()) : words("step_install_text_remembered")).withArg("name", name),
-                String.join("\n", "apt-get install -y unzip",
-                    "unzip -p hohenheim-server.jar hohenheim-host/install-host.sh > install-host.sh",
-                    "bash install-host.sh --jar hohenheim-server.jar --roles "
-                        + (roles.isEmpty() ? "ROLES" : String.join(",", roles))
-                        + (volumes == null ? "" : " --volume-root " + word(volumes))),
-                volumes == null ? words("step_install_after") : words("step_install_after_volumes")
-                    .withArg("folder", volumes)),
+                    LinkedServers.ownVersion()) : words("step_install_text_remembered")).withArg("name", name)
+                    .withArg("disk", folders ? words("step_install_disk") : Microcopy.literal("")),
+                String.join("\n", install), folders ? words("step_install_after") : null),
             fetch(storage, archive),
             new Step(words("step_restore"), words(sealed ? "step_restore_sealed" : "step_restore_text"),
                 String.join("\n", "systemctl stop hohenheim",
@@ -395,8 +401,10 @@ public final class RecoverySheet {
                 commands.addAll(List.of("umask 077", "cat > /root/recovery.key"));
             }
             // Never sftp's own batch (-b): it refuses a server whose key nobody confirmed yet, and asks no password.
-            commands.addAll(List.of("echo " + HostShell.quote("ls -1 " + word(place + folder)) + " | " + way + word(at),
-                way + word(at + ":" + place + archive) + " " + FETCHED));
+            // Nor "sftp host:path": that one cuts a path at its spaces, however the shell was given it.
+            for (String line : List.of("ls -1 " + word(place + folder), "get " + word(place + archive) + " " + FETCHED)) {
+                commands.add("echo " + HostShell.quote(line) + " | " + way + word(at));
+            }
             if (key) {
                 commands.add("rm /root/recovery.key");
             }

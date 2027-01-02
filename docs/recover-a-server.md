@@ -53,14 +53,22 @@ Its apps do no harm by themselves: they stay stopped until their data is back.
 A machine with Debian 13, with the same mount points as before where you can. Put `hohenheim-server.jar` on it, of the
 version the old server ran or newer (the sheet says which), and beside it:
 
-    apt-get install -y unzip
+    apt-get install -y unzip btrfs-progs
+    lsblk
+    mkfs.btrfs /dev/DISK
+    mkdir -p VOLUME-ROOT
+    echo "UUID=$(blkid -s UUID -o value /dev/DISK) VOLUME-ROOT btrfs defaults,nofail 0 0" >> /etc/fstab
+    mount VOLUME-ROOT
     unzip -p hohenheim-server.jar hohenheim-host/install-host.sh > install-host.sh
     bash install-host.sh --jar hohenheim-server.jar --roles ROLES --volume-root VOLUME-ROOT
 
-`VOLUME-ROOT` is where the apps' folders were: mount a btrfs disk there first. Without such a disk leave it out; the
-folders then come on the machine's own disk. Each further storage area the old server had needs its `--area`, and
-workspaces, system containers and virtual machines need `--incus-pool`; `bash install-host.sh --help` says how.
-`deploy-native.md` is the long form of this.
+The apps' folders need a disk of their own. `lsblk` names the disks: `DISK` is an empty one, and `mkfs.btrfs` erases it.
+`VOLUME-ROOT` is where the folders were, `/opt/hohenheim/data/volumes` unless the sheet says another. No disk to spare?
+Leave out the lines from `lsblk` to `mount`, and add `--volume-root-size 100` to the last line: a file of 100 GB on the
+machine's own disk holds them then. Without either, the apps get no folders at all, and nothing can be restored.
+
+Each further storage area the old server had needs its `--area`, and workspaces, system containers and virtual machines
+need `--incus-pool`; `bash install-host.sh --help` says how. `deploy-native.md` is the long form of this.
 
 ### 1c. Fetch the newest recovery archive
 
@@ -99,7 +107,7 @@ sheet, leave `/FOLDER` out.
 With a password:
 
     echo 'ls -1 FOLDER/control-plane/' | sftp -P PORT USER@HOST
-    sftp -P PORT USER@HOST:FOLDER/control-plane/NAME.zrec /opt/hohenheim/tmp/recovery.zrec
+    echo 'get FOLDER/control-plane/NAME.zrec /opt/hohenheim/tmp/recovery.zrec' | sftp -P PORT USER@HOST
 
 With a private key, write it to a file first and name it with `-i`:
 
@@ -107,10 +115,11 @@ With a private key, write it to a file first and name it with `-i`:
     cat > /root/recovery.key
     (paste the key, then Ctrl+D on an empty line)
     echo 'ls -1 FOLDER/control-plane/' | sftp -i /root/recovery.key -P PORT USER@HOST
-    sftp -i /root/recovery.key -P PORT USER@HOST:FOLDER/control-plane/NAME.zrec /opt/hohenheim/tmp/recovery.zrec
+    echo 'get FOLDER/control-plane/NAME.zrec /opt/hohenheim/tmp/recovery.zrec' | sftp -i /root/recovery.key -P PORT USER@HOST
     rm /root/recovery.key
 
-Without a folder on the sheet, leave `FOLDER/` out. Never use `sftp -b`: it answers no question.
+Without a folder on the sheet, leave `FOLDER/` out; one with a space in its name goes between double quotes, with the
+rest of its path. Never use `sftp -b`: it answers no question.
 
 **A Borg repository.** The archive is one of its archives. The new machine signs in with a key of its own, so the line
 that the third command shows must first be added on the repository's server, beside the one Hohenheim had:
@@ -164,6 +173,12 @@ restore takes one of those names too. On a new machine that command finds nothin
 Then sign in to the panel as before. Its address still leads to the old server: point it to the new machine where its
 domain is managed, or open the panel over SSH until then, with `ssh -L 3000:127.0.0.1:3000 root@NEW-MACHINE` and
 `http://localhost:3000`. It worked when the panel shows your apps. They are stopped; that is right.
+
+**Did this server have a master?** Then look at **Servers**: the master must answer. It gives a server the numbers of
+everything new, and a server that was put back uses none of its former ones again, so without its master no database and
+no app can be restored ("No numbers are left"). When the master is gone for good, press **Remove** on it there first. On
+the master, the page of this server says that it was restored to an earlier state; press **Go on with what ... has now**
+once its apps are back.
 
 ### 1e. Let it look through its storages
 
@@ -229,8 +244,9 @@ shared folder".
 ## 7. One app or one database, without a Hohenheim
 
 Needed: steps 1b and 1c, on any machine, a laptop included (then `java -jar hohenheim-server.jar` stands in the place of
-`hohenheim-offline`, and the paths are your own). The old server may still run: nothing is put back, and nothing in the
-storage is changed.
+`hohenheim-offline`, and the paths are your own). It needs no disk for the apps' folders: in 1b, leave out the lines from
+`lsblk` to `mount`, and `--volume-root` with its folder. The old server may still run: nothing is put back, and nothing in
+the storage is changed.
 
 When the storage is at a private address (10.x, 192.168.x, a VPN), a machine without the old server's settings may not
 reach it until this is said, in the folder the command runs in:

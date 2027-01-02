@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.MicrocopyText;
@@ -88,14 +89,16 @@ class RecoverySheetJourneyTest extends HohenheimTestBase {
             String password = "sesame-" + this.tag;
             Row sftp = storage("Offsite " + tag, SftpStorageKind.ID.toString(), Map.of(
                 SftpStorageKind.HOST.getName(), "box.example.test", SftpStorageKind.PORT.getName(), 2222,
-                SftpStorageKind.FOLDER.getName(), "/home/hohenheim", SftpStorageKind.USER.getName(), "keeper",
+                SftpStorageKind.FOLDER.getName(), "/home/our backups", SftpStorageKind.USER.getName(), "keeper",
                 SftpStorageKind.SIGN_IN.getName(), SftpStorageKind.SIGN_IN_PASSWORD,
                 SftpStorageKind.PASSWORD.getName(), password), made);
             int id = sftp.get(BackupTargetModel.ID);
             archived(id, ARCHIVE, false);
             choose("Offsite " + tag);
             assertThat(open()).as("step 3").contains("box.example.test", ARCHIVE, "None: whoever holds the archive",
-                    "sftp -P 2222 keeper@box.example.test:/home/hohenheim/" + ARCHIVE + " /opt/hohenheim/tmp/recovery.zrec",
+                    "echo 'get '\\''/home/our backups/" + ARCHIVE + "'\\'' /opt/hohenheim/tmp/recovery.zrec'"
+                        + " | sftp -P 2222 keeper@box.example.test", "mkfs.btrfs /dev/DISK",
+                    " --volume-root " + VolumeBackends.volumeRoot(), "--volume-root-size 100",
                     "hohenheim-offline --restore-control-plane /opt/hohenheim/tmp/recovery.zrec")
                 .doesNotContain("its backups and this archive are lost with it").doesNotContain(password);
             assertThat(page.locator("[data-hh-recovery-step]").count()).as("step 3: its steps").isEqualTo(6);
@@ -133,7 +136,7 @@ class RecoverySheetJourneyTest extends HohenheimTestBase {
             Row changed = Objects.requireNonNull(storages.findById(id));
             changed.set(BackupTargetModel.SETTINGS, Map.of(
                 SftpStorageKind.HOST.getName(), "box.example.test", SftpStorageKind.PORT.getName(), 2222,
-                SftpStorageKind.FOLDER.getName(), "/home/hohenheim", SftpStorageKind.USER.getName(), "keeper",
+                SftpStorageKind.FOLDER.getName(), "/home/our backups", SftpStorageKind.USER.getName(), "keeper",
                 SftpStorageKind.SIGN_IN.getName(), SftpStorageKind.SIGN_IN_PASSWORD,
                 SftpStorageKind.PASSWORD.getName(), "another-" + this.tag));
             storages.save(changed);

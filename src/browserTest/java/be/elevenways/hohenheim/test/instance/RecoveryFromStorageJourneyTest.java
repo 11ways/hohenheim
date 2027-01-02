@@ -9,7 +9,10 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
+import be.elevenways.hohenheim.server.backup.files.FileSets;
+import be.elevenways.hohenheim.server.backup.files.FileSource;
 import be.elevenways.hohenheim.server.cli.ListStorageBackupsCommand;
 import be.elevenways.hohenheim.server.cli.RestoreControlPlaneCommand;
 import be.elevenways.hohenheim.server.cli.UnpackBackupCommand;
@@ -45,11 +48,14 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -147,7 +153,8 @@ class RecoveryFromStorageJourneyTest {
         place(storage, token + "/instance-" + shop + "/20270101-030000-900.hib", Arrays.copyOf(whole, whole.length / 2));
         String album = token + "/instance-4711/20270101-040000-901.hib";
         Files.createDirectories(storage.resolve(album).getParent());
-        albumBackup(storage.resolve(album));
+        albumBackup(storage.resolve(album), new FileSets(world.target, token + "/files/S4711",
+            BackupKeys.of(FieldEncryption.requireKeyring())));
 
         // 3. Another machine with a copy of the archive and no Hohenheim: the offline command lists both storages by
         //    the names in the archive, and unpacks one app's backup and one dump into folders of files.
@@ -166,8 +173,12 @@ class RecoveryFromStorageJourneyTest {
                 Files.readSymbolicLink(unpacked.resolve("folders/photos/newest")).toString()))
             .as("step 3: THE ASSERTION, its folder with its files: %s", said)
             .containsExactly("first photo", "2026/one.jpg");
+        assertThat(Files.readString(unpacked.resolve("folders/scans/2025/page.txt")))
+            .as("step 3: THE ASSERTION, and the folder whose files never change, kept as a list beside it")
+            .isEqualTo("a scanned page");
         assertThat(said).as("step 3: and what each part is").contains("App Album, backed up at 2027-01-01T04:00:00Z")
-            .contains("folders/photos - its folder /data/photos");
+            .contains("folders/photos - its folder /data/photos")
+            .contains("folders/scans - its folder /data/scans, whose files never change: 1 files");
         assertThat(Files.readString(unpacked.resolve("settings.json"))).as("step 3: what it was").contains("fake/album");
         try (Stream<Path> left = Files.list(unpacked)) {
             assertThat(left.map(path -> path.getFileName().toString()).sorted().toList())
@@ -201,15 +212,19 @@ class RecoveryFromStorageJourneyTest {
         //    With a yes its database, its keys and its settings are there; what its install wrote of the machine stays.
         Path installed = Files.createDirectories(second.resolve("settings")).resolve("local.dry");
         new DrySettingsWriter(installed).set(HohenheimSettings.Database.BACKUP_RETENTION, 7)
-            .setPath("network.port", 3999).persist();
+            .setPath("network.port", 3999).setPath("hohenheim.storage.volume_root", second.resolve("disk").toString())
+            .persist();
         said = offline(second, 0, RestoreControlPlaneCommand.FLAG + "=" + copy,
             RestoreControlPlaneCommand.OLD_SERVER_IS_OFF);
-        assertThat(said).as("step 4: said").contains("Put the old server's settings back in " + installed);
+        assertThat(said).as("step 4: said").contains("Put back " + installed + ", the old server's settings");
         Map<String, Object> back = new DryFileSource(installed).snapshot();
         assertThat(((Map<?, ?>) ((Map<?, ?>) back.get("hohenheim")).get("database")).get("backup_retention"))
             .as("step 4: THE ASSERTION, the number of backups to keep is the lost server's").isEqualTo(30);
         assertThat(((Map<?, ?>) back.get("network")).get("port")).as("step 4: its panel's port this machine's")
             .isEqualTo(3999);
+        assertThat(((Map<?, ?>) ((Map<?, ?>) back.get("hohenheim")).get("storage")).get("volume_root"))
+            .as("step 4: and the disk its install gave it for folders, of which the lost one named none")
+            .isEqualTo(second.resolve("disk").toString());
 
         // 5. It starts, looks through its storages by itself and knows that night's backups, each of its app and
         //    database, at the moment it was made; the later app's has no app. What does not open is named on its
@@ -267,8 +282,11 @@ class RecoveryFromStorageJourneyTest {
         Files.write(file, bytes);
     }
 
-    /** Writes a whole backup of an app named Album, its folder photos a tar made by the tar program, sealed here. */
-    private void albumBackup(@NonNull Path archive) throws IOException {
+    /**
+     * Writes a whole backup of an app named Album, sealed here: its folder photos a tar made by the tar program, and its
+     * folder scans, whose files never change, a list that names the folder itself first, as a server's reading does.
+     */
+    private void albumBackup(@NonNull Path archive, @NonNull FileSets scans) throws IOException {
         Path photos = Files.createDirectories(this.tmp.resolve("album-source/2026"));
         Files.writeString(photos.resolve("one.jpg"), "first photo", StandardCharsets.UTF_8);
         Files.createSymbolicLink(photos.resolveSibling("newest"), Path.of("2026/one.jpg"));
@@ -282,7 +300,36 @@ class RecoveryFromStorageJourneyTest {
             List.of(), List.of(new BackupManifest.HostVolumeEntry(new BackupManifest.VolumeDeclaration("photos",
                 "/data/photos", null, false, false, false, null), new BackupManifest.PayloadEntry("photos.tar",
                 BackupArchive.sha256Of(tar), Files.size(tar)))), null, null);
+        FileSets.Made list = scans.send(new Scans(), null, this.tmp.resolve("scans.journal"), new FileSets.Watch() {
+            @Override
+            public void sent(double part) {
+            }
+
+            @Override
+            public void listed(FileSets.@NonNull Made made) {
+            }
+        });
+        manifest = manifest.withWriteOnce(List.of(new BackupManifest.WriteOnceEntry(new BackupManifest.VolumeDeclaration(
+            "scans", "/data/scans", null, false, false, false, null), list.listKey(), list.listSha(), list.files(),
+            list.bytes())));
         BackupArchive.create(manifest, Map.of(BackupArchive.HOST_VOLUME_PREFIX + "photos.tar", tar), archive, keyring);
+    }
+
+    private record Scans() implements FileSource {
+
+        private static final byte[] PAGE = "a scanned page".getBytes(StandardCharsets.UTF_8);
+
+        @Override
+        public @NonNull List<Found> list() {
+            Instant made = Instant.parse("2025-12-01T10:00:00Z");
+            return List.of(new Found("./", 0, made, "0:0:755"), new Found("2025/", 0, made, "0:0:755"),
+                new Found("2025/page.txt", PAGE.length, made, "0:0:644"));
+        }
+
+        @Override
+        public @NonNull InputStream open(@NonNull String path) {
+            return new ByteArrayInputStream(PAGE);
+        }
     }
 
     private static @NonNull String answerOf(@NonNull ForkedHohenheim server, @NonNull String question) {
