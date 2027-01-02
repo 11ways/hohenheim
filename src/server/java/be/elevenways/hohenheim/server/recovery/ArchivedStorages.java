@@ -62,6 +62,9 @@ public final class ArchivedStorages implements AutoCloseable {
     /** What an unpack needs free beside each byte of a stored backup: its sealed copy, its opened one, its files. */
     private static final int COPIES = 3;
 
+    /** The folder itself as its list names it (FileSource.Found), made already. */
+    private static final String ROOT = "./";
+
     /** An unpacked tar of a large folder on a slow disk. */
     private static final Duration UNTAR_LIMIT = Duration.ofHours(12);
 
@@ -370,6 +373,9 @@ public final class ArchivedStorages implements AutoCloseable {
         sets.requireThere(entries);
         int[] written = new int[1];
         sets.openEach(entries, (entry, plain) -> {
+            if (ROOT.equals(entry.path())) {
+                return;
+            }
             Path path = inside(into, entry.path());
             if (entry.folder()) {
                 Files.createDirectories(path);
