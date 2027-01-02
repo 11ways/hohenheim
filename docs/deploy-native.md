@@ -294,7 +294,8 @@ What each step does, in order:
    system they were made on is back; after moving the data to another disk, press
    **The data is on this disk** on the server's page (`server_area_set accept_data=true`).
    After a replaced disk or a reinstalled server, press **This disk is new and empty**
-   (`new_storage=true`) and follow `recover-a-server.md`.
+   (`new_storage=true`) and follow `recover-a-server.md`. Keep each server's recovery sheet (its page in the
+   panel) outside it: it holds the address and the key of its backups.
 8b. **btrfs compression** -- with `--btrfs-compress <algo[:level]>` (`zstd:1` to `zstd:15`, `lzo`, `zlib:1` to
    `zlib:9`; `zstd` and `zlib` alone are level 3; anything else is refused before anything changes): every btrfs
    filesystem holding the volume root, a btrfs `--area` or an `--incus-pool` place gets `compress=<algo[:level]>` on
