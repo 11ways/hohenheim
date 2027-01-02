@@ -12,8 +12,8 @@ import java.util.List;
  * What a model finds in what was started after an SSH sign-in (lane hh-trap, 2027-01-01): one row a look, its outcome
  * on the sign-in and on each line, and whether a linked server lets its lines be judged where the copy is.
  *
- * The folders inside a volume of files that never change that are left out of its backups or do change, and when a split
- * volume was kept (lane hh-countries, 2027-01-02).
+ * The folders inside a volume of files that never change that are left out of its backups or do change, whether its app
+ * deletes files of its own there, and when a split volume was kept (2027-01-02).
  *
  * The SSH trap of a server (lane hh-trap, 2027-01-02): how it stands, who got in, what they did and the names they tried.
  *
@@ -68,6 +68,8 @@ public final class M036_SshChecks extends HohenheimMigration {
             builder.alterTable(volumes, table -> {
                 table.addColumn("left_out", ColumnType.JSON, column -> column.nullable(true));
                 table.addColumn("changing", ColumnType.JSON, column -> column.nullable(true));
+                table.addColumn("app_deletes", ColumnType.BOOLEAN,
+                    column -> column.nullable(false).defaultValue(false));
             });
         }
         builder.alterTable("instance_volumes", table ->
@@ -141,6 +143,7 @@ public final class M036_SshChecks extends HohenheimMigration {
         builder.alterTable("instance_volumes", table -> table.dropColumn("split_kept_at"));
         for (String volumes : List.of("instance_volumes", "instance_template_volumes")) {
             builder.alterTable(volumes, table -> {
+                table.dropColumn("app_deletes");
                 table.dropColumn("changing");
                 table.dropColumn("left_out");
             });

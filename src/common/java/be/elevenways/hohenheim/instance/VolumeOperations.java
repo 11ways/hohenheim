@@ -69,7 +69,8 @@ public final class VolumeOperations {
         .add(QUOTA_MB).add(InstanceVolumeModel.EXCLUSIVE).add(InstanceVolumeModel.IN_PLACE)
         .add(InstanceVolumeModel.OWNER_UID).add(InstanceVolumeModel.OWNER_GID).add(PLACED_ON)
         .add(InstanceVolumeModel.KEPT).add(NOT_KEPT_CONFIRMED).add(InstanceVolumeModel.WRITE_ONCE)
-        .add(InstanceVolumeModel.LEFT_OUT).add(InstanceVolumeModel.CHANGING).build();
+        .add(InstanceVolumeModel.LEFT_OUT).add(InstanceVolumeModel.CHANGING)
+        .add(InstanceVolumeModel.APP_DELETES).build();
 
     /**
      * @param in_place  whether its files are overwritten in place; fixed once the volume is declared
@@ -81,13 +82,15 @@ public final class VolumeOperations {
      * @param write_once whether its files never change once written; null keeps the stored fact (a new volume: not)
      * @param left_out  the folders inside it that its backups leave empty, by their path there
      * @param changing  the folders inside it whose files do change, by their path there
+     * @param app_deletes whether its app deletes files of its own there, in a volume whose files never change
      */
     public record Declaration(@Nullable Integer instance_id, @Nullable String name,
                               @Nullable String container_path, @Nullable Integer size_limit_mb,
                               @Nullable Boolean exclusive, @Nullable Boolean in_place,
                               @Nullable Integer owner_uid, @Nullable Integer owner_gid, @Nullable String area,
                               @Nullable Boolean kept, boolean confirm_not_kept, @Nullable Boolean write_once,
-                              @Nullable List<String> left_out, @Nullable List<String> changing) {}
+                              @Nullable List<String> left_out, @Nullable List<String> changing,
+                              @Nullable Boolean app_deletes) {}
 
     private static final OperationInput<Declaration> INPUT = OperationInput.of(FORM, Declaration.class,
         values -> new Declaration(values.get(InstanceVolumeModel.INSTANCE_ID), values.get(InstanceVolumeModel.NAME),
@@ -96,7 +99,8 @@ public final class VolumeOperations {
             values.get(InstanceVolumeModel.OWNER_UID), values.get(InstanceVolumeModel.OWNER_GID),
             values.get(PLACED_ON), values.get(InstanceVolumeModel.KEPT),
             Boolean.TRUE.equals(values.get(NOT_KEPT_CONFIRMED)), values.get(InstanceVolumeModel.WRITE_ONCE),
-            values.get(InstanceVolumeModel.LEFT_OUT), values.get(InstanceVolumeModel.CHANGING)));
+            values.get(InstanceVolumeModel.LEFT_OUT), values.get(InstanceVolumeModel.CHANGING),
+            values.get(InstanceVolumeModel.APP_DELETES)));
     private static final SubjectType<Row> SUBJECT = SubjectType.record(InstanceVolumeModel.REF);
     public static final Operation<Void, Declaration, Integer> CREATE =
             Operation.declare(HohenheimIds.id("declare_volume"))
@@ -172,19 +176,23 @@ public final class VolumeOperations {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area"))
         .help(HohenheimMicrocopy.HELP.of("split_area")).build();
     public static final FormSpec SPLIT_FORM = FormSpec.builder().add(SPLIT_FOLDER).add(SPLIT_NAME).add(SPLIT_AREA)
-        .add(InstanceVolumeModel.LEFT_OUT).add(InstanceVolumeModel.CHANGING).build();
+        .add(InstanceVolumeModel.LEFT_OUT).add(InstanceVolumeModel.CHANGING)
+        .add(InstanceVolumeModel.APP_DELETES).build();
 
     /**
      * @param area     the name or mount point of the storage area it goes to, null for the one the folder lies on
      * @param left_out the folders inside the new volume that its backups leave empty
      * @param changing the folders inside the new volume whose files do change
+     * @param app_deletes whether the app deletes files of its own there
      */
     public record SplitChoice(@Nullable String folder, @Nullable String name, @Nullable String area,
-                              @Nullable List<String> left_out, @Nullable List<String> changing) {}
+                              @Nullable List<String> left_out, @Nullable List<String> changing,
+                              @Nullable Boolean app_deletes) {}
 
     private static final OperationInput<SplitChoice> SPLIT_INPUT = OperationInput.of(SPLIT_FORM, SplitChoice.class,
         values -> new SplitChoice(values.get(SPLIT_FOLDER), values.get(SPLIT_NAME), values.get(SPLIT_AREA),
-            values.get(InstanceVolumeModel.LEFT_OUT), values.get(InstanceVolumeModel.CHANGING)));
+            values.get(InstanceVolumeModel.LEFT_OUT), values.get(InstanceVolumeModel.CHANGING),
+            values.get(InstanceVolumeModel.APP_DELETES)));
 
     /**
      * Makes a folder inside a volume a volume of its own, whose files never change, and serves the app from it; the

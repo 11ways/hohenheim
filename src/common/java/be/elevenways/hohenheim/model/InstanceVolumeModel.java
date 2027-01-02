@@ -171,6 +171,13 @@ public class InstanceVolumeModel extends Model {
     public static final ListField<String> CHANGING = SCHEMA.addField(changingField());
 
     /**
+     * Whether the app of a volume whose files never change deletes files of its own there: it never writes one again
+     * but lets go of those it needs no longer. One that went is then counted on the backup and nobody is alerted,
+     * unless very much went at once; one that changed is told as ever.
+     */
+    public static final BooleanField APP_DELETES = SCHEMA.addField(appDeletesField());
+
+    /**
      * When the folder this volume was split off was emptied for good (FolderSplits.keep); null for a volume that was not
      * split off, that waits for a person's word, or that was kept before this was written down.
      */
@@ -190,6 +197,14 @@ public class InstanceVolumeModel extends Model {
         return ListField.builder(StringField.builder().name("folder").build()).name("changing")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_changing"))
             .help(HohenheimMicrocopy.HELP.of("volume_changing")).build();
+    }
+
+    /** THE declaration of an app that deletes files of its own, a volume's and a template volume's field alike. */
+    public static @NonNull BooleanField appDeletesField() {
+        return BooleanField.builder("app_deletes").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_app_deletes"))
+            .help(HohenheimMicrocopy.HELP.of("volume_app_deletes"))
+            .build();
     }
 
     /** THE declaration of the never-change-once-written fact, a volume's and a template volume's field alike. */

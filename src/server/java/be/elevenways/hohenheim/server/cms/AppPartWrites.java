@@ -49,7 +49,7 @@ public final class AppPartWrites {
         .settings(List.of(InstanceVolumeModel.CONTAINER_PATH, VolumeOperations.QUOTA_MB,
             InstanceVolumeModel.EXCLUSIVE, InstanceVolumeModel.IN_PLACE, InstanceVolumeModel.OWNER_UID,
             InstanceVolumeModel.OWNER_GID, InstanceVolumeModel.KEPT, InstanceVolumeModel.WRITE_ONCE,
-            InstanceVolumeModel.LEFT_OUT, InstanceVolumeModel.CHANGING))
+            InstanceVolumeModel.LEFT_OUT, InstanceVolumeModel.CHANGING, InstanceVolumeModel.APP_DELETES))
         .changeOnly(List.of(VolumeOperations.NOT_KEPT_CONFIRMED))
         .changeApplies(Applicability.batch((volumes, access, source) ->
             VolumeDeclarationOperations.notDatabaseFolders(volumes)), VolumeDeclarationOperations::sizedByItsServer)

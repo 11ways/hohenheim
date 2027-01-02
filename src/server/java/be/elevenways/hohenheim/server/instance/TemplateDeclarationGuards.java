@@ -87,12 +87,15 @@ public final class TemplateDeclarationGuards {
             Boolean.TRUE.equals(draft.get(InstanceTemplateVolumeModel.WRITE_ONCE)),
             row.afterWrite(InstanceTemplateVolumeModel.LEFT_OUT, stored),
             row.afterWrite(InstanceTemplateVolumeModel.CHANGING, stored),
+            row.afterWrite(InstanceTemplateVolumeModel.APP_DELETES, stored),
             had);
         // Written only where it says something: a save of another setting is no change of these.
         if (!inside.equals(had) || row.has(InstanceTemplateVolumeModel.LEFT_OUT.getName())
-                || row.has(InstanceTemplateVolumeModel.CHANGING.getName())) {
+                || row.has(InstanceTemplateVolumeModel.CHANGING.getName())
+                || row.has(InstanceTemplateVolumeModel.APP_DELETES.getName())) {
             row.set(InstanceTemplateVolumeModel.LEFT_OUT, inside.leftOut());
             row.set(InstanceTemplateVolumeModel.CHANGING, inside.changing());
+            row.set(InstanceTemplateVolumeModel.APP_DELETES, inside.appDeletes());
         }
         Integer templateId = draft.get(InstanceTemplateVolumeModel.TEMPLATE_ID);
         if (templateId == null) throw Violations.ofField("template_id", null,

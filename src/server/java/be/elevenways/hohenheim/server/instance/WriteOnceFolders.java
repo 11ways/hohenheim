@@ -27,6 +27,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -73,11 +74,29 @@ public final class WriteOnceFolders {
     private static final int LISTING_MOST_BYTES = 1 << 30;
     private static final int NAMED = 5;
 
+    /**
+     * How much is very much for an app that deletes files of its own: one in this many of the files the backup before
+     * held, less those that came since.
+     *
+     * AIDEV-NOTE: a content store lets go of a few files a night, and one that packs its files puts one new file in the
+     * place of each, by the thousand in one night: counted by what came in return that is nothing lost. A quarter that
+     * nothing replaced is what a lost drive, an empty mount or a broken app looks like. Counted in files, never bytes,
+     * as the packed form of a file is a fraction of its size.
+     */
+    private static final int MUCH_PART = 4;
+
+    /** Fewer files than this are never very much, unless they were all of them. */
+    private static final int MUCH_LEAST = 10;
+
     private WriteOnceFolders() {
     }
 
-    /** One folder as a backup sent it. */
-    public record Sent(@NonNull Row volume, FileSets.@NonNull Made made) {
+    /**
+     * One folder as a backup sent it; what may change or go in it is in no count ({@link InsideFolders#mayDiffer}).
+     *
+     * @param since the list of the backup before it was compared with, null for a first backup
+     */
+    public record Sent(@NonNull Row volume, FileSets.@NonNull Made made, @Nullable String since) {
 
         @NonNull Map<String, Object> summary() {
             Map<String, Object> said = new LinkedHashMap<>();
@@ -87,27 +106,52 @@ public final class WriteOnceFolders {
             said.put("bytes", this.made.bytes());
             said.put("sent", this.made.sent());
             said.put("sent_bytes", this.made.sentBytes());
-            said.put("gone", this.unexpected(this.made.gone()).size());
-            said.put("changed", this.unexpected(this.made.changed()).size());
+            if (this.made.before() != null) {
+                said.put("gone", this.made.gone().size());
+                said.put("changed", this.made.changed().size());
+            }
             return said;
         }
 
-        /** @return those of the files that changed or went which the folder is declared not to have */
-        private @NonNull List<String> unexpected(@NonNull List<String> files) {
-            InsideFolders inside = InsideFolders.of(this.volume);
-            return files.stream().filter(file -> !inside.mayDiffer(file)).toList();
+        /** @return whether so much went with nothing in its place that it is no ordinary deleting (MUCH_PART) */
+        private boolean muchGone() {
+            int before = Objects.requireNonNullElse(this.made.before(), 0);
+            int lost = this.made.gone().size() - this.made.came();
+            return lost > 0 && (lost == before || lost >= MUCH_LEAST && (long) lost * MUCH_PART >= before);
         }
 
-        /** @return what changed or went in a folder declared to have no such file, null when nothing did */
-        @Nullable Microcopy told() {
-            List<String> changed = this.unexpected(this.made.changed());
-            List<String> gone = this.unexpected(this.made.gone());
-            List<String> names = new ArrayList<>(changed);
-            names.addAll(gone);
-            return names.isEmpty() ? null : HohenheimMicrocopy.VIOLATIONS.of("volume_write_once_differs")
+        private @NonNull Microcopy words(@NonNull String key, @NonNull List<String> files) {
+            return HohenheimMicrocopy.VIOLATIONS.of(key)
                 .withArg("name", String.valueOf((Object) this.volume.get(InstanceVolumeModel.NAME)))
-                .withArg("changed", changed.size()).withArg("gone", gone.size())
-                .withArg("files", String.join(", ", names.subList(0, Math.min(NAMED, names.size()))));
+                .withArg("changed", this.made.changed().size()).withArg("gone", this.made.gone().size())
+                .withArg("before", this.made.before())
+                .withArg("files", String.join(", ", files.subList(0, Math.min(NAMED, files.size()))));
+        }
+
+        /** Says on the run what changed or went since the backup before, and alerts where nothing should have. */
+        private void tell(int instanceId) {
+            if (this.made.before() == null && this.since != null) {
+                OperationTold.tell(this.words("volume_write_once_not_compared", List.of()));
+                return;
+            }
+            List<String> changed = this.made.changed();
+            List<String> gone = this.made.gone();
+            if (changed.isEmpty() && gone.isEmpty()) return;
+            if (!InsideFolders.of(this.volume).appDeletes()) {
+                List<String> names = new ArrayList<>(changed);
+                names.addAll(gone);
+                alert(instanceId, "write_once_differs_subject", this.words("volume_write_once_differs", names));
+                return;
+            }
+            boolean much = this.muchGone();
+            List<Microcopy> wrong = new ArrayList<>();
+            if (!changed.isEmpty()) wrong.add(this.words("volume_write_once_changed", changed));
+            if (much) wrong.add(this.words("volume_write_once_much_gone", gone));
+            if (!wrong.isEmpty()) {
+                alert(instanceId, changed.isEmpty() ? "write_once_much_gone_subject" : "write_once_differs_subject",
+                    wrong.size() == 1 ? wrong.getFirst() : Microcopy.sentences(wrong));
+            }
+            if (!much && !gone.isEmpty()) OperationTold.tell(this.words("volume_write_once_gone", gone));
         }
     }
 
@@ -125,10 +169,32 @@ public final class WriteOnceFolders {
                 .map(folder -> String.valueOf((Object) folder.get(InstanceVolumeModel.NAME))).toList()));
     }
 
-    /** Tells the operators that files of a folder declared to have none that change did. */
-    static void alert(int instanceId, @NonNull Microcopy differs) {
+    /** Tells of each folder a backup sent what changed or went in it since the backup before. */
+    static void tell(int instanceId, @NonNull List<Sent> folders) {
+        folders.forEach(folder -> folder.tell(instanceId));
+    }
+
+    /** Tells the run and the operators of a folder's files that changed or went and should not have. */
+    private static void alert(int instanceId, @NonNull String subject, @NonNull Microcopy differs) {
+        OperationTold.tell(differs);
         Alerts.trySend(NotificationEvents.WRITE_ONCE_DIFFERS, Alerts.about(InstanceModel.MODEL_ID, instanceId),
-            HohenheimMicrocopy.ALERT.of("write_once_differs_subject"), differs);
+            HohenheimMicrocopy.ALERT.of(subject), differs);
+    }
+
+    /** @return per folder whose files never change what a backup holds of it, and what changed or went before it */
+    public static @NonNull List<Microcopy> heldWords(@NonNull Row backup) {
+        List<Microcopy> said = new ArrayList<>();
+        for (Map<String, Object> folder : InstanceBackupModel.writeOnceOf(backup)) {
+            if (!(folder.get("files") instanceof Number files) || !(folder.get("sent") instanceof Number sent)) continue;
+            // Nothing to compare with, or it could not be read: not said to be none.
+            boolean compared = folder.get("gone") instanceof Number && folder.get("changed") instanceof Number;
+            Microcopy words = HohenheimMicrocopy.INSTANCE_BACKUP.of(compared ? "backup_write_once"
+                    : "backup_write_once_not_compared").withArg("name", String.valueOf(folder.get("name")))
+                .withArg("files", files).withArg("sent", sent);
+            said.add(!compared ? words : words.withArg("gone", (Number) folder.get("gone"))
+                .withArg("changed", (Number) folder.get("changed")));
+        }
+        return said;
     }
 
     // -- backing up ---------------------------------------------------------------------------------------------------
@@ -143,6 +209,7 @@ public final class WriteOnceFolders {
                      @NonNull DoubleConsumer progress) throws IOException {
         List<Sent> sent = run.sent;
         for (Row volume : run.folders) {
+            InsideFolders inside = InsideFolders.of(volume);
             int volumeId = volume.get(InstanceVolumeModel.ID);
             String name = volume.get(InstanceVolumeModel.NAME);
             run.hold(prefixOf(volumeId));
@@ -150,12 +217,18 @@ public final class WriteOnceFolders {
                 + Objects.requireNonNullElse((Object) backup.get(InstanceBackupModel.TARGET_ID), "storage"));
             run.journals.add(journal);
             FileSets sets = new FileSets(storage, prefixOf(volumeId), keys());
-            sent.add(new Sent(volume, sets.send(new Folder(volume), newestList(backup, name, prefixOf(volumeId)), journal,
+            String since = newestList(backup, name, prefixOf(volumeId));
+            sent.add(new Sent(volume, sets.send(new Folder(volume), since, journal,
                 new FileSets.Watch() {
                     @Override
                     public void beforeSending() throws IOException {
                         stops.check();
                     }
+                    @Override
+                    public boolean counts(@NonNull String path) {
+                        return !inside.mayDiffer(path);
+                    }
+
 
                     @Override
                     public void sent(double part) {
@@ -165,13 +238,13 @@ public final class WriteOnceFolders {
                     @Override
                     public void listed(FileSets.@NonNull Made made) {
                         List<Map<String, Object>> all = new ArrayList<>(sent.stream().map(Sent::summary).toList());
-                        all.add(new Sent(volume, made).summary());
+                        all.add(new Sent(volume, made, since).summary());
                         Map<String, Object> summary = new LinkedHashMap<>(InstanceBackupModel.summaryOf(backup));
                         summary.put(InstanceBackupModel.SUMMARY_WRITE_ONCE, all);
                         backup.set(InstanceBackupModel.SUMMARY, summary);
                         Models.get(InstanceBackupModel.class).saveWritten(backup);
                     }
-                })));
+                }), since));
         }
     }
 

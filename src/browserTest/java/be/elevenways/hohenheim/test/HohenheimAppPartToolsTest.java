@@ -143,6 +143,22 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("list", Map.of("kind", "volume", "search", "data")).text())
                 .as("step 1: THE ASSERTION (R9 P4), listed with its app and where it is mounted").contains(volumeCode)
                 .contains("app: " + gitCode).contains("mounted at /data");
+            // 1a. An app that deletes files of its own is only said of a volume whose files never change: refused
+            //     alone, taken with write_once, said by the read, kept by a change of something else and gone with it.
+            McpHttpSession.Answer deletes = admin.call("volume_set", Map.of("code", volumeCode, "app_deletes", true));
+            assertThat(List.of(deletes.error(), deletes.text().contains("only for a volume whose files never change")))
+                .as("step 1a: refused in words: " + deletes.text()).containsExactly(true, true);
+            McpHttpSession.Answer both = admin.call("volume_set", Map.of("code", volumeCode, "write_once", true,
+                "app_deletes", true));
+            assertThat(both.error()).as("step 1a: " + both.text()).isFalse();
+            admin.call("volume_set", Map.of("code", volumeCode, "size_limit_mb", 129));
+            assertThat(admin.call("read", Map.of("codes", List.of(volumeCode))).text())
+                .as("step 1a: THE ASSERTION, kept and said").contains("its app deletes files itself")
+                .contains("app_deletes (Its app deletes files itself): true");
+            assertThat(admin.call("volume_set", Map.of("code", volumeCode, "write_once", false)).error())
+                .as("step 1a: files that may change after all").isFalse();
+            assertThat((Boolean) row(InstanceVolumeModel.MODEL_ID, volumeId).get(InstanceVolumeModel.APP_DELETES))
+                .as("step 1a: it goes with the promise").isFalse();
             McpHttpSession.Answer destroyed = admin.call("delete", Map.of("code", volumeCode));
             assertThat(destroyed.error()).as("step 1: " + destroyed.text()).isFalse();
             assertThat(Models.get(InstanceVolumeModel.class).findById(volumeId)).as("step 1: gone").isNull();

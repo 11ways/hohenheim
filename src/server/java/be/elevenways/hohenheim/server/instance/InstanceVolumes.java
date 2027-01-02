@@ -988,6 +988,9 @@ public final class InstanceVolumes {
                 said = HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_changing").withArg("read", said)
                     .withArg("folders", String.join(", ", inside.changing()));
             }
+            if (inside.appDeletes()) {
+                said = HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_app_deletes").withArg("read", said);
+            }
         }
         // Who its folder itself is given to, where its declaration names one; a folder left as made says nothing.
         Owner owner = Owner.of(volume);

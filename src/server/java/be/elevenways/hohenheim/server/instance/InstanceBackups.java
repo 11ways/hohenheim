@@ -1604,13 +1604,7 @@ public final class InstanceBackups {
             }
             backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
             neverChanging.complete();
-            for (WriteOnceFolders.Sent folder : lists) {
-                Microcopy differs = folder.told();
-                if (differs != null) {
-                    OperationTold.tell(differs);
-                    WriteOnceFolders.alert(instanceId, differs);
-                }
-            }
+            WriteOnceFolders.tell(instanceId, lists);
             this.instances.operations().afterRelease(instanceId, () -> {
                 publish(backup);
                 pruneForRetention(instanceId, targetId, storage);

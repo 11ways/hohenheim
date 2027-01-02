@@ -85,11 +85,15 @@ public final class FileSets {
      * @param bytes     what they hold together
      * @param sent      how many of them this run sent
      * @param sentBytes what those hold together
-     * @param gone      the files of the backup before that stand there no longer
-     * @param changed   the files of the backup before that hold other bytes now
+     * @param gone      the files of the backup before that stand there no longer, those its watch counts
+     * @param changed   the files of the backup before that hold other bytes now, those its watch counts
+     * @param before    how many files the backup before held, those its watch counts; null where there was none, or its
+     *                  list could not be read: what changed or went since is then not known, never none
+     * @param came      how many files this backup holds that the one before did not, those its watch counts
      */
     public record Made(@NonNull String listKey, @NonNull String listSha, int files, long bytes, int sent,
-                       long sentBytes, @NonNull List<String> gone, @NonNull List<String> changed) {
+                       long sentBytes, @NonNull List<String> gone, @NonNull List<String> changed,
+                       @Nullable Integer before, int came) {
     }
 
     private final @NonNull StorageAdapter storage;
@@ -158,7 +162,8 @@ public final class FileSets {
     public @NonNull Made send(@NonNull FileSource source, @Nullable String newestList, @NonNull Path journal,
                               @NonNull Watch watch) throws IOException {
         Run run = new Run();
-        Map<String, FileSetList.Entry> before = newestList == null ? Map.of() : this.readOrNothing(newestList);
+        Map<String, FileSetList.Entry> known = newestList == null ? null : this.readOrNothing(newestList);
+        Map<String, FileSetList.Entry> before = known == null ? Map.of() : known;
         this.learnWhatLies(run, before.values(), journaled(journal));
 
         // Twice: what changed while the first pass sent (the hours of a first run) is sent again by the second.
@@ -181,8 +186,10 @@ public final class FileSets {
 
         List<String> gone = new ArrayList<>();
         List<String> changed = new ArrayList<>();
+        int counted = 0;
         for (FileSetList.Entry was : before.values()) {
-            if (was.folder()) continue;
+            if (was.folder() || !watch.counts(was.path())) continue;
+            counted++;
             FileSetList.Entry now = run.held.get(was.path());
             if (now == null) {
                 gone.add(was.path());
@@ -192,13 +199,17 @@ public final class FileSets {
         }
         int files = (int) run.held.values().stream().filter(entry -> !entry.folder()).count();
         long bytes = run.held.values().stream().mapToLong(FileSetList.Entry::size).sum();
+        Integer earlier = known == null ? null : (Integer) counted;
+        int came = (int) run.held.values().stream().filter(entry -> !entry.folder()
+            && !before.containsKey(entry.path()) && watch.counts(entry.path())).count();
         String key = this.lists() + Uuids.v7();
         BackupStorages.Sent list = BackupStorages.storeWriting(this.storage, key, 256L * (run.held.size() + 1),
             out -> BackupCipher.encryptDeflatedTo(LIST_MAGIC, out, this.keys,
                 plain -> FileSetList.write(run.held.values(), plain)),
-            sent -> watch.listed(new Made(key, sent.sha256(), files, bytes, run.sent, run.sentBytes, gone, changed)));
+            sent -> watch.listed(new Made(key, sent.sha256(), files, bytes, run.sent, run.sentBytes, gone, changed,
+                earlier, came)));
         this.requireStored(key, list.sha256());
-        return new Made(key, list.sha256(), files, bytes, run.sent, run.sentBytes, gone, changed);
+        return new Made(key, list.sha256(), files, bytes, run.sent, run.sentBytes, gone, changed, earlier, came);
     }
 
     /** Knows of the files of the list before and of the journal those whose object lies in the storage now. */
@@ -221,6 +232,11 @@ public final class FileSets {
          * @throws BackupStorages.Failure to end the run here: what it sent is taken up by the owner's next one
          */
         default void beforeSending() throws IOException {
+        }
+
+        /** @return whether it counts that this file came, changed or went: false for one the owner expects to */
+        default boolean counts(@NonNull String path) {
+            return true;
         }
 
         /** Told the part of the bytes to send that was sent. */
@@ -422,13 +438,13 @@ public final class FileSets {
         }
     }
 
-    /** The newest list as what is known; one that cannot be read makes nothing known, so every file is sent. */
-    private @NonNull Map<String, FileSetList.Entry> readOrNothing(@NonNull String listKey) {
+    /** The newest list as what is known; null for one that cannot be read, so every file is sent. */
+    private @Nullable Map<String, FileSetList.Entry> readOrNothing(@NonNull String listKey) {
         try {
             return this.read(listKey);
         } catch (IOException unread) {
             Blast.log("FILE SETS: the list before could not be read, every file is sent again -", unread.getMessage());
-            return Map.of();
+            return null;
         }
     }
 

@@ -190,6 +190,30 @@ Before a release Hohenheim copies the app's kept folders on its server, as a way
 A roll back starts the release before and leaves the data as it is. When the copy from before that release is gone, its
 question and its answer say so and name the backup of that date.
 
+### A folder whose files never change
+
+For photos or uploads an app only adds to, a volume can be marked `write_once`: a backup then sends its new files alone,
+and no release copy or snapshot holds it. One alert a night tells of a file that changed or went after all; the backups
+before it still hold that file. What is an exception is said beside it, on the volume's form, by `volume_set`,
+`template_volume_set` and `volume_split`:
+
+| Setting | For | What a backup does |
+|---|---|---|
+| `left_out` | folders with nothing to keep (`tmp`) | holds the folder, nothing in it; a restore brings it back empty |
+| `changing` | folders whose files do change (`derived`) | holds them as they are, tells of no difference |
+| `app_deletes` | an app that never rewrites a file but deletes those it no longer needs | counts the files that are gone on its own line, alerts nobody |
+
+Every app that keeps its uploads in Zenit's content store wants `app_deletes`: it deletes what nobody refers to any more, and
+puts a packed form in the place of a file. Two things still alert there:
+
+- **A file that changed**, which such an app never does.
+- **Very many gone at once**: a quarter of the folder's files or more (ten at least), or all of them, after as many are
+  taken off as came new since. So a night in which the store packs everything is quiet, as each file has one in its place;
+  a lost drive, an empty mount or an app that deletes wildly is not. Files are counted, never bytes: a few large films
+  gone from among thousands of small files are on the backup's line alone.
+
+Off unless somebody says so: a volume that stands goes on alerting of every file that went.
+
 Debian 12/13 first (Debian 13 trixie is what it is proven on); it runs as root,
 takes no input (`DEBIAN_FRONTEND=noninteractive` throughout) and is
 re-runnable: every step checks its own precondition, prints `skip:` when it is

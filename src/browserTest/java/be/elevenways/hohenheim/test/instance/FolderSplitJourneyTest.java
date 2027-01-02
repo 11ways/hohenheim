@@ -332,9 +332,9 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             write(films.resolve("small/a"), "small");
             write(films.resolve("tmp/half"), "ha");
             write(films.resolve("tmp/other"), "ot");
-            assertThat(refusal(() -> FolderSplits.split(data, "films", "films", "Fixed", List.of("../tmp"), null,
+            assertThat(refusal(() -> FolderSplits.split(data, "films", "films", "Fixed", List.of("../tmp"), null, null,
                 DeployTrigger.MANUAL))).as("step 9: no folder inside it").contains("../tmp is no folder inside");
-            FolderSplits.split(data, "films", "films", "Fixed", List.of("tmp"), List.of("/data/films/small"),
+            FolderSplits.split(data, "films", "films", "Fixed", List.of("tmp"), List.of("/data/films/small"), true,
                 DeployTrigger.MANUAL);
             drained();
             write(madeAt.resolve("small/a"), "small, made anew");
@@ -342,7 +342,9 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             write(madeAt.resolve("tmp/other"), "other bytes");
             Row again = InstanceVolumes.declaredFor(app).stream().filter(v -> "films".equals(v.get(
                 InstanceVolumeModel.NAME))).findFirst().orElseThrow();
-            assertThat(again.get(InstanceVolumeModel.CHANGING)).as("step 9: by its path inside").containsExactly("small");
+            assertThat(List.of(again.get(InstanceVolumeModel.CHANGING), again.get(InstanceVolumeModel.APP_DELETES)))
+                .as("step 9: by its path inside, and its app deletes files itself")
+                .containsExactly(List.of("small"), true);
             assertThat(say(FolderSplits.keep(again, false))).as("step 9: THE ASSERTION, kept without a question")
                 .contains("The split is kept");
             assertThat(files(films)).as("step 9: emptied").isEmpty();

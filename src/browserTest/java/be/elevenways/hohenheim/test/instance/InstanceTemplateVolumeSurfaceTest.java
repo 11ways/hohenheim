@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVolumeModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceTemplateDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceTemplateVariableModel;
@@ -22,6 +23,7 @@ import be.elevenways.zenit.forms.common.choose.InlineCreateEndpoints;
 import be.elevenways.zenit.forms.common.choose.InlineCreateResult;
 import be.elevenways.zenit.test.support.EndpointConduit;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -37,11 +39,13 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +85,8 @@ class InstanceTemplateVolumeSurfaceTest extends HohenheimTestBase {
             int instanceId = row.get(InstanceModel.ID);
             Models.get(InstanceVolumeModel.class).find()
                 .where(InstanceVolumeModel.INSTANCE_ID.eq(instanceId)).delete();
+            Models.get(InstanceBackupModel.class).find()
+                .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).delete();
             HardDeletes.byId(instances, instanceId);
         }
         Model templates = Models.get(InstanceTemplateModel.class);
@@ -145,6 +151,50 @@ class InstanceTemplateVolumeSurfaceTest extends HohenheimTestBase {
             .as("step 4: with the quota they declared").isEqualTo(256L * 1024L * 1024L);
         assertThat((Boolean) copied.get(0).get(InstanceVolumeModel.EXCLUSIVE))
             .as("step 4: and the exclusivity").isTrue();
+
+        // 5. One whose files never change but whose app deletes some itself, said on the form in words, is copied as
+        //    that too; a file it deletes is in the backup's own line. Both pages in both languages, wide and on a phone.
+        PanelResourceCalls.create("admin", HohenheimSlugs.INSTANCE_TEMPLATE_VOLUMES, Map.of("name", "uploads",
+            "container_path", "/uploads", "exclusive", false, "write_once", true, "app_deletes", true),
+            TenantConduits.operatorUnder(templateId));
+        int deletingId = create(templateId, PREFIX + "deletes");
+        Row uploads = InstanceVolumes.declaredFor(deletingId).stream().filter(volume -> "uploads".equals(
+            volume.get(InstanceVolumeModel.NAME))).findFirst().orElseThrow();
+        assertThat(List.of(uploads.get(InstanceVolumeModel.WRITE_ONCE), uploads.get(InstanceVolumeModel.APP_DELETES)))
+            .as("step 5: both copied").containsExactly(true, true);
+        Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
+        backup.set(InstanceBackupModel.INSTANCE_ID, deletingId);
+        backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+        backup.set(InstanceBackupModel.REMOTE_KEY, PREFIX + "deletes.hib");
+        backup.set(InstanceBackupModel.SUMMARY, Map.of(InstanceBackupModel.SUMMARY_WRITE_ONCE, List.of(Map.of(
+            "name", "uploads", "files", 1204, "sent", 21, "gone", 3, "changed", 0))));
+        Models.get(InstanceBackupModel.class).save(backup);
+        Map<String, String> pages = Map.of("volume", CmsRoutes.detail("admin", HohenheimSlugs.INSTANCE_VOLUMES,
+                uploads.get(InstanceVolumeModel.ID)).toUrl(),
+            "backup", CmsRoutes.subpage("admin", HohenheimSlugs.INSTANCE_BACKUPS, backup.get(InstanceBackupModel.ID),
+                RecordOverview.SLUG).toUrl());
+        Map<String, String> says = Map.of("volume-en", "Its app deletes files itself", "volume-nl",
+            "De app verwijdert zelf bestanden", "backup-en", "uploads: 1,204 files; 21 sent with this backup, 3 gone and"
+                + " 0 changed since the backup before", "backup-nl", "uploads: 1.204 bestanden; 21 met deze back-up"
+                + " gestuurd, 3 verdwenen en 0 veranderd sinds de vorige back-up");
+        for (String language : List.of("en", "nl")) {
+            page.setExtraHTTPHeaders(Map.of("Accept-Language", language));
+            for (int width : List.of(1440, 390)) {
+                page.setViewportSize(width, 900);
+                for (String name : List.of("volume", "backup")) {
+                    String shot = name + "-" + language + "-" + width;
+                    navigateToApp(pages.get(name));
+                    waitForHydration();
+                    assertThat(page.content()).as("step 5: " + shot).contains(says.get(name + "-" + language));
+                    assertThat((Integer) page.evaluate("document.documentElement.scrollWidth")).as("step 5: " + shot)
+                        .isLessThanOrEqualTo(width);
+                    page.screenshot(new Page.ScreenshotOptions().setFullPage(true).setPath(Path.of("build",
+                        "write-once-screenshots", shot + ".png")));
+                }
+            }
+        }
+        page.setExtraHTTPHeaders(Map.of());
+        page.setViewportSize(1440, 900);
     }
 
     /**

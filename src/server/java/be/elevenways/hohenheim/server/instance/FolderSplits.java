@@ -143,20 +143,22 @@ public final class FolderSplits {
      */
     public static @NonNull Microcopy split(@NonNull Row volume, @NonNull String folder, @NonNull String name,
                                            @Nullable String area, @NonNull DeployTrigger trigger) {
-        return split(volume, folder, name, area, null, null, trigger);
+        return split(volume, folder, name, area, null, null, null, trigger);
     }
 
     /**
      * {@link #split(Row, String, String, String, DeployTrigger)} naming the folders inside the new volume that are left
-     * out of its backups and those whose files do change ({@link InsideFolders}).
+     * out of its backups and those whose files do change, and whether its app deletes files of its own there
+     * ({@link InsideFolders}).
      */
     public static @NonNull Microcopy split(@NonNull Row volume, @NonNull String folder, @NonNull String name,
                                            @Nullable String area, @Nullable List<String> leftOut,
-                                           @Nullable List<String> changing, @NonNull DeployTrigger trigger) {
+                                           @Nullable List<String> changing, @Nullable Boolean appDeletes,
+                                           @NonNull DeployTrigger trigger) {
         int instanceId = volume.get(InstanceVolumeModel.INSTANCE_ID);
         String below = below(volume, folder);
         InsideFolders inside = InsideFolders.asked(name, mountOf(volume) + "/" + below, true, leftOut, changing,
-            InsideFolders.NONE);
+            appDeletes, InsideFolders.NONE);
         return held(instanceId, () -> {
             Sides sides = begin(volume, below, name, area);
             fill(sides);

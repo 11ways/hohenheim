@@ -69,7 +69,7 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
             256L * 1024L * 1024L, true, true, true));
         volume(templateId, "cache", "/var/cache/app", null, false);
         InstanceTemplates.declareVolume(templateId, new InstanceTemplates.VolumeDeclaration("photos", "/photos", null,
-            false, false, false, true, new InsideFolders(List.of("tmp"), List.of("images/small"))));
+            false, false, false, true, new InsideFolders(List.of("tmp"), List.of("images/small"), true)));
         TemplatePortability portability = new TemplatePortability();
 
         // 2. The export NAMES them. Before this contract the document carried variables,
@@ -89,9 +89,9 @@ class InstanceTemplateVolumePortabilityTest extends HohenheimHttpTestBase {
         assertThat(imported).as("step 3: every declaration round-trips").hasSize(3);
         Row photos = byName(imported, "photos");
         assertThat(List.of(photos.get(InstanceTemplateVolumeModel.LEFT_OUT),
-                photos.get(InstanceTemplateVolumeModel.CHANGING)))
-            .as("step 3: the folders left out and those that change round-trip")
-            .containsExactly(List.of("tmp"), List.of("images/small"));
+                photos.get(InstanceTemplateVolumeModel.CHANGING), photos.get(InstanceTemplateVolumeModel.APP_DELETES)))
+            .as("step 3: the folders left out, those that change and that its app deletes files itself round-trip")
+            .containsExactly(List.of("tmp"), List.of("images/small"), true);
         Row data = byName(imported, "data");
         assertThat((String) data.get(InstanceTemplateVolumeModel.CONTAINER_PATH))
             .as("step 3: the container path round-trips").isEqualTo("/var/lib/app");

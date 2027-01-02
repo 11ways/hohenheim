@@ -105,6 +105,9 @@ public class InstanceTemplateVolumeModel extends Model {
     /** The folders inside each app's folder of it whose files do change. */
     public static final ListField<String> CHANGING = SCHEMA.addField(InstanceVolumeModel.changingField());
 
+    /** Whether the app of each folder of it deletes files of its own there. */
+    public static final BooleanField APP_DELETES = SCHEMA.addField(InstanceVolumeModel.appDeletesField());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(
         DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(

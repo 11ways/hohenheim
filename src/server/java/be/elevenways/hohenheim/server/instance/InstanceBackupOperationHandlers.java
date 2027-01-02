@@ -137,6 +137,11 @@ public final class InstanceBackupOperationHandlers {
             if (held != null) {
                 said.add(new RecordReadLines.Line("holds", reader.text(held)));
             }
+            List<Microcopy> neverChanging = WriteOnceFolders.heldWords(backup);
+            if (!neverChanging.isEmpty()) {
+                said.add(new RecordReadLines.Line(InstanceBackupModel.SUMMARY_WRITE_ONCE, reader.text(
+                    Microcopy.list(neverChanging))));
+            }
             List<String> notKept = InstanceBackupModel.notKeptOf(backup);
             if (!notKept.isEmpty()) {
                 said.add(new RecordReadLines.Line(InstanceBackupModel.SUMMARY_NOT_KEPT, reader.text(

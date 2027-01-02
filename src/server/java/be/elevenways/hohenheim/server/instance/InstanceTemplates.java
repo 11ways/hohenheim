@@ -331,6 +331,7 @@ public final class InstanceTemplates {
         row.set(InstanceTemplateVolumeModel.WRITE_ONCE, declared.writeOnce());
         row.set(InstanceTemplateVolumeModel.LEFT_OUT, declared.inside().leftOut());
         row.set(InstanceTemplateVolumeModel.CHANGING, declared.inside().changing());
+        row.set(InstanceTemplateVolumeModel.APP_DELETES, declared.inside().appDeletes());
         model.save(row);
         return row;
     }

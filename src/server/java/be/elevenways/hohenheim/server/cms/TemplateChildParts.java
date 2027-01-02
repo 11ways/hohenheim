@@ -116,7 +116,7 @@ public final class TemplateChildParts {
         .settings(List.of(InstanceTemplateVolumeModel.CONTAINER_PATH, VolumeOperations.QUOTA_MB,
             InstanceTemplateVolumeModel.EXCLUSIVE, InstanceTemplateVolumeModel.IN_PLACE,
             InstanceTemplateVolumeModel.WRITE_ONCE, InstanceTemplateVolumeModel.LEFT_OUT,
-            InstanceTemplateVolumeModel.CHANGING))
+            InstanceTemplateVolumeModel.CHANGING, InstanceTemplateVolumeModel.APP_DELETES))
         .removable(HohenheimMicrocopy.HELP.of("template_volume_remove"))
         .build();
 
@@ -207,7 +207,8 @@ public final class TemplateChildParts {
             .add(InstanceTemplateVolumeModel.NAME).add(InstanceTemplateVolumeModel.CONTAINER_PATH)
             .add(VolumeOperations.QUOTA_MB).add(InstanceTemplateVolumeModel.EXCLUSIVE)
             .add(InstanceTemplateVolumeModel.IN_PLACE).add(InstanceTemplateVolumeModel.WRITE_ONCE)
-            .add(InstanceTemplateVolumeModel.LEFT_OUT).add(InstanceTemplateVolumeModel.CHANGING).build();
+            .add(InstanceTemplateVolumeModel.LEFT_OUT).add(InstanceTemplateVolumeModel.CHANGING)
+            .add(InstanceTemplateVolumeModel.APP_DELETES).build();
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(InstanceTemplateVolumeModel.NAME).copyable().build())
             .column(ColumnSpec.fromField(InstanceTemplateVolumeModel.CONTAINER_PATH).build())

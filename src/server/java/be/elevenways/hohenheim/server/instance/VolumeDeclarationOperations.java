@@ -138,7 +138,7 @@ public final class VolumeDeclarationOperations {
                     call.subject().get(InstanceVolumeModel.INSTANCE_ID)));
                 DeployFailure.inRun(call, app, () -> call.reportStepDone(FolderSplits.split(call.subject(),
                     Objects.requireNonNull(choice.folder()), Objects.requireNonNull(choice.name()), choice.area(),
-                    choice.left_out(), choice.changing(),
+                    choice.left_out(), choice.changing(), choice.app_deletes(),
                     InstanceOperationHandlers.triggerOf(call.surface()))));
                 return null;
             });
@@ -264,7 +264,7 @@ public final class VolumeDeclarationOperations {
             row.get(InstanceVolumeModel.EXCLUSIVE), row.get(InstanceVolumeModel.IN_PLACE),
             row.get(InstanceVolumeModel.OWNER_UID), row.get(InstanceVolumeModel.OWNER_GID), null,
             InstanceVolumes.kept(row), false, InstanceVolumes.writeOnce(row), InsideFolders.of(row).leftOut(),
-            InsideFolders.of(row).changing());
+            InsideFolders.of(row).changing(), InsideFolders.of(row).appDeletes());
     }
 
     /**

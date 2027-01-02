@@ -31,6 +31,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
@@ -71,6 +72,7 @@ import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.server.instance.InstanceCopies;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
+import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -112,11 +114,13 @@ import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.orm.history.RecordHistories;
 import be.elevenways.zenit.delivery.server.DeliveryModel;
+import be.elevenways.zenit.notifications.server.NotificationInboxModel;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRunOperations;
 import be.elevenways.zenit.server.operation.OperationRuns;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import org.junit.jupiter.api.AfterAll;
@@ -129,6 +133,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
@@ -3823,6 +3828,8 @@ class InstanceBackupsTest {
                                        @NonNull StorageAdapter target, @NonNull FakeHostVolumes storage,
                                        @NonNull String hostName, @NonNull List<Integer> restored) {
         try {
+            UUID admin = ApiSupport.user("photos-admin-" + UUID.randomUUID() + "@hohenheim.local", "Photos Admin");
+            GrantService.createDirectGrant(GrantSubjectType.USER, admin, HohenheimSources.ADMIN_ACCESS.value(), true);
             // 7b. A folder whose files never change: its files are sent beside the archive, which names their list, and
             //     the next backup sends the new ones alone.
             Row photos = InstanceVolumes.declare(liveId, "photos", "/photos", null, false);
@@ -3843,8 +3850,9 @@ class InstanceBackupsTest {
             Files.createLink(album.resolve("2026/12/cc33-again"), album.resolve("2026/12/cc33"));
             int secondPhotos = backups.backupNow(liveId, targetId, target);
             assertThat(List.of(photosSent(firstPhotos), photosSent(secondPhotos)))
-                .as("step 7b: THE ASSERTION, files held, sent, gone and changed of each night")
-                .containsExactly("3 3 0 0", "5 1 0 0");
+                .as("step 7b: THE ASSERTION, files held, sent, gone and changed of each night; the first says of"
+                    + " neither, as it has nothing to compare with")
+                .containsExactly("3 3 null null", "5 1 0 0");
             assertThat(InstanceBackupModel.notKeptOf(Models.get(InstanceBackupModel.class)
                 .findById(secondPhotos))).as("step 7b: photos is not said to be left out")
                 .containsExactly("cache");
@@ -3859,8 +3867,9 @@ class InstanceBackupsTest {
             FakeHostVolumes.DURING_LIST.set(() -> write(album.resolve("later-" + ++look[0]), "later " + look[0]));
             int thirdPhotos = backups.backupNow(liveId, targetId, target);
             FakeHostVolumes.DURING_LIST.set(null);
-            assertThat(photosSent(thirdPhotos)).as("step 7b: THE ASSERTION, one gone and one changed are said")
-                .isEqualTo("7 4 1 1");
+            assertThat(List.of(photosSent(thirdPhotos), alerted(liveId)))
+                .as("step 7b: THE ASSERTION, one gone and one changed are said, and alerted once")
+                .containsExactly("7 4 1 1", "1 Files that should never change did");
             backups.restoreInPlace(secondPhotos, "photos", () -> { });
             assertThat(List.of(Files.readString(album.resolve("2026/12/aa11")),
                     Files.readString(album.resolve("2026/12/bb22")),
@@ -3890,12 +3899,15 @@ class InstanceBackupsTest {
             mixed.set(InstanceVolumeModel.CHANGING, List.of("derived"));
             Models.get(InstanceVolumeModel.class).save(mixed);
             backups.backupNow(liveId, targetId, target);
+            assertThat(alerted(liveId)).as("step 7b: the photo the restore put back differs from the night before")
+                .isEqualTo("2 Files that should never change did");
             write(album.resolve("derived/small"), "small, made anew");
             Files.delete(album.resolve("derived/old"));
             Files.delete(album.resolve("tmp/half"));
             int mixedPhotos = backups.backupNow(liveId, targetId, target);
-            assertThat(photosSent(mixedPhotos)).as("step 7b: THE ASSERTION, sent anew and nothing to tell")
-                .endsWith(" 1 0 0");
+            assertThat(List.of(photosSent(mixedPhotos).endsWith(" 1 0 0"), alerted(liveId)))
+                .as("step 7b: THE ASSERTION, sent anew and nothing to tell")
+                .containsExactly(true, "2 Files that should never change did");
             int withMixed = backups.restoreToNew(mixedPhotos, "hv-mixed", spareId).instanceId();
             restored.add(withMixed);
             Path album3 = storage.directoryOf("backup-volume-spare",
@@ -3905,6 +3917,7 @@ class InstanceBackupsTest {
                     InstanceVolumes.writeOnceFor(withMixed).getFirst().get(InstanceVolumeModel.LEFT_OUT)))
                 .as("step 7b: THE ASSERTION, as it was, the folder left out empty and said again")
                 .containsExactly("small, made anew", true, false, List.of("tmp"));
+            appDeletesSteps(backups, liveId, targetId, target, album);
             //     A move and a copy would lose them: refused in words. One object missing refuses the restore.
             assertThat(Objects.requireNonNull(InstanceBackups.moveRefusal(Models.get(InstanceModel.class)
                 .findById(liveId))).key()).as("step 7b: no move without them")
@@ -3931,6 +3944,107 @@ class InstanceBackupsTest {
         } catch (IOException unexpected) {
             throw new UncheckedIOException(unexpected);
         }
+    }
+
+    /** Step 7c: the app of those photos deletes files of its own. */
+    private static void appDeletesSteps(@NonNull InstanceBackups backups, int liveId, int targetId,
+                                        @NonNull StorageAdapter target, @NonNull Path album) throws IOException {
+        // 7c. Said of the volume, a vanished file is ordinary: counted on the backup's own line and told by its run,
+        //     alerted to nobody, and the backup before still brings it back.
+        Row photos = InstanceVolumes.writeOnceFor(liveId).getFirst();
+        photos.set(InstanceVolumeModel.APP_DELETES, true);
+        Models.get(InstanceVolumeModel.class).save(photos);
+        for (int n = 0; n < 12; n++) write(album.resolve("films/" + n), "film " + n);
+        int whole = backups.backupNow(liveId, targetId, target);
+        int held = photosHeld(whole);
+        Files.delete(album.resolve("2026/12/bb22"));
+        Files.delete(album.resolve("2026/12/dd44"));
+        int[] deleted = new int[1];
+        assertThat(toldKeys(() -> deleted[0] = backups.backupNow(liveId, targetId, target)))
+            .as("step 7c: its run says it").contains("volume_write_once_gone")
+            .doesNotContain("volume_write_once_differs");
+        assertThat(List.of(photosSent(deleted[0]), alerted(liveId), McpCalls.readLinesNamed(
+                InstanceBackupModel.MODEL_ID, deleted[0], TenantConduits.operator(), "write_once")))
+            .as("step 7c: THE ASSERTION, two gone, counted and not alerted")
+            .containsExactly(held - 2 + " 0 2 0", "2 Files that should never change did", List.of("photos: "
+                + (held - 2) + " files; 0 sent with this backup, 2 gone and 0 changed since the backup before"));
+        // Packed: every film goes and another file takes its place, more than a quarter of the folder in one night.
+        for (int n = 0; n < 12; n++) {
+            Files.delete(album.resolve("films/" + n));
+            write(album.resolve("films/" + n + ".packed"), "packed " + n);
+        }
+        int packed = backups.backupNow(liveId, targetId, target);
+        assertThat(List.of(photosSent(packed), alerted(liveId)))
+            .as("step 7c: THE ASSERTION, twelve gone and twelve came: nothing was lost")
+            .containsExactly(held - 2 + " 12 12 0", "2 Files that should never change did");
+        // A file that changed is told as ever, one that went beside it is not blamed.
+        write(album.resolve("2026/12/aa11"), "first photo, written over by its app");
+        Files.delete(album.resolve("2026/12/cc33"));
+        int changed = backups.backupNow(liveId, targetId, target);
+        assertThat(List.of(photosSent(changed), alerted(liveId)))
+            .as("step 7c: THE ASSERTION, a changed file alerts")
+            .containsExactly(held - 3 + " 1 1 1", "3 Files that should never change did");
+        // Ten of the films at once and nothing in their place, a quarter of the folder and more.
+        for (int n = 0; n < 10; n++) Files.delete(album.resolve("films/" + n + ".packed"));
+        int lost = backups.backupNow(liveId, targetId, target);
+        assertThat(List.of(photosSent(lost), alerted(liveId)))
+            .as("step 7c: THE ASSERTION, so many at once alert").containsExactly(held - 13 + " 0 10 0",
+                "4 Very many files went from a folder at once");
+        backups.restoreInPlace(changed, "photos", () -> { });
+        assertThat(Files.readString(album.resolve("films/9.packed"))).as("step 7c: the backup before holds them")
+            .isEqualTo("packed 9");
+        // The list of the backup before (the one the restore took first) cannot be read: what changed or went is said
+        // to be not known, never none.
+        Row newest = Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(liveId))
+            .orderBy(InstanceBackupModel.ID, SortOrder.DESC).first();
+        assertThat(newest.get(InstanceBackupModel.ID)).as("step 7c: the restore's own backup").isGreaterThan(lost);
+        target.delete(String.valueOf(InstanceBackupModel.writeOnceOf(newest).getFirst().get("key")));
+        int[] blind = new int[1];
+        assertThat(toldKeys(() -> blind[0] = backups.backupNow(liveId, targetId, target)))
+            .as("step 7c: its run says so").contains("volume_write_once_not_compared");
+        assertThat(List.of(photosSent(blind[0]).endsWith(" null null"), alerted(liveId).charAt(0),
+                McpCalls.readLinesNamed(InstanceBackupModel.MODEL_ID, blind[0], TenantConduits.operator(), "write_once")
+                    .getFirst().endsWith("sent with this backup, not compared with an earlier one")))
+            .as("step 7c: THE ASSERTION, no count claimed").containsExactly(true, '4', true);
+        // Down to nothing at all is told however few they were.
+        for (Path file : allFiles(album)) Files.delete(file);
+        backups.backupNow(liveId, targetId, target);
+        write(album.resolve("2027/01/ee55"), "fifth photo");
+        backups.backupNow(liveId, targetId, target);
+        Files.delete(album.resolve("2027/01/ee55"));
+        backups.backupNow(liveId, targetId, target);
+        assertThat(alerted(liveId)).as("step 7c: THE ASSERTION, an emptied folder alerts, its one file too")
+            .isEqualTo("6 Very many files went from a folder at once");
+        photos.set(InstanceVolumeModel.APP_DELETES, false);
+        Models.get(InstanceVolumeModel.class).save(photos);
+        write(album.resolve("empty"), "");
+    }
+
+    private static @NonNull List<Path> allFiles(@NonNull Path folder) throws IOException {
+        try (Stream<Path> files = Files.walk(folder)) {
+            return files.filter(file -> !Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)).toList();
+        }
+    }
+
+    private static @NonNull List<String> toldKeys(@NonNull Runnable work) {
+        return OperationTold.around(() -> {
+            work.run();
+            return null;
+        }).told().stream().map(Microcopy::key).toList();
+    }
+
+    /** @return how often an administrator was alerted about the app's folders and the headline of the last time */
+    private static @NonNull String alerted(int instanceId) {
+        Row item = Models.get(NotificationInboxModel.class).find().noCache()
+            .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.WRITE_ONCE_DIFFERS.token() + ":"
+                + Alerts.about(InstanceModel.MODEL_ID, instanceId))).first();
+        return item == null ? "none" : item.get(NotificationInboxModel.REPEATS) + " "
+            + item.get(NotificationInboxModel.TITLE);
+    }
+
+    private static int photosHeld(int backupId) {
+        return ((Number) InstanceBackupModel.writeOnceOf(Models.get(InstanceBackupModel.class).findById(backupId))
+            .getFirst().get("files")).intValue();
     }
 
     /** @return the files a backup holds of its write-once folder, those it sent, and those gone and changed */

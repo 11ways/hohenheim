@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.WriteOnceFolders;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.data.DataItem;
 import be.elevenways.zenit.common.data.RecordSource;
@@ -249,6 +250,11 @@ public final class InstanceBackupParts {
         if (hostVolumes != null) {
             facts.add(WidgetFact.of(HohenheimMicrocopy.INSTANCE_BACKUP.of(HOST_VOLUMES_COLUMN)
                 .resolve(conduit.getLocales(), conduit.getMessageResolver()), hostVolumes));
+        }
+        for (Microcopy folder : WriteOnceFolders.heldWords(backup)) {
+            facts.add(WidgetFact.of(HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_write_once_fact")
+                .resolve(conduit.getLocales(), conduit.getMessageResolver()),
+                folder.resolve(conduit.getLocales(), conduit.getMessageResolver())));
         }
         List<String> notKept = InstanceBackupModel.notKeptOf(backup);
         if (!notKept.isEmpty()) {
