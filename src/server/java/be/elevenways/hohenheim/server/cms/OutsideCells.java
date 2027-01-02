@@ -2,9 +2,12 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.OutsideCell;
+import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.MasterReach;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
 import be.elevenways.hohenheim.server.outside.CheckAsker;
 import be.elevenways.hohenheim.server.outside.CheckFailure;
@@ -184,7 +187,7 @@ final class OutsideCells {
         }
         CheckUnasked unasked = CheckRounds.unasked(key);
         if (unasked != null) {
-            return OutsideCell.words(unasked.shortWords(), true);
+            return OutsideCell.words(unasked.shortWords(), unasked.wrong());
         }
         // A thing that reports in answers in no time (its asks are counted at 0 ms): its row says when it last
         // reported instead, as the board's "Reported 02:04".
@@ -204,12 +207,15 @@ final class OutsideCells {
     }
 
     /**
-     * The sentence above the rows: who asks them from outside every minute, or that a server linked to no other
-     * asks them itself; and, where this server has no IPv6, that nothing is asked over it.
+     * The sentence above the rows: who asks them from outside every minute, or that a server linked to no other, or
+     * whose master may only look, asks them itself; and, where this server has no IPv6, that nothing is asked over it.
      */
     static @NonNull Microcopy lead() {
         List<String> askers = CheckRounds.askerNames();
-        Microcopy lead = askers.size() < 2 ? HohenheimMicrocopy.OUTSIDE_CHECK.of("list_lead_single")
+        Row master = MasterReach.onlyLooks() ? LinkedServers.master() : null;
+        Microcopy lead = master != null ? HohenheimMicrocopy.OUTSIDE_CHECK.of("list_lead_only_looked_at")
+                .withArg("master", String.valueOf((Object) master.get(LinkedServerModel.NAME)))
+            : askers.size() < 2 ? HohenheimMicrocopy.OUTSIDE_CHECK.of("list_lead_single")
             : HohenheimMicrocopy.OUTSIDE_CHECK.of("list_lead").withArg("count", askers.size())
                 .withArg("askers", SiteOutages.askersOf(askers));
         return CheckAsker.ownFamilies().contains(CheckFamily.IPV6) ? lead

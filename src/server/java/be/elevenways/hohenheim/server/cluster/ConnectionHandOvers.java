@@ -265,8 +265,8 @@ final class ConnectionHandOvers {
 
     private static void bringOne(@NonNull String code, @NonNull AccessContext caller) {
         Row master = LinkedServers.master();
-        if (master == null && LinkedServers.all().isEmpty()) {
-            // Alone: nothing in the cluster to bring; the code names nothing here, as it always did.
+        if (master == null && LinkedServers.all().isEmpty() || MasterReach.onlyLooks()) {
+            // Alone, or under a master that may bring nothing here: the code names nothing here, as it always did.
             return;
         }
         Map<String, Object> body = new LinkedHashMap<>();

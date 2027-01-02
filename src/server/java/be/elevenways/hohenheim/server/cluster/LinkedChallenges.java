@@ -164,8 +164,9 @@ public final class LinkedChallenges implements LinkedZones {
             body);
     }
 
+    /** @return its name for whoever reads an order's refusal, which is kept with the certificate: never a kept one's */
     private static @NonNull String nameOf(@NonNull Row server) {
-        return String.valueOf((Object) server.get(LinkedServerModel.NAME));
+        return ServerSight.nameToOthers(server);
     }
 
     // -- the answering side -----------------------------------------------------------------------------------------

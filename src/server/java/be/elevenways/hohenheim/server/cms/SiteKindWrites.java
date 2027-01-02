@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.api.ApiConduits;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.MasterReach;
 import be.elevenways.hohenheim.server.cms.KindSettingsWrites.Kind;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.hohenheim.server.project.ProjectMoves;
@@ -221,7 +222,8 @@ public final class SiteKindWrites {
      * AIDEV-NOTE: on a server a master manages only the master's carried call names a server: the master routed it
      * by the code the whole cluster shares. Named here by anyone else, a code may be the old spelling of a host here
      * that is a host of the master now (codes renumber at a join and old spellings keep naming their things), so the
-     * site would be made here while the master was meant. Hosts have no trash: findById reads a live row.
+     * site would be made here while the master was meant. A master that may only look is never meant: no call of it makes
+     * anything here. Hosts have no trash: findById reads a live row.
      *
      * @param host the host's id, as the pipeline turned its code into it; null when the call named none
      */
@@ -229,7 +231,8 @@ public final class SiteKindWrites {
         if (host == null) {
             return;
         }
-        if (!(caller.principal() instanceof SpokenForPrincipal) && LinkedServers.hasMaster()) {
+        if (!(caller.principal() instanceof SpokenForPrincipal) && LinkedServers.hasMaster()
+                && !MasterReach.onlyLooks()) {
             throw Violations.ofField(SERVER, host, HohenheimMicrocopy.VIOLATIONS.of("site_server_through_master"));
         }
         Integer id = RawValues.parsedInt(String.valueOf(host));

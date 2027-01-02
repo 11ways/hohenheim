@@ -9,6 +9,8 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.MasterReach;
+import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.network.PrivateNames;
@@ -131,7 +133,7 @@ public final class VpnDeviceNames {
 
     private static void tell() {
         String ending = PrivateNames.labelledEnding();
-        if (!VpnConnections.sendsPrivateNames() || ending == null || LinkedServers.master() != null) {
+        if (!VpnConnections.sendsPrivateNames() || ending == null || MasterReach.masterDoes()) {
             asked = List.of();
             VpnNameserverGroup.PRIVATE_NAMES.off();
             return;
@@ -143,8 +145,10 @@ public final class VpnDeviceNames {
         }
         for (Row server : LinkedServers.all()) {
             String where = server.get(LinkedServerModel.VPN_DNS);
-            if (where != null && LinkedServers.roleOf(server) == LinkRole.MANAGES
-                    && LinkState.of(server) != LinkState.NOT_ANSWERING) {
+            // The rule is read by everyone on the VPN, so it holds nothing of a server kept to chosen people; one that
+            // lets this server only look writes a rule of its own.
+            if (where != null && LinkedServers.roleOf(server) == LinkRole.MANAGES && !ServerSight.kept(server)
+                    && !MasterReach.onlyLooksAt(server) && LinkState.of(server) != LinkState.NOT_ANSWERING) {
                 answering.add(where);
             }
         }

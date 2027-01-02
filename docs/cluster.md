@@ -107,6 +107,9 @@ own (`managed_by` acme, `generated_by` acme, declared by the linked-server kind)
 hour (`ProbeLinkedServers`). An order's refusal names what is missing: no link, the linked server refusing the key,
 a linked server silent, or no zone of any of them holding the name.
 
+A certificate ordered so is renewed over HTTP-01 while no zone takes its challenge (its zone left with the link, or its
+server is silent), unless it names a wildcard; the next renewal asks for the zone again.
+
 A call body carries `person` and `name` (the person as the master knows them), the master's word (core `MasterWord`):
 `permissions` (the declared permissions the caller holds there, see "Assistants"), `capabilities` (per model, the
 record capabilities the caller's credential covers there) and `scopes` (those of the caller's key on the master, none
@@ -566,7 +569,12 @@ their transaction ends, so no creation ever straddles a join or a leave.
   block, above the highest number any of its codes of that prefix holds (codes, presenting the master's `ticket`
   from the join body, since the master holds no row of it yet); the master raises its own sequence to that number
   first. The managed server keeps the blocks and gives every code a new number from them, in the join's own
-  transaction. The old spelling of a renumbered code keeps naming its thing on that server. A join that took more
+  transaction. The old spelling of a renumbered code keeps naming its thing on that server, and a name made of a code
+  follows it: an app answers on its links to its code and to every code it had before (`AppLinks`, `ap24.internal`), its
+  older borg archives stay its own. A container made before the join answers to the old name alone until its app is
+  deployed again. Two things change their spelling with the code: the group a shared folder has inside a sandbox's
+  computer (`hohenheim-sf12`), at that computer's next start, and the ids the sandbox API shows for shared folders, where
+  the old one is still taken. A join that took more
   than half the master's call deadline, or got no block of a prefix it asked for, is refused there, so the master
   never gives up on a join the managed server kept. Before joining, the join card says how many things get a new
   code (core `CodeBlocks.renumberedAtJoining`): every coded thing, exactly.
@@ -711,8 +719,14 @@ Anyone else finds nothing of a kept server on the master, administrators include
   server that does not exist. A saved list that picks it lists nothing. Nor is anything that was sent about it, to
   whomever, in the log of deliveries (`ServerSight.keepHistory`, which zenit-delivery's lists follow);
 - where words must mention it, they say "another server", to a person and to another linked server alike, also after it
-  is removed. A linked server is told the name of no other one, nor where a kept one answers: only bare addresses never
+  is removed: the refusal of a certificate's order, which is kept with the certificate, says so to everybody. A linked
+  server is told the name of no other one, nor where a kept one answers: only bare addresses never
   to ban (`spared` in the minute's status), without a word of whose they are;
+- its addresses and watched things are asked from outside by the master and by itself alone (by itself alone where that
+  master may only look), never by another linked server, and it asks none of theirs (`CheckRounds`). When one of its apps moves, from or to it, no third
+  server is asked to repoint a DNS record: one in a zone of a third server is changed by hand;
+- the rule the master writes in the VPN for private names, which every device on it reads, leaves out the address where a
+  kept server answers them;
 - a ban of its address, there as on the master, is refused in the words of any address that server works with, and
   whatever counts or draws our own servers takes who comes from it for a visitor like any other;
 - a change of its people is one line in its own history and one message to everyone who saw it or sees it now; alerts
@@ -747,6 +761,11 @@ What it does not hide:
 - what a server itself reports to a spam service it shares with others: it stands there under its own name, for whoever
   may open that spam service, until `security.reports_name_this_server` is off on that server. Keeping it changes no
   setting of it.
+- a label somebody gave on the master itself, like the comment of an SSH key that opens it, and its bare address among
+  the addresses the master's sshd never penalises;
+- to the linked server that holds a Git connection one of its people gives to an app there: the two hand it over
+  straight, so that server learns the address. That a server left, by an identity without a name, is told to every
+  linked server.
 
 ## What a master may do on a server it manages
 
@@ -760,6 +779,12 @@ him (`MasterReach`). While it is on, the managed server:
 - refuses every other call before reading it, 422 `only_look`, whoever asks: every start, change, console, log, file
   and read carried in a call, moves to and from it, Git connections handed over, DNS challenges, checks from outside,
   and SSH recordings handed to it for keeping. A call added later is refused until `MasterReach.LOOKS` names it;
+- does for itself what a master does for the servers it manages (`MasterReach.masterDoes`): it leads the round of checks
+  over its own addresses and watched things, tells its own people and closes what was open at the join, as it did before
+  it had a master; its master asks it nothing and its lists say "Checked by its own server". It writes the VPN's rules
+  for its names itself;
+- hands its SSH recording to its master only when its own `security.ssh_recording_sent_while_kept` is on, whatever its
+  master says of who sees it;
 - lets nobody in over SFTP on its master's word, and ends the sessions that came in so at their next asking (ten
   minutes at most). A live view opened earlier ends with its next frame.
 

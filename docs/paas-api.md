@@ -1449,7 +1449,9 @@ A computer takes its folders when it starts: a change of a running one answers
 A writing use gives the computer the folder's group under the name
 `hohenheim-<id>` (`hohenheim-sf12` for `SF12`), with the folder's group number
 and root a member, when it starts; the group goes when the use does, at the
-next start, and Hohenheim removes no other group. Its other users get it the
+next start, and Hohenheim removes no other group. Joining a master gives the
+folder another id once: its group is renamed at the computer's next start, its
+members kept, and the old id still names the folder. Its other users get it the
 way any group is given: `usermod -aG hohenheim-sf12 <user>`. A computer whose
 system cannot hold such a group (no `getent`, `groupadd`, `groupdel`,
 `groupmod` or `gpasswd`), or holds the folder's number under a group of its

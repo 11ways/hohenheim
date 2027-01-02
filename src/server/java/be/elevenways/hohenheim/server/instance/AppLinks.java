@@ -59,7 +59,10 @@ import java.util.regex.Pattern;
  *
  * AIDEV-NOTE: both sides are OWNER records (an application, never its release): the network is named after the pair
  * of owners and joined by each owner's CONSUMER container (ApplicationReleases), so it survives every deploy of either
- * side. The reached app answers to {@link #nameOf} on that network only, a name made of its code, which never changes.
+ * side. The reached app answers to {@link #nameOf} on that network only, a name made of its code, and to a name per
+ * code it had before ({@link #namesOf}): a server that joins a master gives every app another code, while the old name
+ * stands in variables and settings. A container made before that answers to its former name alone until its app is
+ * deployed again (Docker gives a member its names as it joins).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -87,10 +90,53 @@ public final class AppLinks {
         return ControllerScope.handle(ControllerScope.KIND_APPLINK, instanceId + "-" + targetId);
     }
 
-    /** @return the name an app is reached by over each of its links: its code, lower case, then {@link #NAME_ENDING} */
+    /**
+     * @return the name an app is told to be reached by over each of its links: its code, lower case, then
+     *     {@link #NAME_ENDING}
+     */
     public static @NonNull String nameOf(int appId) {
         return nameOfCode(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(appId)), appId);
     }
+    /**
+     * Every name the reached app of each link answers to on that link's network: {@link #nameOf}, then one per code it
+     * had before, the last given up first. Three reads whatever the number of links, and one for each former code
+     * another app has by now.
+     *
+     * AIDEV-NOTE: a former code another app has by now (one that moved here with it) stays this app's name on its own
+     * links, for a name lives on one pair's network alone. Only where the reaching app is linked to that other app too
+     * would it mean both; there it is the other's.
+     *
+     * @return the names by link id
+     */
+    private static @NonNull Map<Integer, List<String>> namesOf(@NonNull Collection<Row> links) {
+        Set<String> targets = new LinkedHashSet<>();
+        for (Row link : links) {
+            targets.add(String.valueOf((Object) link.get(InstanceLinkModel.TARGET_INSTANCE_ID)));
+        }
+        Map<String, String> codes = RecordCodes.codesUnjudged(InstanceModel.MODEL_ID, targets);
+        Map<String, List<String>> former = RecordCodes.formerCodesUnjudged(InstanceModel.MODEL_ID, targets);
+        Set<String> spellings = new LinkedHashSet<>();
+        former.values().forEach(spellings::addAll);
+        Map<String, String> meant = spellings.isEmpty() ? Map.of()
+            : RecordCodes.keysOfCodes(InstanceModel.MODEL_ID, spellings);
+        Map<Integer, List<String>> names = new LinkedHashMap<>();
+        for (Row link : links) {
+            int targetId = link.get(InstanceLinkModel.TARGET_INSTANCE_ID);
+            String target = String.valueOf(targetId);
+            Set<String> said = new LinkedHashSet<>();
+            said.add(nameOfCode(codes.get(target), targetId));
+            for (String spelling : former.getOrDefault(target, List.of())) {
+                String now = meant.get(spelling);
+                if (now == null || now.equals(target) || Models.get(InstanceLinkModel.class).findPair(
+                        link.get(InstanceLinkModel.INSTANCE_ID), Integer.parseInt(now)) == null) {
+                    said.add(nameOfCode(spelling, targetId));
+                }
+            }
+            names.put(link.get(InstanceLinkModel.ID), List.copyOf(said));
+        }
+        return names;
+    }
+
 
     // -- ports ------------------------------------------------------------------------------------------------------
 
@@ -345,13 +391,13 @@ public final class AppLinks {
         return true;
     }
 
-    /** The membership of one side of a link: the network of the pair, the reached side under its name. */
+    /** The membership of one side of a link: the network of the pair, the reached side under its names. */
     private static WorkloadLinks.@NonNull Membership membership(@NonNull Row link, int ownerId) {
         int appId = link.get(InstanceLinkModel.INSTANCE_ID);
         int targetId = link.get(InstanceLinkModel.TARGET_INSTANCE_ID);
         return new WorkloadLinks.Membership(linkHandle(appId, targetId),
             OwnerLabels.of(InstanceLinkModel.MODEL_ID, link.get(InstanceLinkModel.ID)), Egress.NONE,
-            ownerId == targetId ? List.of(nameOf(targetId)) : List.of(), null);
+            ownerId == targetId ? namesOf(List.of(link)).get(link.get(InstanceLinkModel.ID)) : List.of(), null);
     }
 
     /**
@@ -503,7 +549,7 @@ public final class AppLinks {
 
     /**
      * What a read or a list of apps says of their links, both ways, in one read of the links and one of the other
-     * apps' codes whatever the page: each app it reaches by code, name and ports, each app reaching it by code and
+     * apps' codes whatever the page: each app it reaches by code, names and ports, each app reaching it by code and
      * ports; an app the reader may not read is said as one.
      */
     static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
@@ -524,6 +570,7 @@ public final class AppLinks {
             others.add(String.valueOf((Object) link.get(InstanceLinkModel.TARGET_INSTANCE_ID)));
         }
         Map<String, String> codes = RecordCodes.codes(InstanceModel.MODEL_ID, others, access);
+        Map<Integer, List<String>> names = namesOf(links);
         Map<Integer, List<String>> reaches = new LinkedHashMap<>();
         Map<Integer, List<String>> reachedBy = new LinkedHashMap<>();
         for (Row link : links) {
@@ -535,7 +582,8 @@ public final class AppLinks {
             if (ids.contains(appId)) {
                 reaches.computeIfAbsent(appId, nothing -> new ArrayList<>()).add(target == null
                     ? access.text(HohenheimMicrocopy.INSTANCE.of("app_link_unreadable_app")) + " " + ports
-                    : target + " as " + nameOf(targetId) + " on " + ports);
+                    : target + " as " + String.join(" or ", names.get(link.get(InstanceLinkModel.ID))) + " on "
+                        + ports);
             }
             if (ids.contains(targetId)) {
                 reachedBy.computeIfAbsent(targetId, nothing -> new ArrayList<>()).add((app == null
@@ -568,9 +616,8 @@ public final class AppLinks {
         for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(others)).all()) {
             names.put(app.get(InstanceModel.ID), InstanceModel.nameOf(app));
         }
-        Map<String, String> codes = RecordCodes.codesUnjudged(InstanceModel.MODEL_ID,
-            others.stream().map(String::valueOf).toList());
         List<WorkloadLinks.Seen> seen = new ArrayList<>();
+        Map<Integer, List<String>> namesOfLinks = namesOf(links);
         for (Row link : links) {
             int from = link.get(InstanceLinkModel.INSTANCE_ID);
             int to = link.get(InstanceLinkModel.TARGET_INSTANCE_ID);
@@ -579,7 +626,8 @@ public final class AppLinks {
                 seen.add(new WorkloadLinks.Seen(WorkloadLinks.Direction.CONNECTED_TO, "app_link:" + to,
                     HohenheimMicrocopy.APP_NETWORK.of("app_network_link_to")
                         .withArg("app", names.getOrDefault(to, String.valueOf(to)))
-                        .withArg("name", nameOfCode(codes.get(String.valueOf(to)), to)).withArg("ports", ports),
+                        .withArg("name", namesOfLinks.get(link.get(InstanceLinkModel.ID)).stream()
+                            .map(Microcopy::literal).toList()).withArg("ports", ports),
                     InstanceModel.MODEL_ID, to));
             }
             if (to == appId) {
@@ -591,7 +639,7 @@ public final class AppLinks {
         return seen;
     }
 
-    /** @return an app's name on the links' network from its code, read or not yet read */
+    /** @return an app's name on the links' network from one of its codes */
     private static @NonNull String nameOfCode(@Nullable String code, int appId) {
         return (code == null ? "app" + appId : code).toLowerCase(Locale.ROOT) + NAME_ENDING;
     }

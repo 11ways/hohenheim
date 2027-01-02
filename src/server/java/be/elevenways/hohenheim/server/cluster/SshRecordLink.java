@@ -164,7 +164,10 @@ public final class SshRecordLink {
         }
         List<Row> rows;
         do {
-            if (this.kept && !HohenheimSettings.isOn(HohenheimSettings.Security.SSH_RECORDING_SENT_WHILE_KEPT)) {
+            // A server that lets its master only look does not trust whoever runs that machine, and so neither its word
+            // that it is not kept.
+            if ((this.kept || MasterReach.onlyLooks())
+                    && !HohenheimSettings.isOn(HohenheimSettings.Security.SSH_RECORDING_SENT_WHILE_KEPT)) {
                 SshRecords.INSTANCE.keptOn(null);
                 return;
             }

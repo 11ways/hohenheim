@@ -52,6 +52,17 @@ public final class MasterReach {
         return HohenheimSettings.isOn(HohenheimSettings.Cluster.MASTER_ONLY_LOOKS) && LinkedServers.master() != null;
     }
 
+    /**
+     * Whether this server's master does for it what a master does for the servers it manages: it leads the round of
+     * checks over its addresses and writes the VPN's rules. One that may only look does neither, so a server that lets
+     * it goes on doing both itself, as a server without a master.
+     *
+     * @return whether that work is its master's
+     */
+    public static boolean masterDoes() {
+        return LinkedServers.master() != null && !HohenheimSettings.isOn(HohenheimSettings.Cluster.MASTER_ONLY_LOOKS);
+    }
+
     /** @return whether a call of the link is refused here now, whatever it asks */
     static boolean refuses(@NonNull Endpoint<Object> call) {
         return onlyLooks() && !LOOKS.contains(call);

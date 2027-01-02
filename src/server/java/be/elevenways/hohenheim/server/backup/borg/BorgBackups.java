@@ -920,12 +920,13 @@ public final class BorgBackups {
             names.add(row.get(InstanceBackupModel.REMOTE_KEY));
             dates.add(madeAt(row));
         }
-        String ownPrefix = ownPrefix(instanceId);
+        List<String> ownPrefixes = ownPrefixes(instanceId);
         Instant newest = made.stream().map(KeepRule.Made::at).max(Instant::compareTo).orElse(null);
         Set<String> sending = sendingNames(repository.storageId());
         for (Listing.Archive archive : listing.archives().values()) {
             if (newest != null && archive.start() != null && archive.start().isBefore(newest)
-                    && ownUnfinishedCheckpoint(archive.name(), ownPrefix, listing, sending)) {
+                    && ownPrefixes.stream().anyMatch(own -> ownUnfinishedCheckpoint(archive.name(), own, listing,
+                        sending))) {
                 names.add(archive.name());
             }
         }
@@ -1005,10 +1006,18 @@ public final class BorgBackups {
         return started != null ? started : row.get(InstanceBackupModel.CREATED_AT);
     }
 
-    /** @return the start of every archive name of this app made by this controller */
-    private static @NonNull String ownPrefix(int instanceId) {
-        return "hohenheim-" + ControllerIdentity.token() + "-" + Objects.requireNonNullElse(
-            RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(instanceId)), "AP" + instanceId) + "-";
+    /**
+     * @return the starts of every archive name of this app made by this controller: one per code it has or had, for a
+     *     server that joined a master gave it another one and its older archives keep their names
+     */
+    private static @NonNull List<String> ownPrefixes(int instanceId) {
+        String key = String.valueOf(instanceId);
+        List<String> codes = new ArrayList<>(List.of(Objects.requireNonNullElse(
+            RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, key), "AP" + instanceId)));
+        // A former code another app has by now starts that app's archives, never this one's.
+        RecordCodes.formerCodesUnjudged(InstanceModel.MODEL_ID, List.of(key)).getOrDefault(key, List.of()).stream()
+            .filter(code -> key.equals(RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code))).forEach(codes::add);
+        return codes.stream().map(code -> "hohenheim-" + ControllerIdentity.token() + "-" + code + "-").toList();
     }
 
     /**

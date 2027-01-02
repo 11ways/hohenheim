@@ -2,7 +2,7 @@ package be.elevenways.hohenheim.server.vpn;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
-import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.MasterReach;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.DnsView;
 import be.elevenways.hohenheim.server.network.LocalNetworkAnswers;
@@ -87,11 +87,11 @@ public final class VpnSiteNames {
 
     /**
      * Keeps the group in step with the sites' names now answered on a reached local network, and the devices'
-     * listener answering them; only on the master (or a server no other manages) and only while switched on.
+     * listener answering them; not where a master does it ({@link MasterReach#masterDoes}) and only while switched on.
      */
     public static void tellVpn() {
         synchronized (VpnNameserverGroup.WRITES) {
-            if (!VpnConnections.sendsSiteNames() || LinkedServers.master() != null) {
+            if (!VpnConnections.sendsSiteNames() || MasterReach.masterDoes()) {
                 forget();
                 return;
             }
@@ -213,7 +213,7 @@ public final class VpnSiteNames {
         }
         Instant refused = VpnNameserverGroup.SITES.refusedAt();
         Instant sent = toldAt;
-        if (LinkedServers.master() != null) {
+        if (MasterReach.masterDoes()) {
             lines.add(HohenheimMicrocopy.VPN.of("vpn_sites_managed_elsewhere"));
         } else if (VpnDnsListener.answersOn() == null) {
             lines.add(HohenheimMicrocopy.VPN.of("vpn_sites_nowhere"));

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.cluster.ClusterRecords;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.MasterReach;
 import be.elevenways.hohenheim.server.cluster.ServerSight;
 import be.elevenways.hohenheim.server.cluster.OutsideAsks;
 import be.elevenways.hohenheim.server.notification.SiteOutages;
@@ -38,12 +39,18 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The round of checks from outside, every minute in the check of the linked servers: the server that leads it (a
- * master, or a server linked to nothing) has each target asked ONCE while it answers, by one asking server over one
- * family in turn, and by every asking server over every family when that ask does not answer; it judges each target by
- * THE ONE RULE, moves its own outages on, hands each managed server the verdicts of its own and counts the round into
- * the asks store.
+ * master, a server linked to nothing, or one whose master may only look: {@link #leads}) has each target asked ONCE
+ * while it answers, by one asking server over one family in turn, and by every asking server over every family when
+ * that ask does not answer; it judges each target by THE ONE RULE, moves its own outages on, hands each managed server
+ * the verdicts of its own and counts the round into the asks store.
  *
- * AIDEV-NOTE: a managed server never leads: it asks only when its master calls ({@link #answer}), and asks its own
+ * AIDEV-NOTE: WHAT IS TOLD OF A SERVER KEPT TO PEOPLE ({@link Askers}): an ask carries the app's name, its address and
+ * its server's name and addresses, so the targets of a managed server whose people are chosen are asked by this server
+ * and by that server alone, never by another one. A managed server that lets its master only look refuses the call, so
+ * it is no part of its master's round at all, kept or not: it leads one over its own targets and tells its own people,
+ * and its master's lists say that it does ({@link CheckUnasked#CHECKED_THERE}).
+ *
+ * AIDEV-NOTE: any other managed server never leads: it asks only when its master calls ({@link #answer}), and asks its own
  * addresses at its own listener only when its master names them, and its own things only it can ask (a ping, a secret
  * header, a report) in every round's first call. A server whose build has no {@code ask} answers 404 and is simply not
  * asked from. The counting is the leader's alone: per target one hit, the round's verdict (its status, or the
@@ -125,7 +132,7 @@ public final class CheckRounds {
      *
      * @param targets     its own targets, as this server keeps them
      * @param asksOthers  whether it takes turns asking what is not its own: never one kept to people, whose name would
-     *                    stand with every outage it saw. Its own targets are asked and judged as any server's
+     *                    stand with every outage it saw and whose own targets no third server is told ({@link Askers})
      * @param call        its {@code ask} call
      */
     public record Peer(@NonNull String name, @NonNull List<CheckTarget> targets, boolean asksOthers,
@@ -138,6 +145,49 @@ public final class CheckRounds {
 
         /** @return the answer's body, null when it was not heard */
         @Nullable Map<String, Object> ask(@NonNull Map<String, Object> body);
+    }
+
+    /**
+     * Who asks what in a round.
+     *
+     * @param names the servers that take turns, the leader first
+     * @param kept  the managed servers kept to chosen people
+     */
+    private record Askers(@NonNull List<String> names, @NonNull Set<String> kept) {
+
+        static @NonNull Askers of(@NonNull String leader, @NonNull List<Peer> peers) {
+            List<String> names = new ArrayList<>();
+            names.add(leader);
+            Set<String> kept = new HashSet<>();
+            for (Peer peer : peers) {
+                if (peer.asksOthers()) {
+                    names.add(peer.name());
+                } else {
+                    kept.add(peer.name());
+                }
+            }
+            return new Askers(names, kept);
+        }
+
+        /**
+         * The servers that may ask a target from outside, in the round's order: the leader, unless it is the target's
+         * own server (which asks its own address only of itself), and each managed server but its own, unless it is the
+         * one the target names. A target of a server kept to people is told to no third server.
+         */
+        @NonNull List<String> of(@NonNull CheckTarget target) {
+            String leader = this.names.getFirst();
+            List<String> candidates = this.kept.contains(target.owner()) ? List.of(leader, target.owner())
+                : this.names;
+            List<String> askers = new ArrayList<>();
+            for (String name : candidates) {
+                boolean may = name.equals(leader) ? target.siteId() == null || !name.equals(target.owner())
+                    : !target.owner().equals(name) || name.equals(target.askedFrom());
+                if (may && target.askedBy(name)) {
+                    askers.add(name);
+                }
+            }
+            return askers;
+        }
     }
 
     /**
@@ -191,12 +241,20 @@ public final class CheckRounds {
     }
 
     /**
-     * Leads a round where this server leads one: it has no master.
+     * @return whether this server leads the round over its own targets: it has no master, or its master may only look
+     *         here, and so neither asks them nor tells this server how they do
+     */
+    public static boolean leads() {
+        return !MasterReach.masterDoes();
+    }
+
+    /**
+     * Leads a round where this server leads one ({@link #leads}).
      *
      * @return how many targets it judged; none where it does not lead
      */
     public static int lead() {
-        if (LinkedServers.master() != null) {
+        if (!leads()) {
             return 0;
         }
         ProxyServer proxy = ServerMain.getProxyServer();
@@ -210,7 +268,23 @@ public final class CheckRounds {
      * @param dispatcher the running proxy's, for the inside reading the gap rule reads
      */
     public static @NonNull Round lead(@NonNull CheckAsker asker, @Nullable SiteDispatcher dispatcher) {
-        return lead(asker, CheckTargets.here(asker.name()), peers(true), dispatcher);
+        Map<String, String> names = new LinkedHashMap<>();
+        Map<String, Row> managed = managed(names);
+        Map<String, List<CheckTarget>> targets = CheckTargets.ofPeers(names);
+        Round round = lead(asker, CheckTargets.here(asker.name()), peers(names, managed, targets), dispatcher);
+        // What a server asks itself is named so here, where no mark and no outage of it would say nothing.
+        Map<String, CheckUnasked> why = new HashMap<>(unasked);
+        managed.forEach((key, server) -> {
+            if (MasterReach.onlyLooksAt(server)) {
+                for (CheckTarget target : targets.getOrDefault(key, List.of())) {
+                    if (!round.verdicts().containsKey(target.key())) {
+                        why.put(target.key(), CheckUnasked.CHECKED_THERE);
+                    }
+                }
+            }
+        });
+        unasked = Map.copyOf(why);
+        return round;
     }
 
     /**
@@ -226,17 +300,13 @@ public final class CheckRounds {
         CheckAsker asker = leader.proving(AskProofs.leading(round));
         List<Peer> ordered = new ArrayList<>(peers);
         ordered.sort(Comparator.comparing(Peer::name, String.CASE_INSENSITIVE_ORDER));
-        // Every server of the round, and those of them that ask what is not their own.
+        // Every server of the round; those of them that ask what is not their own are the askers'.
+        Askers names = Askers.of(asker.name(), ordered);
         List<String> servers = new ArrayList<>();
         servers.add(asker.name());
-        List<String> names = new ArrayList<>();
-        names.add(asker.name());
         List<CheckTarget> all = new ArrayList<>(own);
         for (Peer peer : ordered) {
             servers.add(peer.name());
-            if (peer.asksOthers()) {
-                names.add(peer.name());
-            }
             all.addAll(peer.targets());
         }
         Map<String, Integer> calmBefore = calm;
@@ -256,7 +326,7 @@ public final class CheckRounds {
                 }
                 continue;
             }
-            List<String> askers = askersOf(target, names);
+            List<String> askers = names.of(target);
             List<String> inTurn = new ArrayList<>();
             for (String each : askers) {
                 if (each.equals(asker.name()) || heardBefore == null || heardBefore.contains(each)) {
@@ -291,7 +361,7 @@ public final class CheckRounds {
             escalated.add(target.key());
             fully.add(target.key());
             boolean perFamily = CheckKinds.get(target.kind()).perFamily();
-            for (String each : askersOf(target, names)) {
+            for (String each : names.of(target)) {
                 if (!each.equals(chosen)) {
                     second.add(each, new Ask(target));
                     continue;
@@ -341,7 +411,7 @@ public final class CheckRounds {
      * answered the asker over the same family), where an asker that asked everything had one.
      */
     private static void witnesses(@NonNull Plan second, @NonNull Map<String, CheckRule.Sighting> heard,
-                                  @NonNull List<CheckTarget> all, @NonNull List<String> names,
+                                  @NonNull List<CheckTarget> all, @NonNull Askers names,
                                   @NonNull Set<String> escalated) {
         Map<String, Map<String, int[]>> tallies = CheckRule.tallies(new ArrayList<>(heard.values()));
         Map<String, List<CheckTarget>> answeredOver = new LinkedHashMap<>();
@@ -367,7 +437,7 @@ public final class CheckRounds {
                 answeredSome.add(target);
             }
         }
-        for (String each : names) {
+        for (String each : names.names()) {
             CheckRule.Sighting before = heard.get(each);
             if (before == null) {
                 continue;
@@ -408,7 +478,7 @@ public final class CheckRounds {
                     candidates.addAll(answeredSome);
                 }
                 for (CheckTarget witness : candidates) {
-                    if (askersOf(witness, names).contains(each)
+                    if (names.of(witness).contains(each)
                             && !before.answers().getOrDefault(witness.key(), Map.of()).containsKey(family)) {
                         CheckFamily asked = CheckFamily.forToken(family);
                         second.add(each, new Ask(witness, null, asked == null ? null : EnumSet.of(asked)));
@@ -417,26 +487,6 @@ public final class CheckRounds {
                 }
             }
         }
-    }
-
-    /**
-     * The servers that may ask a target from outside, in the round's order: the leader, unless it is the target's
-     * own server (which asks its own address only of itself), and each managed server but its own, unless it is the
-     * one the target names.
-     *
-     * @param names the round's askers, the leader first
-     */
-    private static @NonNull List<String> askersOf(@NonNull CheckTarget target, @NonNull List<String> names) {
-        List<String> askers = new ArrayList<>();
-        for (int i = 0; i < names.size(); i++) {
-            String name = names.get(i);
-            boolean may = i == 0 ? target.siteId() == null || !name.equals(target.owner())
-                : !target.owner().equals(name) || name.equals(target.askedFrom());
-            if (may && target.askedBy(name)) {
-                askers.add(name);
-            }
-        }
-        return askers;
     }
 
     /**
@@ -495,7 +545,7 @@ public final class CheckRounds {
      */
     public static @NonNull List<String> askerNames() {
         List<String> askers = new ArrayList<>();
-        Row master = LinkedServers.master();
+        Row master = leads() ? null : LinkedServers.master();
         if (master != null) {
             askers.add(String.valueOf((Object) master.get(LinkedServerModel.NAME)));
         }
@@ -525,14 +575,20 @@ public final class CheckRounds {
         return managed;
     }
 
-    /** @param withTargets whether each one's targets are read too (a round), or none (an ask now) */
-    private static @NonNull List<Peer> peers(boolean withTargets) {
-        Map<String, String> names = new LinkedHashMap<>();
-        Map<String, Row> managed = managed(names);
-        Map<String, List<CheckTarget>> targets = withTargets ? CheckTargets.ofPeers(names) : Map.of();
+    /**
+     * @param names   each managed server's name, by its key
+     * @param managed the servers this one manages that still send, by their key
+     * @param targets each one's own targets, by its key
+     * @return them as a round reaches them, without those that let this one only look: they lead a round of their own
+     */
+    private static @NonNull List<Peer> peers(@NonNull Map<String, String> names, @NonNull Map<String, Row> managed,
+                                             @NonNull Map<String, List<CheckTarget>> targets) {
         List<Peer> peers = new ArrayList<>();
         for (Map.Entry<String, Row> server : managed.entrySet()) {
             Row row = server.getValue();
+            if (MasterReach.onlyLooksAt(row)) {
+                continue;
+            }
             peers.add(new Peer(names.get(server.getKey()), targets.getOrDefault(server.getKey(), List.of()),
                 !ServerSight.kept(row),
                 body -> OutsideAsks.ask(row, body)));
@@ -643,23 +699,18 @@ public final class CheckRounds {
     public static @NonNull List<CheckRule.Sighting> askNow(@NonNull CheckTarget target) {
         ProxyServer proxy = ServerMain.getProxyServer();
         long round = AskProofs.roundOf(Now.instant());
-        boolean leads = LinkedServers.master() == null;
+        boolean leads = leads();
         CheckAsker asker = new CheckAsker(LinkedServers.ownName(), CheckAsker.ownFamilies(),
             CheckAsker.Listener.of(proxy)).proving(leads ? AskProofs.leading(round) : AskProofs.told(round, null));
-        List<Peer> peers = leads ? peers(false) : List.of();
+        Map<String, String> managedNames = new LinkedHashMap<>();
+        List<Peer> peers = leads ? peers(managedNames, managed(managedNames), Map.of()) : List.of();
         List<CheckRule.Sighting> sightings = new ArrayList<>();
         CheckRule.Sighting own = ask(asker, List.of(new Ask(target)));
         if (!own.answers().isEmpty()) {
             sightings.add(own);
         }
-        List<String> names = new ArrayList<>();
-        names.add(asker.name());
-        for (Peer peer : peers) {
-            if (peer.asksOthers()) {
-                names.add(peer.name());
-            }
-        }
-        List<String> askers = target.askedByOwnerOnly() ? List.of() : askersOf(target, names);
+        List<String> askers = target.askedByOwnerOnly() ? List.of()
+            : Askers.of(asker.name(), peers).of(target);
         Map<String, Map<String, Object>> bodies = new LinkedHashMap<>();
         for (Peer peer : peers) {
             if (askers.contains(peer.name())) {

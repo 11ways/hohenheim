@@ -592,8 +592,17 @@ final class AppMoveOrders {
         AppMoveRepoints.merge(changes, repointedHere);
         Map<String, Integer> ttls = new LinkedHashMap<>();
         AppMoveRepoints.mergeTtls(ttls, repointedHere);
+        // The names and both servers' addresses go to no third server while either is kept to chosen people: a record of
+        // theirs in a zone of another linked server is changed by hand.
+        Set<Object> ends = new HashSet<>();
+        boolean kept = false;
+        for (Row end : Stream.of(source, target.row()).filter(Objects::nonNull).toList()) {
+            ends.add(end.get(LinkedServerModel.ID));
+            kept |= ServerSight.kept(end);
+        }
         for (Row server : LinkedServers.all()) {
-            if (LinkedServers.roleOf(server) != LinkRole.MANAGES || unavailable(server) != null) {
+            if (LinkedServers.roleOf(server) != LinkRole.MANAGES || unavailable(server) != null
+                    || kept && !ends.contains(server.get(LinkedServerModel.ID))) {
                 continue;
             }
             Map<String, Object> repoint = new LinkedHashMap<>(asked);

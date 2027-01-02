@@ -76,12 +76,14 @@ import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.SecondaryZoneService;
+import be.elevenways.hohenheim.server.instance.AppLinks;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.network.PrivateNames;
+import be.elevenways.hohenheim.server.outside.CheckRounds;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.task.CleanOrphanCertificates;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
@@ -100,6 +102,7 @@ import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.application.FakeApps;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
@@ -1062,11 +1065,7 @@ public final class ForkedHohenheim implements AutoCloseable {
                 // "image-app NAME DATA": an app of releases on this server's own fake Docker daemon, never deployed,
                 // the data folder DATA: "app <id> <code>".
                 case "image-app" -> {
-                    try {
-                        FakeApps.install((SqlDatasource) Models.get(InstanceModel.class).getResolvedDatasource());
-                    } catch (Exception failed) {
-                        throw new IllegalStateException(failed);
-                    }
+                    imageApps();
                     Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, words[2]);
                     int id = FakeApps.application(words[1], "v1");
                     yield "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id));
@@ -1248,6 +1247,43 @@ public final class ForkedHohenheim implements AutoCloseable {
                     link.set(InstanceLinkModel.PORTS, words[3]);
                     Models.get(InstanceLinkModel.class).save(link);
                     yield "link " + link.get(InstanceLinkModel.ID);
+                }
+                // "link-apps A B PORTS": the operator has app A reach app B on PORTS, as app_link does:
+                // "linked <the name it is told>".
+                case "link-apps" -> "linked " + AppLinks.link(Models.get(InstanceModel.class).findById(
+                    Integer.parseInt(words[1])), Integer.parseInt(words[2]), words[3], TenantConduits.operator()).name();
+                // "names-of A B": "names <the names B's container answers to on the link network of A reaching it>".
+                case "names-of" -> "names " + String.join(",", imageApps().daemon().aliasesOf(
+                    AppLinks.linkHandle(Integer.parseInt(words[1]), Integer.parseInt(words[2])),
+                    FakeDockerDaemon.handleOf(Objects.requireNonNull(ApplicationReleases.consumerInstanceOf(
+                        Integer.parseInt(words[2]))))));
+                // "image-tag ID TAG": app ID of releases runs the image at TAG from its next deploy on.
+                case "image-tag" -> {
+                    FakeApps.setSettings(Integer.parseInt(words[1]), words[2]);
+                    yield "ok";
+                }
+                // "only-looks WHETHER": this server's own choice of what its master may do here.
+                case "only-looks" -> {
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.MASTER_ONLY_LOOKS,
+                        Boolean.valueOf(words[1]));
+                    yield "ok";
+                }
+                // "round MINUTE": the clock stands MINUTE minutes on and the minute's task leads a round of checks where
+                // this server leads one: "round <how many targets it judged>".
+                case "round" -> {
+                    Now.setOffset(Duration.ofMinutes(Long.parseLong(words[1])));
+                    yield "round " + CheckRounds.lead();
+                }
+                // "outages KEY": "outages <how many of the outside target KEY were told and ended> <open while one that
+                // was told goes on, else failing, answers, or - for a target never seen answering>".
+                case "outages" -> {
+                    String address = words[1].substring(words[1].indexOf(':') + 1);
+                    Row open = Models.get(SiteOutageModel.class).find().noCache()
+                        .where(SiteOutageModel.OPEN_KEY.eq(words[1])).first();
+                    yield "outages " + Models.get(SiteOutageModel.class).find().noCache()
+                        .where(SiteOutageModel.ADDRESS.eq(address)).where(SiteOutageModel.ENDED_AT.isNotNull()).count()
+                        + " " + (open == null ? "-" : open.get(SiteOutageModel.DOWN_ALERTED_AT) != null ? "open"
+                            : open.get(SiteOutageModel.DOWN_SINCE) != null ? "failing" : "answers");
                 }
                 // Every shared kind this server holds rows of, as "model=count" sorted, joined by semicolons: the rows
                 // it serves, so an address of a trashed site is none.
@@ -1909,6 +1945,16 @@ public final class ForkedHohenheim implements AutoCloseable {
                     ServerMain.getProxyServer().reload();
                     yield "outside-site " + site.get(SiteModel.ID);
                 }
+                // "outside-point SITE PORT": the proxy forwards the outside site SITE to the loopback PORT from now on,
+                // the panel's for "panel".
+                case "outside-point" -> {
+                    Row site = Objects.requireNonNull(Models.get(SiteModel.class).findById(Integer.parseInt(words[1])));
+                    site.set(SiteModel.SETTINGS, new LinkedHashMap<>(Map.of("forward_host", "127.0.0.1", "forward_port",
+                        "panel".equals(words[2]) ? panelPort : Integer.parseInt(words[2]))));
+                    Models.get(SiteModel.class).save(site);
+                    ServerMain.getProxyServer().reload();
+                    yield "ok";
+                }
                 // "resolve HOST IP PORT": HOST resolves to IP for this server's dials, which reach the loopback PORT.
                 case "resolve" -> {
                     OutboundFixture.routeResolved(words[1], InetAddress.ofLiteral(words[2]),
@@ -2335,6 +2381,20 @@ public final class ForkedHohenheim implements AutoCloseable {
         private static void answer(@NonNull String line) {
             System.out.println(MARK + line.replace('\n', ' '));
             System.out.flush();
+        }
+
+        /** The fake Docker daemon the apps of releases run on in this process, made at its first use. */
+        private static @Nullable FakeApps images;
+
+        private static synchronized @NonNull FakeApps imageApps() {
+            try {
+                if (images == null) {
+                    images = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class).getResolvedDatasource());
+                }
+                return images;
+            } catch (Exception failed) {
+                throw new IllegalStateException(failed);
+            }
         }
 
         private static @NonNull Identifier model(@NonNull String id) {

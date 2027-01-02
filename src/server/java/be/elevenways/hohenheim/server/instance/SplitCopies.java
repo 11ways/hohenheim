@@ -14,11 +14,13 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -163,8 +165,8 @@ public record SplitCopies(@NonNull Row volume, @NonNull String folder, @NonNull 
 
     /** @return the code of the newest backup among these, at least one */
     private static @NonNull String newestOf(@NonNull Map<Integer, Row> backed) {
-        return InstanceBackupModel.CODE.prefix() + backed.values().stream()
-            .mapToInt(backup -> backup.get(InstanceBackupModel.ID)).max().orElseThrow();
+        return codeOf(backed.values().stream()
+            .max(Comparator.comparingInt(backup -> backup.get(InstanceBackupModel.ID))).orElseThrow());
     }
 
     private @NonNull Microcopy said(@NonNull String key) {
@@ -172,7 +174,9 @@ public record SplitCopies(@NonNull Row volume, @NonNull String folder, @NonNull 
             .withArg("name", String.valueOf((Object) this.volume.get(InstanceVolumeModel.NAME)));
     }
 
-    private static @NonNull String codeOf(@NonNull Row copy) {
-        return InstanceSnapshotModel.CODE.prefix() + copy.get(InstanceSnapshotModel.ID);
+    /** @return the code of a snapshot or a backup as it stands now: no number of it is its row's for good */
+    private static @NonNull String codeOf(@NonNull Row made) {
+        return RecordCodes.nameUnjudged(made.getModel().getModelId(), String.valueOf((Object) made.get(
+            made.getModel().getPrimaryKeyField())));
     }
 }

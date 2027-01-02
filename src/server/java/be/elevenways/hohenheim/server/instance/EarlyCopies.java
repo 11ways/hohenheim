@@ -22,6 +22,7 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -214,7 +215,8 @@ final class EarlyCopies {
             InstanceSnapshots.Pruned pruned = snapshots.pruneReleaseCopies(owner, going.getValue());
             deleted += pruned.deleted();
             refused += pruned.refused();
-            tell(owner, pruned, why.withArg("backup", InstanceBackupModel.CODE.prefix() + going.getKey())
+            tell(owner, pruned, why.withArg("backup", RecordCodes.nameUnjudged(
+                InstanceBackupModel.MODEL_ID, String.valueOf(going.getKey())))
                 .withArg("at", Objects.requireNonNull(InstanceBackupModel.madeAt(backups.get(going.getKey())))));
         }
         return new InstanceSnapshots.Pruned(deleted, refused);

@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.net.Hostnames;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
+import be.elevenways.hohenheim.server.dns.InternalDnsTxtPublisher;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -1399,6 +1400,7 @@ public class AcmeService {
 
         List<String> hostnames = Arrays.asList(domainsText.split(","));
 
+        String byHttp = null;
         try {
             // No stored requester is an unattended order; a stored one is re-decided as the pair it is.
             boolean unattended = certRow.get(CertificateModel.REQUESTED_BY_USER_ID) == null;
@@ -1410,9 +1412,16 @@ public class AcmeService {
             if (challengeType == null || challengeType.isBlank()) {
                 challengeType = CertificateModel.CHALLENGE_HTTP;
             }
+            String publisher = certRow.get(CertificateModel.DNS_PUBLISHER);
+            if (CertificateModel.CHALLENGE_DNS.equals(challengeType)
+                    && CertificateModel.DNS_PUBLISHER_INTERNAL.equals(publisher) && provableByHttp(hostnames)) {
+                byHttp = "no zone takes its DNS challenge now, so it was ordered by HTTP-01";
+                challengeType = CertificateModel.CHALLENGE_HTTP;
+                publisher = null;
+                Blast.log("ACME:", niceName, "-", byHttp);
+            }
             OrderResult result = performAcmeOrder(hostnames,
-                certRow.get(CertificateModel.LETSENCRYPT_EMAIL), challengeType,
-                certRow.get(CertificateModel.DNS_PUBLISHER),
+                certRow.get(CertificateModel.LETSENCRYPT_EMAIL), challengeType, publisher,
                 certRow.get(CertificateModel.ID), CertificateModel.requesterOf(certRow), declaring,
                 signingOf(certRow, hostnames));
 
@@ -1427,13 +1436,28 @@ public class AcmeService {
             if (endedByStop(hostnames)) {
                 return false;
             }
-            String reason = failureReason(e);
+            String reason = byHttp == null ? failureReason(e) : byHttp + ": " + failureReason(e);
             Blast.log("ACME: renewal failed for", niceName, "-", reason);
             recordRenewalFailure(certRow, reason);
             certModel.save(certRow);
             notifyRenewalFailure(certRow, niceName, reason);
             return false;
         }
+    }
+
+    /**
+     * Whether a renewal that stands on a zone goes by HTTP-01 this time: some name's challenge can be written in no zone
+     * now and none of them is a wildcard. The row keeps what it was ordered by, so a later renewal asks for the zone
+     * again.
+     *
+     * AIDEV-NOTE: an automatic order takes the zone of a linked server when that holds the name
+     * (CertificateOperationHandlers.automaticChallenge). A zone goes with its link or is silent with its server, and the
+     * certificate would run out over that alone, though its site answers here as it did before the link.
+     */
+    private static boolean provableByHttp(@NonNull List<String> hostnames) {
+        InternalDnsTxtPublisher internal = new InternalDnsTxtPublisher();
+        return hostnames.stream().allMatch(name -> wildcardSanBase(name) == null)
+            && hostnames.stream().anyMatch(name -> internal.refusalFor("_acme-challenge." + name.trim()) != null);
     }
 
     /**

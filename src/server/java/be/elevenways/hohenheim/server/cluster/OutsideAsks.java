@@ -12,7 +12,8 @@ import java.util.Map;
  * server it manages, presenting the link's key.
  *
  * AIDEV-NOTE: a server that answers anything but 200 (a build without {@code ask} answers 404, a refusal 401 or 403)
- * or does not answer is simply not heard this round; the link's own check says what is wrong with it.
+ * or does not answer is simply not heard this round; the link's own check says what is wrong with it. One that lets
+ * this server only look is not asked, from its first refusal on also when its status answer has not said so yet.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -24,11 +25,12 @@ public final class OutsideAsks {
 
     /** @return the managed server's answer's body, null when it was not heard */
     public static @Nullable Map<String, Object> ask(@NonNull Row server, @NonNull Map<String, Object> body) {
-        if (LinkedServers.stopsSending(server)) {
+        if (LinkedServers.stopsSending(server) || MasterReach.onlyLooksAt(server)) {
             return null;
         }
         LinkCalls.Answer answer = LinkCalls.ask(server.get(LinkedServerModel.BASE_URL),
             server.get(LinkedServerModel.LINK_KEY), body);
-        return answer instanceof LinkCalls.Answered answered && answered.status() == 200 ? answered.body() : null;
+        return !MasterReach.refusedBy(server, answer) && answer instanceof LinkCalls.Answered answered
+            && answered.status() == 200 ? answered.body() : null;
     }
 }

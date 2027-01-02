@@ -249,6 +249,34 @@ class AppLinksJourneyTest extends HohenheimHttpTestBase {
             assertThat(lone.call("app_link", Map.of("code", soloCode, "reaches", resolverCode, "ports", "8080"))
                 .error()).as("step 7: refused").isTrue();
 
+            // 7b. A join to a master gives the resolver another code, twice: the running container answers to the name
+            //     it joined with, and made anew to all three, which every read names. Another app that has its first
+            //     code by now takes that name only from an app linked to both.
+            long highest = Long.parseLong(thirdCode.substring(InstanceModel.CODE.prefix().length())) + 500;
+            InstanceModel apps7b = Models.get(InstanceModel.class);
+            InstanceModel.CODE.adopt(apps7b, String.valueOf(resolver), InstanceModel.CODE.prefix() + highest);
+            String newest = InstanceModel.CODE.prefix() + (highest + 1);
+            InstanceModel.CODE.adopt(apps7b, String.valueOf(resolver), newest);
+            List<String> every = List.of("ap" + (highest + 1) + ".internal", "ap" + highest + ".internal", name);
+            assertThat(daemon.aliasesOf(network, container(resolver))).as("step 7b: running, as it joined")
+                .containsExactly(name);
+            assertThat(admin.call("read", Map.of("codes", List.of(mailCode))).text()).as("step 7b: the read names all")
+                .contains(newest + " as " + String.join(" or ", every) + " on 8080/tcp");
+            FakeApps.setSettings(resolver, "v3");
+            McpCalls.deployed(admin, newest, "step 7b");
+            assertThat(daemon.aliasesOf(network, container(resolver))).as("step 7b: made anew, every name")
+                .containsExactlyElementsOf(every);
+            InstanceModel.CODE.adopt(apps7b, String.valueOf(third), resolverCode);
+            McpHttpSession.Answer both = admin.call("app_link", Map.of("code", mailCode, "reaches", resolverCode,
+                "ports", "8080"));
+            assertThat(both.text()).as("step 7b: the code is the third app's now").contains("reached as " + name);
+            FakeApps.setSettings(resolver, "v4");
+            McpCalls.deployed(admin, newest, "step 7b");
+            assertThat(daemon.aliasesOf(network, container(resolver))).as("step 7b: the name is the third app's there")
+                .containsExactlyElementsOf(every.subList(0, 2));
+            assertThat(daemon.aliasesOf(AppLinks.linkHandle(mail, third), container(third))).as("step 7b: the third app")
+                .contains(name);
+
             // 8. Removing the reached app removes its links and their network.
             new InstanceService().destroy(resolver);
             assertThat(Models.get(InstanceLinkModel.class).findTouching(List.of(resolver)))

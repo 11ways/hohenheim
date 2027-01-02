@@ -982,6 +982,36 @@ class OutsideChecksJourneyTest {
             CheckRounds.lead(robbedoes, List.of(), peers, null);
         }
         assertThat(CheckRounds.blindAskers()).as("step 6: nobody is blind").isEmpty();
+
+        // 7. Nestor is kept to chosen people: its address is asked by Robbedoes alone, and no word of Nestor, its app or
+        //    its address is in any call to the two others, also when it stops answering and everyone is asked again.
+        CheckAsker nestor = new CheckAsker("Nestor", EnumSet.allOf(CheckFamily.class), null);
+        String b1 = "b1.turns.example.be";
+        List<String> told = new CopyOnWriteArrayList<>();
+        List<CheckRounds.Peer> withNestor = new ArrayList<>();
+        for (CheckRounds.Peer peer : peers) {
+            withNestor.add(new CheckRounds.Peer(peer.name(), peer.targets(), true, body -> {
+                told.add(String.valueOf(body));
+                return peer.call().ask(body);
+            }));
+        }
+        withNestor.add(new CheckRounds.Peer("Nestor", List.of(turnsTarget("b1", "Nestor")), false,
+            body -> body.containsKey("ask") ? CheckRounds.asks(body, nestor, List.of()) : Map.of("taken", 0)));
+        for (int minute = 0; minute < 5; minute++) {
+            if (minute == 3) {
+                TURNS_FAILING.add(b1);
+            }
+            later(Duration.ofMinutes(1));
+            CheckRule.Verdict verdict = CheckRounds.lead(robbedoes, List.of(), withNestor, null).verdicts()
+                .get(CheckTarget.addressKey(b1));
+            assertThat(verdict.state()).as("step 7: minute %d (%s)", minute, verdict)
+                .isEqualTo(minute < 3 ? CheckRule.State.ANSWERS : CheckRule.State.NOTHING_ANSWERS);
+            assertThat(verdict.askers()).as("step 7: minute %d, asked by its master alone", minute)
+                .containsExactly("Robbedoes");
+        }
+        TURNS_FAILING.remove(b1);
+        assertThat(told).as("step 7: the others were asked each round").hasSizeGreaterThanOrEqualTo(10)
+            .allSatisfy(body -> assertThat(body).doesNotContain("Nestor").doesNotContain("b1"));
     }
 
     /**

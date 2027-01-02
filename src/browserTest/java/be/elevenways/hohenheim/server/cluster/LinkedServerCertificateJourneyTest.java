@@ -172,6 +172,14 @@ class LinkedServerCertificateJourneyTest {
             Now.setOffset(offset.plus(LinkedChallenges.LEFT_AFTER).plusMinutes(1));
             assertThat(LinkedChallenges.sweep()).as("step 7: swept after it").isPositive();
             assertThat(challengeRows(zoneId)).as("step 7: nothing is left").isEmpty();
+
+            // 8. The link ends and the zone goes with it: renewed by HTTP-01, as Kuifje's own proxy answers the name.
+            List<String> byHttp = new CopyOnWriteArrayList<>();
+            ca.validateHttpWith((token, identifier) -> byHttp.add(identifier));
+            assertThat(kuifje.ask("remove-master")).as("step 8: unlinked").startsWith("removed ");
+            assertThat(kuifje.ask("renew-cert " + name)).as("step 8: renewed").isEqualTo("renewed true");
+            assertThat(byHttp).as("step 8: over HTTP").containsExactly(name);
+            assertThat(found).as("step 8: no zone was asked").hasSize(2);
         } finally {
             Now.setOffset(offset);
             HardDeletes.where(Models.get(DnsRecordModel.class), DnsRecordModel.ZONE_ID.eq(zoneId));

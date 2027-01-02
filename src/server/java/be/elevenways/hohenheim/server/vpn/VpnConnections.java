@@ -3,7 +3,7 @@ package be.elevenways.hohenheim.server.vpn;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
-import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cluster.MasterReach;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -220,8 +220,9 @@ public final class VpnConnections {
                 row.set(VpnConnectionModel.LAN_GROUPS, null);
                 row.set(VpnConnectionModel.LAN_RANGES, null);
             }
-            // Only the master writes the VPN's groups, as only it polls them: a linked server never deletes one.
-            boolean writesGroups = LinkedServers.master() == null;
+            // Where a master does it, only the master writes the VPN's groups, as only it polls them: such a linked
+            // server never deletes one.
+            boolean writesGroups = !MasterReach.masterDoes();
             String made = row.get(VpnConnectionModel.NAMESERVER_GROUP);
             boolean removed = false;
             if (Boolean.FALSE.equals(sendPrivateNames) && made != null && writesGroups) {

@@ -651,9 +651,9 @@ public final class ReleaseCopies {
             Microcopy said = HohenheimMicrocopy.INSTANCE_SNAPSHOT.of(before.containsKey(app)
                     ? "release_copy_gone_before" : nearest != null ? "release_copy_gone_after" : "release_copy_gone")
                 .withArg("release", operation.get(ReleaseOperationModel.STARTED_AT));
-            words.put(app, nearest == null ? said : said.withArg("backup", InstanceBackupModel.CODE.prefix()
-                + nearest.get(InstanceBackupModel.ID)).withArg("at", Objects.requireNonNull(
-                    InstanceBackupModel.madeAt(nearest))));
+            words.put(app, nearest == null ? said : said.withArg("backup", RecordCodes.nameUnjudged(
+                InstanceBackupModel.MODEL_ID, String.valueOf((Object) nearest.get(InstanceBackupModel.ID))))
+                .withArg("at", Objects.requireNonNull(InstanceBackupModel.madeAt(nearest))));
         });
         return words;
     }
