@@ -10,6 +10,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.InterruptedIOException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -36,6 +38,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * @since  0.1.0
  */
 public final class BtrfsVolumeOperations extends ShellVolumeOperations {
+
+    /** How long the shell may take to compare copies: the helper's own bound of 120 seconds, and the round. */
+    private static final long COMPARE_SECONDS = 150;
 
     BtrfsVolumeOperations(@NonNull VolumeBackend kind, @NonNull HostShell shell, int helperMinimum) {
         super(kind, shell, helperMinimum);
@@ -397,6 +402,30 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
             }
         }
         return null;
+    }
+
+    /** Through the helper alone, whose arm fails where a comparison broke off: half a comparison is no measure. */
+    @Override
+    public @Nullable List<Long> copiesApart(@NonNull List<String> copyPaths) {
+        HostShell.Result result = this.shell.run(PrivilegedHelper.throughHelper(this.shell,
+            PrivilegedHelper.Verb.VOLUME_COPIES_APART, copyPaths.toArray(new String[0])), COMPARE_SECONDS);
+        List<Long> apart = result.ok() ? apartOf(result.text(), copyPaths.size() - 1) : null;
+        if (apart == null) {
+            Blast.log("VOLUMES: btrfs could not compare copies", copyPaths, "-", result.text());
+        }
+        return apart;
+    }
+
+    /** @return the bytes a comparison printed, null unless it printed exactly {@code count} numbers, one a line */
+    static @Nullable List<Long> apartOf(@NonNull String output, int count) {
+        List<Long> apart = new ArrayList<>();
+        for (String line : output.strip().split("\n")) {
+            if (!line.strip().matches("\\d{1,18}")) {
+                return null;
+            }
+            apart.add(Long.valueOf(line.strip()));
+        }
+        return apart.size() == count ? apart : null;
     }
 
     @Override

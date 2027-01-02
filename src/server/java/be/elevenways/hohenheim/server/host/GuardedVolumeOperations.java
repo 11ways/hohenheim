@@ -204,6 +204,11 @@ final class GuardedVolumeOperations implements VolumeOperations {
     }
 
     @Override
+    public @Nullable List<Long> copiesApart(@NonNull List<String> copyPaths) {
+        return known() ? this.real.copiesApart(copyPaths) : null;
+    }
+
+    @Override
     public @Nullable Boolean present(@NonNull String hostPath) {
         return known() ? this.real.present(hostPath) : null;
     }

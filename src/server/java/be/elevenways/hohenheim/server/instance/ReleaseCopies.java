@@ -1,18 +1,24 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.model.ReleaseOperationModel;
+import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.value.Percent;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordReadLines;
@@ -27,20 +33,23 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The copy a release takes of an app's kept folders just before it changes the app: kept for {@link #KEPT_FOR} as
- * one of the app's snapshots, read-only on its server, then deleted by {@link #sweep}.
+ * The copy a release takes of an app's kept folders just before it changes the app: kept for {@link #keptFor} as
+ * one of the app's snapshots, read-only on its server, then deleted by {@link #sweep}, or sooner where they hold much
+ * and a backup holds what they do ({@link EarlyCopies}, in that sweep and after a backup: {@link #afterBackup}).
  *
  * AIDEV-NOTE: put back as any snapshot of an application is ({@link InstanceSnapshots#restore}, its kept folders
- * alone: ApplicationFolderRestore). The room each holds apart from its folders is counted by the daily sweep from its
- * server's quota groups ({@link #countRoom}), so an app's read says it as of that count.
+ * alone: ApplicationFolderRestore). The room they hold apart from its folders is counted by the daily sweep
+ * ({@link CopiesRoom#count}), so an app's read says it as of that count.
  *
  * AIDEV-NOTE: THE DANGER here is deleting what is not such a copy. A copy is deleted only once it is established to be
  * one: from its record ({@link InstanceSnapshotModel#BEFORE_RELEASE}, written by the release that took it), or, for a
@@ -56,7 +65,7 @@ import java.util.regex.Pattern;
  * an app whose restore is still recorded is not swept at all, since its journal may name a copy its next boot puts
  * back from, and counts as busy.
  *
- * AIDEV-NOTE: beside the age, a count ({@link #KEPT_NEWEST}, {@link #keepNewest}): of the copies so established, those
+ * AIDEV-NOTE: beside the age, a count ({@link #keptNewest}, {@link #keepNewest}): of the copies so established, those
  * older than the app's newest releases' are deleted too, in the daily sweep and after a release that succeeded took its
  * own ({@link #afterRelease}). A restore's rollback copy is never counted: it is no release's.
  *
@@ -65,14 +74,18 @@ import java.util.regex.Pattern;
  */
 public final class ReleaseCopies {
 
-    /** How long a release's copy is kept as a way back (Jelle, 2026-12-17: "old safety copies can be deleted"). */
-    public static final Duration KEPT_FOR = Duration.ofDays(7);
+    /** @return how long a release's copy is kept at most ({@link HohenheimSettings.Releases#COPIES_DAYS}) */
+    public static @NonNull Duration keptFor() {
+        return Duration.ofDays(HohenheimSettings.positiveOrDefault(HohenheimSettings.Releases.COPIES_DAYS));
+    }
 
     /**
-     * How many of an app's release copies are kept at most, the newest, whatever their age (Jelle, 2026-12-17, on
-     * twenty: "Even 20 sounds like too much"); one release's copies of all its folders count as one.
+     * @return how many of an app's release copies are kept at most, the newest, whatever their age
+     *         ({@link HohenheimSettings.Releases#COPIES_KEPT}); one release's copies of all its folders count as one
      */
-    public static final int KEPT_NEWEST = 5;
+    public static int keptNewest() {
+        return HohenheimSettings.positiveOrDefault(HohenheimSettings.Releases.COPIES_KEPT);
+    }
 
     /**
      * The longest pause between two folders' copies one release takes: it takes them one after another
@@ -141,8 +154,8 @@ public final class ReleaseCopies {
      * What one sweep did and left, each a count of copies (a recorded copy counts once, whatever its folders).
      *
      * @param deleted        copies deleted: recorded ones, and ones without a record established by name and place
-     * @param young          copies without a record kept: taken within {@link #KEPT_FOR} and among the
-     *                       {@link #KEPT_NEWEST} newest releases' copies; they stay until one of both no longer holds
+     * @param young          copies without a record kept: taken within {@link #keptFor} and among the
+     *                       {@link #keptNewest} newest releases' copies; they stay until one of both no longer holds
      * @param notUnderstood  entries where an app's copies lie that are no release's copy Hohenheim made: they stay
      * @param unread         folders whose copies could not be read, and apps whose copies could not be listed (their
      *                       server is not known, or its listing failed): nothing lost, each said by name
@@ -155,8 +168,8 @@ public final class ReleaseCopies {
     }
 
     /**
-     * Deletes every release copy of a live app taken more than {@link #KEPT_FOR} ago or older than its
-     * {@link #KEPT_NEWEST} newest releases' copies, each under its app's operation claim, and counts what it leaves
+     * Deletes every release copy of a live app taken more than {@link #keptFor} ago or older than its
+     * {@link #keptNewest} newest releases' copies, each under its app's operation claim, and counts what it leaves
      * (see the class note for what decides it): every app that keeps a folder or holds a recorded copy.
      */
     public static @NonNull Swept sweep() {
@@ -177,11 +190,11 @@ public final class ReleaseCopies {
 
     /** {@link #sweep()} of the named apps alone. */
     public static @NonNull Swept sweep(@NonNull Collection<Integer> owners) {
-        return sweep(owners, Now.instant().minus(KEPT_FOR));
+        return sweep(owners, Now.instant().minus(keptFor()));
     }
 
     /**
-     * Deletes the copies of one app older than its {@link #KEPT_NEWEST} newest releases' copies, whatever their age:
+     * Deletes the copies of one app older than its {@link #keptNewest} newest releases' copies, whatever their age:
      * what a release that succeeded runs once it took its own copy, on its own thread under the app's claim, which
      * this holds again.
      *
@@ -191,6 +204,35 @@ public final class ReleaseCopies {
      */
     public static @NonNull Swept afterRelease(int owner) {
         return sweep(List.of(owner), null);
+    }
+
+    /**
+     * Lets an app's copies go that a backup which just completed holds ({@link EarlyCopies}); nothing for an app
+     * another operation holds, which the daily sweep takes. Never throws: the backup it follows is made.
+     */
+    public static void afterBackup(int owner) {
+        try {
+            Row app = CopiesRoom.of(owner).isEmpty() ? null
+                : Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(owner)).first();
+            if (app == null) {
+                return;
+            }
+            InstanceService instances = new InstanceService();
+            instances.operations().exclusive(owner, InstanceOperationLock.Contention.REFUSE, () -> {
+                if (!restoreRecorded(owner)) {
+                    EarlyCopies.go(new InstanceSnapshots(instances), owner, false);
+                }
+            });
+        } catch (RuntimeException left) {
+            Blast.log("RELEASE COPIES: the copies of app", owner, "are left to the daily cleaning after its backup -",
+                HohenheimViolations.reasonOf(left));
+        }
+    }
+
+    /** @return whether the app is gone or a restore of it is recorded, whose journal may name one of its copies */
+    static boolean restoreRecorded(int owner) {
+        Row now = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(owner)).first();
+        return now == null || now.get(InstanceModel.RESTORE_SETTLED) != null;
     }
 
     /**
@@ -335,7 +377,10 @@ public final class ReleaseCopies {
             InstanceSnapshots.Pruned pruned = snapshots.pruneReleaseCopies(owner, cutoff);
             tally[0] += pruned.deleted();
             tally[4] += pruned.refused();
-            countRoom(owner);
+            CopiesRoom.count(owner);
+            InstanceSnapshots.Pruned early = EarlyCopies.go(snapshots, owner, true);
+            tally[0] += early.deleted();
+            tally[4] += early.refused();
         }
         String serverName = HostModel.nameOf(app.get(InstanceModel.HOST_ID));
         List<InstanceVolumes.FolderCopies> folders;
@@ -397,7 +442,7 @@ public final class ReleaseCopies {
     }
 
     /**
-     * Deletes an app's release copies older than its {@link #KEPT_NEWEST} newest releases' copies, counted over its
+     * Deletes an app's release copies older than its {@link #keptNewest} newest releases' copies, counted over its
      * recorded copies and its copies without a record together, by the instant each was taken.
      *
      * AIDEV-NOTE: copies without a record are told apart into releases by their stamps alone ({@link #ONE_RELEASE}):
@@ -424,9 +469,10 @@ public final class ReleaseCopies {
         releases.addAll(grouped(standing));
         releases.sort(Comparator.comparing(Release::at).reversed());
         List<Release> going = new ArrayList<>();
-        if (releases.size() > KEPT_NEWEST) {
-            Instant oldestKept = releases.get(KEPT_NEWEST - 1).at();
-            for (Release release : releases.subList(KEPT_NEWEST, releases.size())) {
+        int most = keptNewest();
+        if (releases.size() > most) {
+            Instant oldestKept = releases.get(most - 1).at();
+            for (Release release : releases.subList(most, releases.size())) {
                 if (release.at().isBefore(oldestKept)) {
                     going.add(release);
                 }
@@ -450,7 +496,7 @@ public final class ReleaseCopies {
                     InstanceVolumes.deleteSnapshots(serverName, List.of(copy.path()));
                     tally[0]++;
                     Blast.log("RELEASE COPIES: deleted", copy.path(), "of folder", copy.folder(), "of", named(app),
-                        "on", serverName, "- older than its", KEPT_NEWEST, "newest");
+                        "on", serverName, "- older than its", most, "newest");
                 } catch (RuntimeException refused) {
                     tally[4]++;
                     Blast.log("RELEASE COPIES: could not delete", copy.path(), "-",
@@ -485,33 +531,6 @@ public final class ReleaseCopies {
     }
 
     /**
-     * Counts onto each recorded copy of an app what it holds apart from its folders now: the sum of its folder copies'
-     * exclusive bytes as their server's quota groups count them, none where one of them is not known.
-     */
-    static void countRoom(int owner) {
-        for (Row copy : Models.get(InstanceSnapshotModel.class).find()
-                .where(InstanceSnapshotModel.INSTANCE_ID.eq(owner))
-                .where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true)).all()) {
-            long room = 0;
-            boolean known = true;
-            for (Map<String, Object> entry : InstanceSnapshots.inventoryOf(copy).values()) {
-                if (entry.get(InstanceSnapshots.HOST_SNAPSHOT) instanceof String path
-                        && entry.get(InstanceSnapshots.HOST_SERVER) instanceof String server) {
-                    VolumeOperations.CopyRoom counted = InstanceVolumes.copyRoom(server, path);
-                    if (counted == null) {
-                        known = false;
-                        break;
-                    }
-                    room += counted.exclusive();
-                }
-            }
-            Models.get(InstanceSnapshotModel.class).find()
-                .where(InstanceSnapshotModel.ID.eq(copy.get(InstanceSnapshotModel.ID)))
-                .assign(InstanceSnapshotModel.TOTAL_BYTES, known ? (Object) room : null).updateAll();
-        }
-    }
-
-    /**
      * Per app that holds recorded release copies, the line its read says of them: how many, the oldest and the newest,
      * how long each is kept, that a restore of one puts the app's kept folders back, and the room they held at the last
      * daily count where it is known.
@@ -534,41 +553,108 @@ public final class ReleaseCopies {
                 .add(snapshot);
         }
         byApp.forEach((app, copies) -> {
-            Instant oldest = null;
-            Instant newest = null;
-            long room = 0;
-            boolean roomKnown = true;
-            for (Row copy : copies) {
-                Instant at = copy.get(InstanceSnapshotModel.CREATED_AT);
-                if (at != null) {
-                    oldest = oldest == null || at.isBefore(oldest) ? at : oldest;
-                    newest = newest == null || at.isAfter(newest) ? at : newest;
-                }
-                Long bytes = copy.get(InstanceSnapshotModel.TOTAL_BYTES);
-                if (bytes == null) {
-                    roomKnown = false;
-                } else {
-                    room += bytes;
-                }
-            }
-            if (oldest == null) {
+            List<Row> dated = new ArrayList<>(copies.stream()
+                .filter(copy -> copy.get(InstanceSnapshotModel.CREATED_AT) != null).toList());
+            if (dated.isEmpty()) {
                 return;
             }
-            Microcopy roomWords = roomKnown
-                ? HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_room").withArg("room",
-                    ByteUnit.BYTE.bytes(room))
-                : HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_room_unknown");
-            String read = access.text(HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_read")
-                .withArg("count", copies.size()).withArg("oldest", oldest).withArg("newest", newest)
-                .withArg("days", KEPT_FOR.toDays()).withArg("kept", KEPT_NEWEST).withArg("room", roomWords));
+            dated.sort(Comparator.comparing(CopiesRoom::takenAt).reversed());
+            List<Microcopy> read = new ArrayList<>();
+            read.add(HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_read").withArg("count", copies.size())
+                .withArg("oldest", CopiesRoom.takenAt(dated.getLast()))
+                .withArg("newest", CopiesRoom.takenAt(dated.getFirst())).withArg("days", keptFor().toDays())
+                .withArg("kept", keptNewest()));
+            read.add(CopiesRoom.words(dated));
+            read.add(soonerWords());
             // More than the count keeps lie there only until the next cleaning: say so, as a release that failed
             // deletes none (afterRelease).
-            if (copies.size() > KEPT_NEWEST) {
-                read += " " + access.text(HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_over")
-                    .withArg("kept", KEPT_NEWEST));
+            if (copies.size() > keptNewest()) {
+                read.add(HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_over").withArg("kept", keptNewest()));
             }
-            lines.put(String.valueOf(app), new RecordReadLines.Line("copies before releases", read));
+            lines.put(String.valueOf(app), new RecordReadLines.Line("copies before releases",
+                access.text(Microcopy.sentences(read))));
         });
         return lines;
+    }
+
+    /** @return when an app's copies go before their days are over, and that the newest never does */
+    static @NonNull Microcopy soonerWords() {
+        int share = Objects.requireNonNullElse(Zenit.SETTINGS_VALUES.getValue(
+            HohenheimSettings.Releases.COPIES_ROOM_PERCENT), 0);
+        return HohenheimMicrocopy.INSTANCE_SNAPSHOT.of(share > 0 ? "release_copies_sooner"
+            : "release_copies_sooner_full").withArg("share", Percent.of(share))
+            .withArg("full", Percent.of(DiskFill.HIGH.fromPercent()));
+    }
+
+    /**
+     * What a roll back says of each app's data when no copy of its folders from before the release it leaves is kept
+     * any more: that they stay as they are, and the backup nearest before that release.
+     *
+     * @param retired per app the kept release that serves again
+     * @return an app is left out while its copy is there, while it keeps no folder a release copies, and where no
+     *         release is known to have replaced that one; read in one go however many apps
+     */
+    public static @NonNull Map<Integer, Microcopy> goneWords(@NonNull Map<Integer, Integer> retired) {
+        Map<Integer, Microcopy> words = new HashMap<>();
+        if (retired.isEmpty()) {
+            return words;
+        }
+        Map<Integer, Row> left = new HashMap<>();
+        for (Row operation : Models.get(ReleaseOperationModel.class).find().only(ReleaseOperationModel.FOR_ID,
+                    ReleaseOperationModel.RETIRED_INSTANCE_ID, ReleaseOperationModel.STARTED_AT)
+                .where(ReleaseOperationModel.FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
+                .where(ReleaseOperationModel.RETIRED_INSTANCE_ID.in(List.copyOf(retired.values())))
+                .where(ReleaseOperationModel.STATUS.in(ReleaseOperationModel.TRAFFIC_TAKEN_STATUSES))
+                .orderBy(ReleaseOperationModel.ID, SortOrder.DESC).all()) {
+            Integer app = operation.get(ReleaseOperationModel.FOR_ID);
+            if (operation.get(ReleaseOperationModel.RETIRED_INSTANCE_ID).equals(retired.get(app))) {
+                left.putIfAbsent(app, operation);
+            }
+        }
+        left.values().removeIf(operation -> operation.get(ReleaseOperationModel.STARTED_AT) == null);
+        left.keySet().retainAll(InstanceVolumes.keepingAny(left.keySet()));
+        if (left.isEmpty()) {
+            return words;
+        }
+        Set<Integer> kept = new HashSet<>();
+        for (Row copy : Models.get(InstanceSnapshotModel.class).find().only(InstanceSnapshotModel.RELEASE_OPERATION_ID)
+                .where(InstanceSnapshotModel.STATUS.eq(InstanceSnapshotModel.STATUS_COMPLETE))
+                .where(InstanceSnapshotModel.RELEASE_OPERATION_ID.in(left.values().stream()
+                    .map(operation -> (Integer) operation.get(ReleaseOperationModel.ID)).toList())).all()) {
+            kept.add(copy.get(InstanceSnapshotModel.RELEASE_OPERATION_ID));
+        }
+        left.values().removeIf(operation -> kept.contains((Integer) operation.get(ReleaseOperationModel.ID)));
+        if (left.isEmpty()) {
+            return words;
+        }
+        Map<Integer, Row> before = new HashMap<>();
+        Map<Integer, Row> after = new HashMap<>();
+        for (Row backup : Models.get(InstanceBackupModel.class).find().only(InstanceBackupModel.INSTANCE_ID,
+                    InstanceBackupModel.STATUS, InstanceBackupModel.REMOTE_KEY, InstanceBackupModel.STARTED_AT,
+                    InstanceBackupModel.CREATED_AT)
+                .where(InstanceBackupModel.INSTANCE_ID.in(List.copyOf(left.keySet())))
+                .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE))
+                .orderBy(InstanceBackupModel.ID, SortOrder.DESC).all()) {
+            Integer app = backup.get(InstanceBackupModel.INSTANCE_ID);
+            Instant made = InstanceBackupModel.madeAt(backup);
+            if (made == null || !InstanceBackupModel.isRestorable(backup)) {
+                continue;
+            }
+            if (made.isBefore(left.get(app).get(ReleaseOperationModel.STARTED_AT))) {
+                before.putIfAbsent(app, backup);
+            } else {
+                after.put(app, backup);
+            }
+        }
+        left.forEach((app, operation) -> {
+            Row nearest = before.getOrDefault(app, after.get(app));
+            Microcopy said = HohenheimMicrocopy.INSTANCE_SNAPSHOT.of(before.containsKey(app)
+                    ? "release_copy_gone_before" : nearest != null ? "release_copy_gone_after" : "release_copy_gone")
+                .withArg("release", operation.get(ReleaseOperationModel.STARTED_AT));
+            words.put(app, nearest == null ? said : said.withArg("backup", InstanceBackupModel.CODE.prefix()
+                + nearest.get(InstanceBackupModel.ID)).withArg("at", Objects.requireNonNull(
+                    InstanceBackupModel.madeAt(nearest))));
+        });
+        return words;
     }
 }

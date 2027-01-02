@@ -196,6 +196,22 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
         .selectedByRoute(application -> String.valueOf((Object) application.get(InstanceModel.ID)))
         .build();
 
+    /**
+     * @return a roll back's question, followed by what becomes of the app's data when the copy of its folders from
+     *         before the release it leaves is no longer kept ({@link ReleaseEngine#rollbackLeaves})
+     */
+    static @NonNull Microcopy withData(@NonNull Microcopy question, @Nullable Integer applicationId) {
+        // A list asks it of every row it draws, so a request reads it once for all.
+        Microcopy gone = applicationId == null ? null : RouteScope.memo(ROLLBACK_LEAVES,
+            () -> ReleaseEngine.rollbackLeaves(null)).get(applicationId);
+        return gone == null ? question : Microcopy.literal(CmsSupport.resolvedTextOrDefault(question) + " "
+            + CmsSupport.resolvedTextOrDefault(gone));
+    }
+
+    /** What a roll back leaves of the data of every application whose copy is gone, read once per request. */
+    private static final IdentifierKey<Map<Integer, Microcopy>> ROLLBACK_LEAVES =
+        IdentifierKey.of("hohenheim", "instance_deployments_rollback_leaves");
+
     /** The request's live and kept releases per application, read once however many parts of a render ask. */
     private static final IdentifierKey<Map<Integer, Releases>> RELEASES =
         IdentifierKey.of("hohenheim", "instance_deployments_releases");
@@ -743,6 +759,7 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
      */
     private static final class Releases {
 
+        private final int applicationId;
         private final @Nullable Row serving;
         private final @Nullable Row kept;
         /** Whether what serves is an older release than the kept one, read once (ReleaseEngine.RolledBack). */
@@ -751,6 +768,7 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
         private @Nullable Microcopy confirmation;
 
         private Releases(int applicationId) {
+            this.applicationId = applicationId;
             this.serving = ApplicationReleases.ownedServing(applicationId);
             this.kept = ReleaseEngine.newestRetired(applicationId);
             this.rolledBack = this.serving != null && this.kept != null
@@ -807,6 +825,7 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
                 // list argument) it reached the shell's confirm dialog empty, the sentence ending after "stops
                 // serving." (observed 2026-10-24). putTrigger hands its nested label over the same way.
                 .withArg("changes", CmsSupport.resolvedTextOrDefault(changesOf(diff)));
+            this.confirmation = withData(this.confirmation, this.applicationId);
             return this.confirmation;
         }
 

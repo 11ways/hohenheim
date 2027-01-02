@@ -27,6 +27,7 @@ import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.routing.RouteTarget;
 import be.elevenways.zenit.common.routing.UrlTarget;
 import be.elevenways.zenit.common.ui.Icon;
@@ -336,6 +337,9 @@ final class SiteActions {
             .description(HohenheimMicrocopy.SITE.of("rollback_hint"))
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.SITE.of("rollback"),
                 HohenheimMicrocopy.SITE.of("rollback_confirm"), ActionStyle.DESTRUCTIVE))
+            .dynamicConfirmation(site -> ConfirmationSpec.verb(HohenheimMicrocopy.SITE.of("rollback"),
+                InstanceDeploymentsPage.withData(HohenheimMicrocopy.SITE.of("rollback_confirm"),
+                    site instanceof HeldRow ? null : site.get(SiteModel.INSTANCE_ID)), ActionStyle.DESTRUCTIVE))
             .build();
     }
 

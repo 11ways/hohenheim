@@ -860,9 +860,32 @@ public final class ReleaseEngine {
             if (serving == null) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("release_no_serving_release"));
             }
+            // Asked before the swap, which makes the release it leaves the kept one: its data does not go back with it.
+            Microcopy gone = rollbackLeaves(List.of(applicationId)).get(applicationId);
             swapStored(applicationId, ReleaseOperationModel.KIND_ROLLBACK, serving, target,
                 ApplicationReleases.storedSettings(target), "rolling back to retired instance ");
+            if (gone != null) {
+                OperationTold.tell(gone);
+            }
         });
+    }
+
+    /**
+     * @param applications the applications asked of, null for every one
+     * @return what a roll back of each says of its data ({@link ReleaseCopies#goneWords}), in one read; one whose copy
+     *         from before the release it leaves is there, or that keeps nothing to go back to, is left out
+     */
+    public static @NonNull Map<Integer, Microcopy> rollbackLeaves(@Nullable Collection<Integer> applications) {
+        var releases = Models.get(InstanceModel.class).find().only(InstanceModel.GENERATED_FOR_ID)
+            .where(InstanceModel.GENERATED_FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
+            .where(InstanceModel.RUNTIME_ROLE.eq(InstanceModel.ROLE_RETIRED));
+        if (applications != null) {
+            releases = releases.where(InstanceModel.GENERATED_FOR_ID.in(List.copyOf(applications)));
+        }
+        Map<Integer, Integer> newest = new HashMap<>();
+        releases.orderBy(InstanceModel.ID, SortOrder.DESC).all().forEach(release -> newest.putIfAbsent(
+            release.get(InstanceModel.GENERATED_FOR_ID), release.get(InstanceModel.ID)));
+        return ReleaseCopies.goneWords(newest);
     }
 
     /**
@@ -1270,8 +1293,8 @@ public final class ReleaseEngine {
 
     /**
      * Snapshot every volume the application keeps, before a deploy touches them, and record the copies as a snapshot
-     * of the app kept for {@link ReleaseCopies#KEPT_FOR} at most and while among its
-     * {@link ReleaseCopies#KEPT_NEWEST} newest; one not kept is named as left out.
+     * of the app kept for {@link ReleaseCopies#keptFor} at most and while among its
+     * {@link ReleaseCopies#keptNewest} newest; one not kept is named as left out.
      *
      * AIDEV-NOTE: the refusal is deliberately LOUD and not swallowed. An application with
      * no volumes snapshots nothing and deploys as before; an application WITH volumes on a
@@ -1291,8 +1314,8 @@ public final class ReleaseEngine {
                 : RecordCodes.nameUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(recorded));
             step(op, recorded == null ? "WARNING: the snapshot could not be recorded; it goes by its name and place"
                 : "kept as snapshot " + code + " for at most "
-                    + ReleaseCopies.KEPT_FOR.toDays() + " days, and only while among the "
-                    + ReleaseCopies.KEPT_NEWEST + " newest releases' copies");
+                    + ReleaseCopies.keptFor().toDays() + " days, and only while among the "
+                    + ReleaseCopies.keptNewest() + " newest releases' copies");
         }
         List<Row> neverChanging = InstanceVolumes.writeOnceFor(applicationId);
         if (!neverChanging.isEmpty()) {
@@ -1572,7 +1595,7 @@ public final class ReleaseEngine {
     }
 
     /**
-     * Deletes the app's release copies older than its {@link ReleaseCopies#KEPT_NEWEST} newest, now that a release
+     * Deletes the app's release copies older than its {@link ReleaseCopies#keptNewest} newest, now that a release
      * that took its own serves; one that keeps no folder took none. A failure is a line of the log, never the
      * release's: the daily sweep counts again.
      */
@@ -1584,10 +1607,10 @@ public final class ReleaseEngine {
             ReleaseCopies.Swept swept = ReleaseCopies.afterRelease(applicationId);
             if (swept.deleted() > 0) {
                 step(op, "deleted " + swept.deleted() + " copies of kept folders older than the "
-                    + ReleaseCopies.KEPT_NEWEST + " newest releases'");
+                    + ReleaseCopies.keptNewest() + " newest releases'");
             }
             if (swept.refused() > 0) {
-                step(op, "WARNING: " + swept.refused() + " copies older than the " + ReleaseCopies.KEPT_NEWEST
+                step(op, "WARNING: " + swept.refused() + " copies older than the " + ReleaseCopies.keptNewest()
                     + " newest releases' were not deleted by their server; the daily sweep tries again");
             }
         } catch (RuntimeException uncounted) {

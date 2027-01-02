@@ -101,9 +101,10 @@ public record UsageView(@NonNull String subject, boolean server, boolean live, @
      * @param percent how full it is, 0 to 100
      * @param added   what the span added in words, "no change" when nothing; null while the span kept one step or none
      * @param tone    the tone its use is said in past a limit ({@code warning}, {@code destructive}), null below
+     * @param copies  what copies from before releases hold of it and until when, null for none
      */
     @HawkeyeClass
     public record Disk(@NonNull String key, @NonNull Microcopy name, @NonNull Microcopy shown, int percent,
-                       @Nullable Microcopy added, @Nullable String tone) {
+                       @Nullable Microcopy added, @Nullable String tone, @Nullable Microcopy copies) {
     }
 }

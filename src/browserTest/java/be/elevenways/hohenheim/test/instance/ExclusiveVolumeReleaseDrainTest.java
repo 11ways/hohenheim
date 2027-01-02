@@ -8,15 +8,18 @@ import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.zenit.test.support.LogLines;
 import be.elevenways.protoblast.common.util.BlastLog;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -35,10 +38,12 @@ import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.CopiesRoom;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
@@ -53,14 +58,17 @@ import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.MicrocopyText;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.history.ChangeOp;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -865,6 +873,200 @@ class ExclusiveVolumeReleaseDrainTest {
                 setBackend(VolumeBackend.UNCHECKED);
             }
         });
+    }
+
+    /**
+     * (2027-01-02: five copies of one app held 48 of 160 GB, unseen until somebody measured) Release copies never fill
+     * a storage area by themselves: once the older ones hold a tenth of it together, or it is nearly full, those a
+     * newer backup holds that was read back go before their days are over, and the app's history says why. What the
+     * last update needs to be undone always stays, and nothing goes without such a backup, while a restore is
+     * recorded, or for a size nobody knows. What they hold is said of the app and of its server, and a roll back whose
+     * copy is gone says so and names the backup.
+     */
+    @Test
+    void releaseCopiesNeverFillAStorageAreaByThemselvesJourney() {
+        Db.run(datasource, () -> {
+            setBackend(HostFixtures.btrfs());
+            String server = HostModel.nameOf(HostModel.localHostId());
+            Row host = Models.get(HostModel.class).findById(HostModel.localHostId());
+            int app = application("early-copies", "v1");
+            Duration offset = Now.offset();
+            try {
+                String dataPath = InstanceVolumes.declareOnHost(app, "data", "/data", null, false, null, null, null,
+                    null, null).get(InstanceVolumeModel.HOST_PATH);
+                Path data = volumes.directoryOf(server, dataPath);
+                String area = StorageAreas.first(host).root();
+
+                // 1. Four releases each copy the folder first. The app replaced its 6000 bytes after the third copy, so
+                //    the first three share what the newest no longer has: each by itself says nothing of it.
+                Models.get(InstanceSnapshotModel.class).find().where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true))
+                    .delete();
+                write(data.resolve("store"), "a".repeat(6000));
+                ApplicationReleases.converge(app, Map.of());
+                for (String tag : List.of("v2", "v3", "v4")) {
+                    release(app, tag);
+                }
+                write(data.resolve("store"), "b".repeat(6000));
+                release(app, "v5");
+                List<Integer> copies = copyIds(app);
+                assertThat(copies).as("step 1: a copy per release").hasSize(4);
+                areaIs(area, 50_000, 30_000);
+                assertThat(ReleaseCopies.sweep(List.of(app))).as("step 1: THE ASSERTION, without a backup none goes")
+                    .isEqualTo(NOTHING);
+                assertThat(List.of(releaseCopies(app).stream().map(copy -> copy.get(InstanceSnapshotModel.TOTAL_BYTES))
+                    .toList(), copyIds(app))).as("step 1: each says 0 of its own")
+                    .containsExactly(List.of(0L, 0L, 0L, 0L), copies);
+                assertThat(List.of(MicrocopyText.say(Objects.requireNonNull(CopiesRoom.pageWords(app))),
+                        McpCalls.readLines(InstanceModel.MODEL_ID, app, TenantConduits.operator())
+                            .get("copies before releases"),
+                        MicrocopyText.say(Objects.requireNonNull(CopiesRoom.onServer(host).get(area)))))
+                    .as("step 1: THE ASSERTION, the page, the app's read and the server say what they hold together")
+                    .allSatisfy(said -> assertThat(said).contains("files of 5.9 KB"));
+                assertThat(MicrocopyText.say(Objects.requireNonNull(CopiesRoom.pageWords(app))))
+                    .as("step 1: how many").contains("4 copies of its folders from before");
+                assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, app, TenantConduits.operator())
+                    .get("copies before releases")).as("step 1: and when one goes sooner")
+                    .contains("the older ones hold 10% of their storage area or that area is 85% full")
+                    .contains("The newest one stays");
+
+                // 2. Backups that do not count: one not read back, one begun before the copies, one without the folder.
+                Instant after = Now.instant().plusSeconds(1);
+                backup(app, after, false, "data");
+                backup(app, Now.instant().minus(Duration.ofHours(1)), true, "data");
+                backup(app, after, true, "logs");
+                assertThat(List.of(ReleaseCopies.sweep(List.of(app)), copyIds(app)))
+                    .as("step 2: THE ASSERTION, none goes").containsExactly(NOTHING, copies);
+
+                // 3. One that counts, and still none goes: while a restore is recorded, with the sizes not known and
+                //    room on the area, and with the size left out by its setting.
+                int good = backup(app, after, true, "data");
+                settled(app, InstanceModel.STATUS_RUNNING);
+                assertThat(ReleaseCopies.sweep(List.of(app))).as("step 3: a restore is recorded")
+                    .isEqualTo(new ReleaseCopies.Swept(0, 0, 0, 0, 0, 1));
+                settled(app, null);
+                FakeHostVolumes.accounting = FakeHostVolumes.Accounting.OFF;
+                assertThat(ReleaseCopies.sweep(List.of(app))).as("step 3: no size is known").isEqualTo(NOTHING);
+                assertThat(List.of(MicrocopyText.say(Objects.requireNonNull(CopiesRoom.pageWords(app))),
+                        MicrocopyText.say(Objects.requireNonNull(CopiesRoom.onServer(host).get(area)))))
+                    .as("step 3: and said so, never as nothing").allSatisfy(said -> assertThat(said)
+                        .contains("not known").doesNotContain("0 B"));
+                FakeHostVolumes.accounting = FakeHostVolumes.Accounting.ON;
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.COPIES_ROOM_PERCENT, 0);
+                assertThat(ReleaseCopies.sweep(List.of(app))).as("step 3: the size left out").isEqualTo(NOTHING);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.COPIES_ROOM_PERCENT, 10);
+                assertThat(copyIds(app)).as("step 3: all there").isEqualTo(copies);
+
+                // 4. THE ASSERTION: 6000 of 50000 bytes is over a tenth: the three older ones go, the newest stays, and
+                //    the history says how much, of what, and by which backup.
+                assertThat(ReleaseCopies.sweep(List.of(app))).as("step 4: three go")
+                    .isEqualTo(new ReleaseCopies.Swept(3, 0, 0, 0, 0, 0));
+                assertThat(copyIds(app)).as("step 4: the newest stays").isEqualTo(copies.subList(3, 4));
+                assertThat(RecordedChanges.of(Models.get(InstanceSnapshotModel.class), copies.getLast(), ChangeOp.UPDATE))
+                    .as("step 4: a count is no change of a copy").isEmpty();
+                assertThat(went(app)).as("step 4: why").singleElement().satisfies(why -> assertThat(why)
+                    .startsWith("3 older, as").contains("held files of 5.9 KB that the newest no longer has")
+                    .contains("over 10% of").contains("Backup BK" + good).contains("was read back"));
+                assertThat(ReleaseEngine.rollbackLeaves(null)).as("step 4: the last update can be undone, data too")
+                    .doesNotContainKey(app);
+
+                // 5. A release that fails takes a copy as well: the newest is then not the one the last update needs,
+                //    and both stay, though the area is 90% full and a backup holds them.
+                setSettings(app, "v6");
+                daemon.failNextCreate(new IOException("no room for v6"));
+                ApplicationReleases.converge(app, Map.of());
+                int between = backup(app, Now.instant().plusSeconds(1), true, "data");
+                areaIs(area, 50_000, 5_000);
+                ReleaseCopies.afterBackup(app);
+                assertThat(copyIds(app)).as("step 5: THE ASSERTION, the failed release's and the served one's")
+                    .hasSize(2).contains(copies.get(3));
+
+                // 6. v6 serves: its copy is the one to keep. The area is nearly full and no size is known: the two
+                //    older go after the next backup, by itself, and the history does not guess what they held.
+                areaIs(area, 50_000, 30_000);
+                Now.setOffset(offset.plus(Duration.ofMinutes(1)));
+                release(app, "v6");
+                int latest = copyIds(app).getLast();
+                areaIs(area, 50_000, 5_000);
+                FakeHostVolumes.accounting = FakeHostVolumes.Accounting.OFF;
+                ReleaseCopies.afterBackup(app);
+                assertThat(copyIds(app)).as("step 6: THE ASSERTION, only the last update's stays")
+                    .containsExactly(latest);
+                assertThat(went(app).getLast()).as("step 6: why").startsWith("2 older, as").contains("was 90% full")
+                    .contains("How much the older ones held is not known").contains("Backup BK" + between);
+
+                // 7. That last copy deleted by a person: the roll back says its data stays and names the backup from
+                //    before that release, and so does the answer of the roll back itself.
+                new InstanceSnapshots().delete(latest);
+                Microcopy leaves = Objects.requireNonNull(ReleaseEngine.rollbackLeaves(null).get(app));
+                assertThat(MicrocopyText.say(leaves)).as("step 7: THE ASSERTION, in words")
+                    .contains("no copy of them from before the release of").contains("is kept any more")
+                    .contains("Backup BK" + between).contains("is the last one from before it");
+                FakeHostVolumes.accounting = FakeHostVolumes.Accounting.ON;
+                areaIs(area, 50_000, 30_000);
+                assertThat(OperationTold.around(() -> {
+                    ReleaseEngine.rollback(app, DeployTrigger.MANUAL);
+                    return app;
+                }).told()).as("step 7: the roll back's own answer").anySatisfy(line -> assertThat(
+                    MicrocopyText.say(line)).isEqualTo(MicrocopyText.say(leaves)));
+                drained(app, "step 7");
+            } finally {
+                Now.setOffset(offset);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.COPIES_ROOM_PERCENT, 10);
+                FakeHostVolumes.accounting = FakeHostVolumes.Accounting.ON;
+                FakeHostVolumes.FREE_UNDER.clear();
+                FakeHostVolumes.SIZE_UNDER.clear();
+                ApplicationReleases.destroyFor(app);
+                Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(app)).delete();
+                Models.get(InstanceSnapshotModel.class).find().where(InstanceSnapshotModel.INSTANCE_ID.eq(app))
+                    .delete();
+                Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(app)).delete();
+                setBackend(VolumeBackend.UNCHECKED);
+            }
+        });
+    }
+
+    private static final ReleaseCopies.Swept NOTHING = new ReleaseCopies.Swept(0, 0, 0, 0, 0, 0);
+
+    /** Deploys the app's next version, which copies its kept folders first, and waits until the one before let go. */
+    private static void release(int app, String tag) {
+        setSettings(app, tag);
+        ApplicationReleases.converge(app, Map.of());
+        drained(app, tag);
+    }
+
+    private static List<Integer> copyIds(int app) {
+        return releaseCopies(app).stream().map(copy -> (Integer) copy.get(InstanceSnapshotModel.ID)).toList();
+    }
+
+    private static void areaIs(String root, long size, long free) {
+        FakeHostVolumes.SIZE_UNDER.put(root, size);
+        FakeHostVolumes.FREE_UNDER.put(root, free);
+    }
+
+    private static void settled(int app, String handsBack) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(app))
+            .assign(InstanceModel.RESTORE_SETTLED, handsBack).bypassBehaviours().updateAll();
+    }
+
+    /** @return the id of a complete backup of the app begun then, which holds one folder */
+    private static int backup(int app, Instant began, boolean readBack, String folder) {
+        Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
+        backup.set(InstanceBackupModel.INSTANCE_ID, app);
+        backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+        backup.set(InstanceBackupModel.STARTED_AT, began);
+        backup.set(InstanceBackupModel.REMOTE_KEY, folder + "/" + began);
+        backup.set(InstanceBackupModel.SHA256, readBack ? "a1" : null);
+        backup.set(InstanceBackupModel.SUMMARY, Map.of(InstanceBackupModel.SUMMARY_HOST_VOLUMES, List.of(folder)));
+        Models.get(InstanceBackupModel.class).save(backup);
+        return backup.get(InstanceBackupModel.ID);
+    }
+
+    /** @return why copies of the app went early, as its history says it, oldest first */
+    private static List<String> went(int app) {
+        return RecordedChanges.withFact(Models.get(InstanceModel.class), app,
+            HohenheimActivityAction.RELEASE_COPIES_WENT).stream().map(change -> HohenheimViolations.storedText(
+                String.valueOf(change.fact(HohenheimActivityAction.RELEASE_COPIES_WENT)
+                    .get(HohenheimActivityAction.REASON_KEY)))).toList();
     }
 
     /** A controller's death in the middle of an operation: thrown past every catch of the operation, as none runs. */

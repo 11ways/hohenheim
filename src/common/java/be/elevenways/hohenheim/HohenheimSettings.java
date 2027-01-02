@@ -2151,6 +2151,36 @@ public class HohenheimSettings {
             .description("Release operations kept per owning record; older rows are "
                 + "pruned when an operation completes")
             .build();
+
+        /** How many days a release's copy is kept (Jelle, 2026-12-17: "old safety copies can be deleted"). */
+        public static final SettingDefinition<Integer> COPIES_DAYS = GROUP
+            .buildSetting("copies_days", Integer.class)
+            .inputName("release_copies_days")
+            .defaultValue(7)
+            .suffix("d")
+            .description("How many days the copy of an app's kept folders that a release takes first is kept at most; "
+                + "values below 1 fall back to the default")
+            .build();
+
+        /** How many of an app's release copies are kept at most (Jelle, 2026-12-17: "Even 20 sounds like too much"). */
+        public static final SettingDefinition<Integer> COPIES_KEPT = GROUP
+            .buildSetting("copies_kept", Integer.class)
+            .inputName("release_copies_kept")
+            .defaultValue(5)
+            .description("How many releases' copies of its kept folders an app keeps at most, the newest; values below "
+                + "1 fall back to the default")
+            .build();
+
+        /** From which share of their storage area an app's older release copies hold much (Jelle, 2027-01-02). */
+        public static final SettingDefinition<Integer> COPIES_ROOM_PERCENT = GROUP
+            .buildSetting("copies_room_percent", Integer.class)
+            .inputName("release_copies_room_percent")
+            .defaultValue(10)
+            .suffix("%")
+            .description("An app's older release copies go early once they hold this share of their storage area "
+                + "together, or once that area is nearly full: only those a newer backup that was read back holds, "
+                + "never the newest copy. 0 leaves the size out, so only a nearly full area makes them go early")
+            .build();
     }
 
     // --- Preview deployments ---

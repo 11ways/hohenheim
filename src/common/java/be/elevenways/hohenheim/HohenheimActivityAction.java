@@ -227,7 +227,9 @@ public enum HohenheimActivityAction implements ActivityAction {
     /** A place for a computer's backups put back as one of its copies held it, by when that copy was taken. */
     PLACE_PUT_BACK("place_put_back"),
     /** What a computer removed from its place freed for good at a person's word. */
-    PLACE_ROOM_MADE("place_room_made");
+    PLACE_ROOM_MADE("place_room_made"),
+    /** Copies from before releases of an app that Hohenheim deleted before their days were over, and why. */
+    RELEASE_COPIES_WENT("release_copies_went");
 
     /** A text key: a name, path, hostname or command as the act named it. */
     public static final String NAME_KEY = "name";
@@ -540,7 +542,8 @@ public enum HohenheimActivityAction implements ActivityAction {
             case TEMPLATE_CAPTURED -> FactShape.of(FactShape.key(TEMPLATE_KEY, FactShape.RECORD));
             case VOLUME_DECLARED, VOLUME_REDECLARED, VOLUME_MOVE_UNDONE ->
                 FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT));
-            case APP_UPDATE_FAILED, BACKUP_FAILED, RENEWAL_FAILED, RESTARTED_UNANSWERED, MEMORY_GUARD_ACTED ->
+            case APP_UPDATE_FAILED, BACKUP_FAILED, RENEWAL_FAILED, RESTARTED_UNANSWERED, MEMORY_GUARD_ACTED,
+                 RELEASE_COPIES_WENT ->
                 FactShape.of(reasonKey());
             case VOLUME_MOVE_FAILED -> FactShape.of(FactShape.key(VOLUME_KEY, CoreTypes.TEXT), reasonKey());
             case QUARANTINED -> FactShape.of(reasonKey());
@@ -690,7 +693,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                  WORKLOAD_ISOLATION_REFUSED, WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED,
                  WORKLOAD_RESTORE_FAILED, WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST,
                  WORKLOAD_RESTART_REFUSED, WORKLOAD_DATABASE_AWAITED, DESTROY_UNFINISHED, RESTORE_UNDONE,
-                 WORKLOAD_RESTORE_STRANDED, WORKLOAD_PLACE_CLOSED, PLACE_PUT_BACK, PLACE_ROOM_MADE ->
+                 WORKLOAD_RESTORE_STRANDED, WORKLOAD_PLACE_CLOSED, PLACE_PUT_BACK, PLACE_ROOM_MADE,
+                 RELEASE_COPIES_WENT ->
                 List.of(InstanceModel.MODEL_ID);
             case MEMORY_GUARD_ACTED -> List.of(InstanceModel.MODEL_ID, HostModel.MODEL_ID);
             // A database moves with its app (DatabaseServerMoves) and records the same line.

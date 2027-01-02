@@ -1252,8 +1252,11 @@ public final class LiveIncusHost {
             hostCommand(120, "incus", "storage", "volume", "create", "default", guest + "-" + drive, "--type=block",
                 "size=" + driveSize);
         }
+        // Half the memory on a server with little left: a guest's page cache fills what it is given.
+        long freeKib = Long.parseLong(hostCommand("sed", "-n",
+            HostShell.quote("s/^MemAvailable: *\\([0-9]*\\) kB$/\\1/p"), "/proc/meminfo"));
         hostCommand(900, "incus", "init", "images:debian/13", guest, "--vm", "-c", "limits.cpu=2", "-c",
-            "limits.memory=1GiB", "-c", "security.secureboot=false");
+            "limits.memory=" + (freeKib > 2L * 1024 * 1024 ? "1GiB" : "512MiB"), "-c", "security.secureboot=false");
         for (String drive : drives) {
             hostCommand(120, "incus", "storage", "volume", "attach", "default", guest + "-" + drive, guest, drive);
         }

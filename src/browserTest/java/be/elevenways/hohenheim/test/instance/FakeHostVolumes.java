@@ -74,6 +74,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** What one storage area reports free instead, by its root: a path under it reads its figure. */
     public static final Map<String, Long> FREE_UNDER = new ConcurrentHashMap<>();
 
+    /** How large the file system of one storage area is, by its root; one not named is as large as what is free. */
+    public static final Map<String, Long> SIZE_UNDER = new ConcurrentHashMap<>();
+
     /** The uid each restored volume (host path on a host) was last given, by {@code <server>:<path>}. */
     static final Map<String, Integer> RESTORED_OWNERS = new ConcurrentHashMap<>();
 
@@ -206,6 +209,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         VolumeOperations.HOSTS.install(fake);
         availableBytes = Long.MAX_VALUE / 4;
         FREE_UNDER.clear();
+        SIZE_UNDER.clear();
         RESTORED_OWNERS.clear();
         IN_PLACE.clear();
         SEEN.clear();
@@ -443,11 +447,53 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             return found;
         }
 
-        /** As btrfs's quota group of a copy: what it holds, all of it its own; none while accounting is off. */
+        /**
+         * As btrfs's quota group of a copy: what it holds, and what of it neither its folder nor another copy of that
+         * folder does, a file with the same name and text being one file; none while accounting is off.
+         */
         @Override
         public @Nullable CopyRoom copyRoom(@NonNull String copyPath) {
             long used = usage(copyPath);
-            return used < 0 ? null : new CopyRoom(used, used);
+            if (used < 0) {
+                return null;
+            }
+            String folder = copyPath.substring(0, copyPath.indexOf('@'));
+            List<Path> others = new ArrayList<>(List.of(dir(folder)));
+            copies(folder).stream().map(copy -> dir(copy.path())).filter(copy -> !copy.equals(dir(copyPath)))
+                .forEach(others::add);
+            return new CopyRoom(used, alone(dir(copyPath), others));
+        }
+
+        /** As the comparison of each copy with every later one; none while accounting is off. */
+        @Override
+        public @Nullable List<Long> copiesApart(@NonNull List<String> copyPaths) {
+            if (accounting != Accounting.ON) {
+                return null;
+            }
+            List<Path> copies = copyPaths.stream().map(this::dir).toList();
+            List<Long> apart = new ArrayList<>();
+            for (int at = 0; at < copies.size() - 1; at++) {
+                apart.add(alone(copies.get(at), copies.subList(at + 1, copies.size())));
+            }
+            return apart;
+        }
+
+        /** @return the bytes of the files of a folder that none of the others holds under that name with that text */
+        private long alone(@NonNull Path folder, @NonNull List<Path> others) {
+            try (Stream<Path> walk = Files.walk(folder)) {
+                long bytes = 0;
+                for (Path file : walk.filter(Files::isRegularFile).toList()) {
+                    boolean shared = false;
+                    for (Path other : others) {
+                        Path same = other.resolve(folder.relativize(file).toString());
+                        shared |= Files.isRegularFile(same) && Files.mismatch(file, same) < 0;
+                    }
+                    bytes += shared ? 0 : Files.size(file);
+                }
+                return bytes;
+            } catch (IOException unread) {
+                throw new UncheckedIOException(unread);
+            }
         }
 
         /** As btrfs's verb: refused while the snapshot is not there, else the volume a copy of it. */
@@ -884,7 +930,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         @Override
         public @Nullable DiskSpace space(@NonNull String path) {
             long free = this.availableBytes(path);
-            return free > 0 ? new DiskSpace(free, free) : null;
+            long size = SIZE_UNDER.entrySet().stream().filter(area -> path.equals(area.getKey())
+                || path.startsWith(area.getKey() + "/")).mapToLong(Map.Entry::getValue).findFirst().orElse(free);
+            return free > 0 ? new DiskSpace(size, free) : null;
         }
 
         /** Unanswered for a folder given to an app's own user: this controller may not enter it, as df does. */

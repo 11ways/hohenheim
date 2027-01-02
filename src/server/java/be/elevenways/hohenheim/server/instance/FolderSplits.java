@@ -217,7 +217,7 @@ public final class FolderSplits {
             forget(instanceId, volume.get(InstanceVolumeModel.NAME));
             event(instanceId, HohenheimActivityAction.VOLUME_REDECLARED, volume.get(InstanceVolumeModel.NAME));
             Microcopy kept = words(sides.split, "volume_split_kept").withArg("files", old.size());
-            ReleaseCopies.countRoom(instanceId);
+            CopiesRoom.count(instanceId);
             SplitCopies left = SplitCopies.of(Objects.requireNonNull(Models.get(InstanceVolumeModel.class).findById(
                 volume.get(InstanceVolumeModel.ID))));
             return left == null ? kept : Microcopy.sentences(List.of(kept, left.words()));

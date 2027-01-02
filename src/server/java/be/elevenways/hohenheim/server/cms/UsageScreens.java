@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.instance.CopiesRoom;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.instance.VmKind;
@@ -43,6 +44,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -440,7 +442,18 @@ final class UsageScreens {
                 added.put(kept.mount(), kept.added());
             }
         }
-        return disks(server, usage, added, null);
+        // What copies from before releases hold of a storage area, beside how full it is: they go unseen otherwise.
+        Map<String, Microcopy> copies = CopiesRoom.onServer(server);
+        List<UsageView.Disk> disks = disks(server, usage, added, null);
+        return copies.isEmpty() ? disks : disks.stream().map(disk -> {
+            // An area that is no mount point of its own lies on the filesystem mounted nearest above it.
+            List<Microcopy> here = copies.entrySet().stream().filter(area -> disk.key().equals(disks.stream()
+                .map(UsageView.Disk::key).filter(mount -> area.getKey().equals(mount) || mount.equals("/")
+                    || area.getKey().startsWith(mount + "/")).max(Comparator.comparing(String::length)).orElse(null)))
+                .map(Map.Entry::getValue).toList();
+            return new UsageView.Disk(disk.key(), disk.name(), disk.shown(), disk.percent(), disk.added(), disk.tone(),
+                here.isEmpty() ? null : Microcopy.sentences(here));
+        }).toList();
     }
 
     /**
@@ -487,6 +500,6 @@ final class UsageScreens {
                 case ROOMY -> null;
                 case HIGH -> BadgeVariant.WARNING.token();
                 case CRITICAL -> BadgeVariant.DESTRUCTIVE.token();
-            });
+            }, null);
     }
 }

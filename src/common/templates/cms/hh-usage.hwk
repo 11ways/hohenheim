@@ -264,6 +264,9 @@
                         {% if disk.added != null %}
                         <span class="hh-usage-muted">{{ disk.added }}</span>
                         {% /if %}
+                        {% if disk.copies != null %}
+                        <span class="hh-usage-muted" data-hh-usage-copies>{{ disk.copies }}</span>
+                        {% /if %}
                     </div>
                     {% /each %}
                 </div>

@@ -2,17 +2,20 @@ package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.CopiesRoom;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.protoblast.common.time.Now;
@@ -30,6 +33,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -41,7 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * it as its service account. Copies taken by Hohenheim's own code with and without a record, older and younger than
  * seven days, a person's snapshot under a name Hohenheim does not know, a plain folder under a copy's name and a
  * copy-named folder on the XFS area: the sweep takes exactly the old release copies, and a copy it keeps puts the
- * folder back.
+ * folder back. Then what copies share is measured, and the older ones go once a backup holds them.
  *
  * AIDEV-NOTE: no release runs here (the machine has no container engine): the copies are taken as a release takes
  * them (InstanceVolumes.snapshotAll under ReleaseCopies.LABEL) and recorded as it records them, with no operation
@@ -166,8 +170,51 @@ class ReleaseCopiesLiveTest {
             in("echo after > " + data + "/marker", 30);
             InstanceVolumes.revertAll(appId, vm, Map.of("data", recordedYoung));
             assertThat(in("cat " + data + "/marker", 30)).as("step 6: the folder as B holds it").isEqualTo("v2");
+
+            // 7. (2027-01-02) What copies share, measured by the real helper: three copies of a 20 MB file the app then
+            //    wrote anew, a fourth after it. Each says next to nothing of its own, and together they hold the 20 MB.
+            //    Without a backup all stay; with one that was read back the older go, the newest stays, and the area
+            //    has its 20 MB again.
+            in("head -c 20000000 /dev/urandom > " + data + "/store", 60);
+            for (int release = 0; release < 3; release++) {
+                recordedCopy(appId);
+                in("echo " + release + " > " + data + "/marker", 30);
+            }
+            in("head -c 20000000 /dev/urandom > " + data + "/store.new && mv " + data + "/store.new " + data
+                + "/store && sync", 60);
+            String newest = recordedCopy(appId);
+            in("sync; btrfs quota enable " + ROOT + " && btrfs quota rescan -w " + ROOT + " >/dev/null", 120);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.COPIES_ROOM_PERCENT, 1);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.COPIES_KEPT, 10);
+            assertThat(ReleaseCopies.sweep(List.of(appId)).deleted()).as("step 7: no backup, so none goes").isZero();
+            String held = MicrocopyText.say(Objects.requireNonNull(CopiesRoom.pageWords(appId)));
+            System.out.println("RS1 FACT what they hold: " + held + "; each by itself: "
+                + Models.get(InstanceSnapshotModel.class).find()
+                    .where(InstanceSnapshotModel.INSTANCE_ID.eq(appId)).all().stream()
+                    .map(copy -> String.valueOf((Object) copy.get(InstanceSnapshotModel.TOTAL_BYTES))).toList());
+            assertThat(held).as("step 7: THE ASSERTION, the shared 20 MB is measured").contains("files of 19.1 MB");
+            Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
+            backup.set(InstanceBackupModel.INSTANCE_ID, appId);
+            backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+            backup.set(InstanceBackupModel.STARTED_AT, Now.instant().plusSeconds(1));
+            backup.set(InstanceBackupModel.REMOTE_KEY, "rs1/backup");
+            backup.set(InstanceBackupModel.SHA256, "a1");
+            backup.set(InstanceBackupModel.SUMMARY, Map.of(InstanceBackupModel.SUMMARY_HOST_VOLUMES, List.of("data")));
+            Models.get(InstanceBackupModel.class).save(backup);
+            long before = usedBytes();
+            ReleaseCopies.afterBackup(appId);
+            assertThat(in("ls -1 " + copies + " | grep predeploy | grep -v " + oldStamp, 30).lines().toList())
+                .as("step 7: THE ASSERTION, the newest recorded one alone is left")
+                .containsExactly(name(unrecordedYoung), name(newest));
+            in("btrfs subvolume sync " + ROOT + " && sync", 120);
+            long freed = before - usedBytes();
+            System.out.println("RS1 FACT freed: " + freed);
+            assertThat(freed).as("step 7: and the area has the room again").isGreaterThan(19_000_000L);
         } finally {
             Now.setOffset(offset);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.COPIES_ROOM_PERCENT, 10);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Releases.COPIES_KEPT, 5);
+            Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(appId)).delete();
             Models.get(InstanceSnapshotModel.class).find().where(InstanceSnapshotModel.INSTANCE_ID.eq(appId)).delete();
             Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(appId)).delete();
             InstanceRowCleanup.delete(appId);
@@ -186,6 +233,11 @@ class ReleaseCopiesLiveTest {
     /** @return the path of the copy of data a release takes now, without a record */
     private static @NonNull String copy(int appId) {
         return InstanceVolumes.snapshotAll(appId, vm, ReleaseCopies.LABEL).getFirst().snapshotPath();
+    }
+
+    /** @return the bytes of data on the Btrfs root, as the filesystem itself counts them */
+    private static long usedBytes() {
+        return Long.parseLong(in("btrfs filesystem df --raw " + ROOT + " | sed -n 's/^Data.*used=//p'", 30));
     }
 
     private static @NonNull String name(@NonNull String path) {

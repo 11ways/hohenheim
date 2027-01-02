@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
@@ -107,6 +108,16 @@ class ReleasesTabJourneyTest extends HohenheimTestBase {
                 PrincipalRef.account(admin.get(UserModel.ID)), LIVE_SHA, "live release steps", T0.plusSeconds(3600),
                 LIVE_IMAGE), liveSpec);
             build(shop, LIVE_IMAGE, "live build output: Successfully built", T0.plusSeconds(3500));
+            // The app keeps a folder, and no copy of it from before the live release is there any more.
+            Models.get(ReleaseOperationModel.class).find().where(ReleaseOperationModel.FOR_ID.eq(shop))
+                .where(ReleaseOperationModel.STARTED_AT.eq(T0.plusSeconds(3600)))
+                .assign(ReleaseOperationModel.RETIRED_INSTANCE_ID, kept).updateAll();
+            Row folder = Models.get(InstanceVolumeModel.class).createEmptyRow();
+            folder.set(InstanceVolumeModel.INSTANCE_ID, shop);
+            folder.set(InstanceVolumeModel.NAME, "data");
+            folder.set(InstanceVolumeModel.CONTAINER_PATH, "/data");
+            folder.set(InstanceVolumeModel.HOST_PATH, "/srv/releases-tab/" + shop + "/data");
+            Models.get(InstanceVolumeModel.class).save(folder);
             Row running = operation(shop, OperationStatus.SWITCHING, null, DeployTrigger.API, null, RUNNING_SHA,
                 "running release steps", T0.plusSeconds(7200), null);
             running.set(ReleaseOperationModel.FINISHED_AT, null);
@@ -192,6 +203,8 @@ class ReleasesTabJourneyTest extends HohenheimTestBase {
                 .as("step 4: the changed secret variable, by name").contains("DB_PASSWORD")
                 .as("step 4: the variable the kept release adds back").contains("OLD_FLAG")
                 .as("step 4: an unchanged variable is not named").doesNotContain("API_URL")
+                .as("step 4: its data stays, as no copy of it is left").contains("The app's folders stay as they are"
+                    + " now: no copy of them from before the release of").contains("and there is no backup of the app")
                 .as("step 4: never a secret value").doesNotContain(KEPT_SECRET).doesNotContain(LIVE_SECRET)
                 .as("step 4: nor its fingerprint").doesNotContain("hmac:");
             click("[data-cms-confirm-cancel]");
@@ -291,6 +304,7 @@ class ReleasesTabJourneyTest extends HohenheimTestBase {
                 .isEqualTo(ZenitRefusalReason.RATE_LIMITED);
             assertThat(operationsOf(other)).as("step 8: and nothing was minted").isEqualTo(otherOps);
         } finally {
+            Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(shop)).delete();
             for (Integer id : operationIds) {
                 Models.get(ReleaseOperationModel.class).delete(id);
             }

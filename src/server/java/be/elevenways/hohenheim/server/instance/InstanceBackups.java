@@ -1614,6 +1614,7 @@ public final class InstanceBackups {
             this.instances.operations().afterRelease(instanceId, () -> {
                 publish(backup);
                 pruneForRetention(instanceId, targetId, storage);
+                ReleaseCopies.afterBackup(instanceId);
             });
         } catch (IOException | RuntimeException error) {
             if (sending[0] && !stopAsked.get() && BackupStorages.Failure.unanswered(error)) {

@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
+import be.elevenways.hohenheim.server.instance.CopiesRoom;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -166,11 +167,18 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
         vars.put("borg", borg);
         vars.put("leads", Map.of(
             HohenheimSlugs.INSTANCE_BACKUPS, borg != null ? "" : lead(conduit, "backups_lead"),
-            HohenheimSlugs.INSTANCE_SNAPSHOTS, lead(conduit, "snapshots_lead"),
+            HohenheimSlugs.INSTANCE_SNAPSHOTS, copiesLead(conduit, held ? null : instance.get(InstanceModel.ID)),
             HohenheimSlugs.INSTANCE_SCHEDULES, lead(conduit, "schedules_lead")));
         vars.put("noTarget", !held && !InstanceBackups.hasTarget(instance));
         vars.put("head", recordHead(conduit));
         return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_BACKUPS, vars);
+    }
+
+    /** @return what a snapshot is for, and what the app's copies from before releases hold among them, until when */
+    private static @NonNull String copiesLead(@NonNull Conduit conduit, @Nullable Integer app) {
+        Microcopy copies = app == null ? null : CopiesRoom.pageWords(app);
+        return lead(conduit, "snapshots_lead") + (copies == null ? ""
+            : " " + copies.resolve(conduit.getLocales(), conduit.getMessageResolver()));
     }
 
     private static @NonNull String lead(@NonNull Conduit conduit, @NonNull String key) {

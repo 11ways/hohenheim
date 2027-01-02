@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -18,13 +19,18 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * What a kept split leaves behind: the copies from before releases that still hold the old folder, and so the room of
- * every file the app removes from the volume. They go by themselves ({@link ReleaseCopies}), or at once when a person
- * asks it and a backup taken since holds the volume's files ({@link #drop}).
+ * every file the app removes from the volume. They go by themselves once a backup taken since that was read back holds
+ * the volume's files ({@link EarlyCopies}) or their days are over ({@link ReleaseCopies}), or at once when a person
+ * asks it and there is such a backup ({@link #drop}).
  *
  * AIDEV-NOTE: which copies hold it is read off when they were taken: up to the moment the split was kept
  * ({@link InstanceVolumeModel#SPLIT_KEPT_AT}). A volume kept before that was written down has the run that kept it; one
@@ -93,63 +99,72 @@ public record SplitCopies(@NonNull Row volume, @NonNull String folder, @NonNull 
             each.add(bytes == null ? one : one.withArg("bytes", bytes));
         }
         Instant newest = Objects.requireNonNull((Instant) this.copies.getLast().get(InstanceSnapshotModel.CREATED_AT));
-        Row backup = this.backup();
+        Map<Integer, Row> backed = this.backed(ReadBackBackups.of(this.volume.get(InstanceVolumeModel.INSTANCE_ID)));
         return Microcopy.sentences(List.of(
             this.said("volume_split_copies").withArg("count", this.copies.size())
-                .withArg("until", newest.plus(ReleaseCopies.KEPT_FOR)).withArg("each", Microcopy.list(each)),
-            backup == null ? this.said("volume_split_copies_wait").withArg("since", this.kept)
-                : this.said("volume_split_copies_may_go").withArg("backup", InstanceBackupModel.CODE.prefix()
-                    + backup.get(InstanceBackupModel.ID))));
+                .withArg("until", newest.plus(ReleaseCopies.keptFor())).withArg("each", Microcopy.list(each)),
+            backed.size() < this.copies.size() ? this.said("volume_split_copies_wait").withArg("since", this.kept)
+                : this.said("volume_split_copies_may_go").withArg("backup", newestOf(backed))));
     }
 
     /**
-     * Deletes the copies a kept split left, each judged again under the app's operation claim.
+     * Deletes the copies a kept split left, each judged again under the app's operation claim; one holding a folder no
+     * such backup does stays.
      *
-     * @throws Violations while no complete backup taken since holds the volume's files, or naming how many the server
-     *                    did not delete
+     * @throws Violations while a restore of the app is recorded, or no complete backup taken since that was read back
+     *                    holds what one of them does, or naming how many the server did not delete
      */
     public static @NonNull Microcopy drop(@NonNull Row volume) {
         int instanceId = volume.get(InstanceVolumeModel.INSTANCE_ID);
         return FolderSplits.held(instanceId, () -> {
-            InstanceOperationGuard.requireOperable(Objects.requireNonNull(
-                Models.get(InstanceModel.class).findById(instanceId)));
+            Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(instanceId));
+            InstanceOperationGuard.requireOperable(app);
+            if (ReleaseCopies.restoreRecorded(instanceId)) {
+                throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_restore_held", app, null));
+            }
             SplitCopies left = of(Objects.requireNonNull(Models.get(InstanceVolumeModel.class).findById(
                 volume.get(InstanceVolumeModel.ID))));
             if (left == null) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_split_copies_none")
                     .withArg("name", String.valueOf((Object) volume.get(InstanceVolumeModel.NAME))));
             }
-            Row backup = left.backup();
-            if (backup == null) {
+            Map<Integer, Row> backed = left.backed(ReadBackBackups.of(instanceId));
+            if (backed.isEmpty()) {
                 throw Violations.ofForm(left.said("volume_split_copies_no_backup").withArg("since", left.kept));
             }
-            List<Integer> ids = left.copies.stream().map(copy -> (Integer) copy.get(InstanceSnapshotModel.ID)).toList();
             InstanceSnapshots.Pruned gone = new InstanceSnapshots(new InstanceService())
-                .pruneReleaseCopies(instanceId, ids);
-            ReleaseCopies.countRoom(instanceId);
+                .pruneReleaseCopies(instanceId, List.copyOf(backed.keySet()));
+            CopiesRoom.count(instanceId);
             if (gone.refused() > 0) {
                 throw Violations.ofForm(left.said("volume_split_copies_refused").withArg("count", gone.refused())
                     .withArg("deleted", gone.deleted()));
             }
             return left.said("volume_split_copies_gone").withArg("count", gone.deleted())
-                .withArg("backup", InstanceBackupModel.CODE.prefix() + backup.get(InstanceBackupModel.ID));
+                .withArg("backup", newestOf(backed));
         });
     }
 
-    /** @return the newest complete backup started since that holds the volume's files, null for none */
-    private @Nullable Row backup() {
-        String name = this.volume.get(InstanceVolumeModel.NAME);
-        for (Row backup : Models.get(InstanceBackupModel.class).find()
-                .where(InstanceBackupModel.INSTANCE_ID.eq(this.volume.get(InstanceVolumeModel.INSTANCE_ID)))
-                .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE))
-                .orderBy(InstanceBackupModel.ID, SortOrder.DESC).all()) {
-            Instant started = backup.get(InstanceBackupModel.STARTED_AT);
-            if (started != null && started.isAfter(this.kept) && InstanceBackupModel.writeOnceOf(backup).stream()
-                    .anyMatch(folder -> name.equals(folder.get("name")))) {
-                return backup;
+    /**
+     * @return per copy, oldest first, the newest of these backups started since the split was kept that holds the
+     *         volume's files and every folder the copy does; a copy none holds is left out
+     */
+    @NonNull Map<Integer, Row> backed(@NonNull ReadBackBackups backups) {
+        Map<Integer, Row> backed = new LinkedHashMap<>();
+        for (Row copy : this.copies) {
+            Set<String> folders = new HashSet<>(InstanceSnapshots.inventoryOf(copy).keySet());
+            folders.add(this.volume.get(InstanceVolumeModel.NAME));
+            Row backup = backups.holding(folders, this.kept);
+            if (backup != null) {
+                backed.put(copy.get(InstanceSnapshotModel.ID), backup);
             }
         }
-        return null;
+        return backed;
+    }
+
+    /** @return the code of the newest backup among these, at least one */
+    private static @NonNull String newestOf(@NonNull Map<Integer, Row> backed) {
+        return InstanceBackupModel.CODE.prefix() + backed.values().stream()
+            .mapToInt(backup -> backup.get(InstanceBackupModel.ID)).max().orElseThrow();
     }
 
     private @NonNull Microcopy said(@NonNull String key) {

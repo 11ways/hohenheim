@@ -125,7 +125,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("89 51a0cf35bd9c0c935c2a94bedab4e7666ee3f669174241fabb6f1531412f73d0");
+            .isEqualTo("90 004cad515605dfc9344ae2079cc3145537542faded2cd9706f2f771efcf5f8f9");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -810,6 +810,17 @@ class PrivilegedHelperDriftTest {
         assertThat(body.indexOf("        below \"$VOLUME_ROOT/.snapshots\" \"$1\" 2 2\n", counted))
             .as("step 38: the copy lies in the snapshot tree").isPositive()
             .isLessThan(body.indexOf("        btrfs qgroup show --raw -f \"./$leaf\"\n", counted));
+
+        //     (2027-01-02) Helper 90: volume-copies-apart compares copies of one app, in the same place and each a
+        //     subvolume, reading no file, and a comparison that fails ends the verb.
+        PrivilegedHelper.Verb apart = PrivilegedHelper.Verb.VOLUME_COPIES_APART;
+        assertThat(List.of(apart.since(), apart.optional(), PrivilegedHelper.needed() < 90))
+            .as("step 38: volume-copies-apart is since 90, optional, and no server is asked for 90")
+            .containsExactly(90, true, true);
+        int compared = body.indexOf("    volume-copies-apart)\n");
+        assertThat(body.indexOf("            below \"$VOLUME_ROOT/.snapshots\" \"$copy\" 2 2\n", compared))
+            .as("step 38: each copy lies in the snapshot tree").isPositive()
+            .isLessThan(body.indexOf("btrfs -q send --no-data -p ", compared));
 
         // 39. (RB1, 2026-12-17) Helper 61: a copy is read with each entry's POSIX ACLs and a declared volume's content
         //     is put back with them (an app's kept folders ride its backup so); a shared folder's confined write keeps

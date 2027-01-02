@@ -4,11 +4,14 @@ import java.util.UUID;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import java.time.Instant;
+import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.hohenheim.server.instance.SplitCopies;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.FolderSplitModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -29,6 +32,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.MicrocopyText;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -211,7 +215,7 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             //     is complete, one that began before the split was kept among them, and done after it.
             Row held = volume(app);
             assertThat(say(Objects.requireNonNull(FolderSplits.standing(held)))).as("step 6: on its page")
-                .contains("They can go sooner once a backup of the app started after");
+                .contains("They go by themselves once a backup of the app started after");
             Instant kept = Objects.requireNonNull((Instant) held.get(InstanceVolumeModel.SPLIT_KEPT_AT));
             //     A split kept before that moment was written down has it from the run that kept it; without either nothing is
             //     said of it.
@@ -229,16 +233,47 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             Models.get(OperationRunModel.class).find().where(OperationRunModel.ID.eq(run.get(OperationRunModel.ID)))
                 .delete();
             keptAt(held, kept);
-            int early = completeBackup(app, held, kept.minusSeconds(5));
+            int early = completeBackup(app, held, kept.minusSeconds(5), true);
+            int unread = completeBackup(app, held, Now.instant().plusSeconds(1), false);
             assertThat(refusal(() -> SplitCopies.drop(held))).as("step 6: not yet").contains("no complete backup")
                 .contains("holds volume content");
-            assertThat(copies(app)).as("step 6: none gone").isNotZero();
-            int late = completeBackup(app, held, Now.instant().plusSeconds(1));
-            assertThat(say(SplitCopies.drop(held))).as("step 6: THE ASSERTION, gone on a person's word")
-                .contains("are gone").contains("holds volume content");
+            long holding = copies(app);
+            ReleaseCopies.afterBackup(app);
+            assertThat(List.of(holding > 0, copies(app))).as("step 6: none gone, by itself neither: one backup began"
+                + " before the split was kept, the other was not read back").containsExactly(true, holding);
+
+            //     (2027-01-02) Once one was read back they go by themselves, the newest too, and the app's history says
+            //     why; an app whose restore is recorded loses none. A person's word takes them at once, as before.
+            int late = completeBackup(app, held, Now.instant().plusSeconds(1), true);
+            restoring(app, InstanceModel.STATUS_RUNNING);
+            ReleaseCopies.afterBackup(app);
+            assertThat(copies(app)).as("step 6: a restore is recorded, so none goes").isEqualTo(holding);
+            restoring(app, null);
+            Row kin = Objects.requireNonNull(Models.get(InstanceSnapshotModel.class).find()
+                .where(InstanceSnapshotModel.INSTANCE_ID.eq(app)).where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true))
+                .first());
+            ReleaseCopies.afterBackup(app);
+            assertThat(copies(app)).as("step 6: THE ASSERTION, every one that held the old folder is gone").isZero();
+            assertThat(RecordedChanges.withFact(Models.get(InstanceModel.class), app,
+                HohenheimActivityAction.RELEASE_COPIES_WENT)).as("step 6: once in the history").singleElement()
+                .satisfies(went -> assertThat(HohenheimViolations.storedText(String.valueOf(went.fact(
+                    HohenheimActivityAction.RELEASE_COPIES_WENT).get(HohenheimActivityAction.REASON_KEY))))
+                    .contains("still held the old folder data/" + BELOW).contains("Backup BK" + late)
+                    .contains("holds volume content"));
+            kin.set(InstanceSnapshotModel.ID, null);
+            kin.set(InstanceSnapshotModel.VOLUMES, Map.of("data", Map.of("path", "/data"),
+                "gone", Map.of("path", "/gone")));
+            Models.get(InstanceSnapshotModel.class).save(kin);
+            ReleaseCopies.afterBackup(app);
+            assertThat(List.of(refusal(() -> SplitCopies.drop(held)).contains("what else they hold"), copies(app)))
+                .as("step 6: one that holds a folder no backup does stays").containsExactly(true, 1L);
+            kin.set(InstanceSnapshotModel.VOLUMES, Map.of("data", Map.of("path", "/data")));
+            Models.get(InstanceSnapshotModel.class).save(kin);
+            assertThat(say(SplitCopies.drop(held))).as("step 6: gone on a person's word")
+                .contains("held the old folder").contains("holds volume content");
             assertThat(copies(app)).as("step 6: every one that held it").isZero();
             assertThat(FolderSplits.standing(volume(app))).as("step 6: nothing left to say").isNull();
-            for (int backup : List.of(early, late)) {
+            for (int backup : List.of(early, unread, late)) {
                 Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(backup)).delete();
             }
 
@@ -290,6 +325,7 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
             assertThat(Files.readString(films.resolve("a"))).as("step 8: as it was").isEqualTo("a film");
             assertThat(List.of(Files.exists(madeAt), FolderSplits.anyOpen(app), mounts(serving(app)).size()))
                 .as("step 8: the volume is gone").containsExactly(false, false, 2);
+            drained();
 
             // 9. Split off again with a folder whose files do change and one left out: what changed and went there
             //    since is no question when the split is kept. A name that is no folder inside it is refused first.
@@ -332,16 +368,23 @@ class FolderSplitJourneyTest extends HohenheimHttpTestBase {
         });
     }
 
-    /** A complete backup of the app that began then and holds the volume's files. */
-    private static int completeBackup(int app, Row volume, Instant began) {
+    /** A complete backup of the app that began then and holds its folders and the volume's files. */
+    private static int completeBackup(int app, Row volume, Instant began, boolean readBack) {
         Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
         backup.set(InstanceBackupModel.INSTANCE_ID, app);
         backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
         backup.set(InstanceBackupModel.STARTED_AT, began);
-        backup.set(InstanceBackupModel.SUMMARY, Map.of(InstanceBackupModel.SUMMARY_WRITE_ONCE,
-            List.of(Map.of("name", volume.get(InstanceVolumeModel.NAME)))));
+        backup.set(InstanceBackupModel.REMOTE_KEY, "app/" + began);
+        backup.set(InstanceBackupModel.SHA256, readBack ? "a1" : null);
+        backup.set(InstanceBackupModel.SUMMARY, Map.of(InstanceBackupModel.SUMMARY_HOST_VOLUMES, List.of("data"),
+            InstanceBackupModel.SUMMARY_WRITE_ONCE, List.of(Map.of("name", volume.get(InstanceVolumeModel.NAME)))));
         Models.get(InstanceBackupModel.class).save(backup);
         return backup.get(InstanceBackupModel.ID);
+    }
+
+    private static void restoring(int app, String handsBack) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(app))
+            .assign(InstanceModel.RESTORE_SETTLED, handsBack).bypassBehaviours().updateAll();
     }
 
     private static void keptAt(Row volume, Instant kept) {

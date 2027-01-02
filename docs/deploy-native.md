@@ -164,6 +164,32 @@ folder, folder snapshot and database folder is its own nested subvolume, so a sn
 directories where they were (R15, 2026-12-02). App data is restored through Hohenheim's own backups and folder
 snapshots, never by putting a parent subvolume's snapshot back.
 
+### Copies of an app's folders from before its releases
+
+Before a release Hohenheim copies the app's kept folders on its server, as a way back. These settings
+(`hohenheim.releases.*`, on `/admin/settings?section=releases`) keep the copies from filling a drive:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `copies_days` | 7 | a copy is deleted after this many days at most |
+| `copies_kept` | 5 | an app keeps at most this many; the older ones are deleted |
+| `copies_room_percent` | 10 | the share of their storage area an app's older copies may hold together; 0 leaves the size out |
+
+- **Sooner than that.** Once an app's older copies hold that share, or their area is 85% full, those go whose folders
+  are all in a complete backup that began after them and was read back. The newest copy stays, and so does the copy the last
+  release that served needs. Without such a backup, or while a restore of the app is recorded, nothing goes early.
+- **After a folder split that was kept**, every copy that still holds the old folder goes, the newest too, once a backup
+  that began after it was kept holds the new volume and the copy's other folders, and was read back.
+- **Read back** means: an archive a backup target hashed again after it was written, or for Borg a full check of the
+  storage (`--verify-data`, monthly) that began after the backup and found nothing wrong.
+- **When.** The daily cleaning (04:40) counts and deletes; a backup that completes deletes what it then holds.
+- **What they hold** is measured on btrfs alone. Copies share data, so what each holds by itself says too little: helper
+  90 (`volume-copies-apart`) compares each copy with every later one. It counts bytes of files, so a compressing area
+  holds less. A server with an older helper, ZFS or XFS says "at least" or "not known", and then the 85% alone decides.
+
+A roll back starts the release before and leaves the data as it is. When the copy from before that release is gone, its
+question and its answer say so and name the backup of that date.
+
 Debian 12/13 first (Debian 13 trixie is what it is proven on); it runs as root,
 takes no input (`DEBIAN_FRONTEND=noninteractive` throughout) and is
 re-runnable: every step checks its own precondition, prints `skip:` when it is

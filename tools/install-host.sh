@@ -2372,7 +2372,7 @@ BACKUPS_FOLDER=.hohenheim-backups
 PLACES_FOLDER=.hohenheim-places
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=89
+HELPER_VERSION=90
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3883,6 +3883,7 @@ usage() {
     printf '       hohenheim-helper volume-own <path> <uid> [<gid>]\n' >&2
     printf '       hohenheim-helper volume-read <snapshot>\n' >&2
     printf '       hohenheim-helper volume-copy-usage <snapshot>\n' >&2
+    printf '       hohenheim-helper volume-copies-apart <oldest snapshot> <snapshot>...\n' >&2
     printf '       hohenheim-helper volume-fixed <path> list [<below>]|read <since>|add\n' >&2
     printf '       hohenheim-helper volume-split <path> <below> <target> probe|fill <copy>|take [mirror]|back|clear\n' >&2
     printf '       hohenheim-helper volume-write <path> <uid|keep> [confined]\n' >&2
@@ -11472,6 +11473,41 @@ case "$verb" in
         [ ! -L "$leaf" ] || refuse "'$leaf' is a symlink"
         [ "$(stat -c %i "./$leaf" 2>/dev/null || true)" = 256 ] || refuse "'$1' is not a copy"
         btrfs qgroup show --raw -f "./$leaf"
+        ;;
+    volume-copies-apart)
+        # What each of several copies of one app's folder in the volume root's snapshot tree, oldest first, holds that
+        # no later one does (since 90): a line of bytes per copy but the last. btrfs compares the trees of two copies
+        # and names what differs, reading no file; all of them within 120 seconds. A part a later copy holds as well
+        # comes as a clone of it, counted by none. A comparison that fails ends the verb: nothing printed is a zero.
+        [ $# -ge 2 ] || usage
+        ! on_zfs || refuse "copies on ZFS are no subvolumes of the snapshot tree"
+        ! on_xfs || refuse "copies on XFS are no subvolumes"
+        copies=()
+        within=''
+        for copy in "$@"; do
+            below "$VOLUME_ROOT/.snapshots" "$copy" 2 2
+            [ -z "$within" ] || [ "$within" = "${BELOW%/*}" ] || refuse "the copies are not one app's"
+            within="${BELOW%/*}"
+            copies+=("./${BELOW##*/}")
+        done
+        enter "$VOLUME_ROOT" ".snapshots/$within"
+        for copy in "${copies[@]}"; do
+            [ ! -L "$copy" ] || refuse "'$copy' is a symlink"
+            [ "$(stat -c %i "$copy" 2>/dev/null || true)" = 256 ] || refuse "'$copy' is not a copy"
+        done
+        while [ "${#copies[@]}" -gt 1 ]; do
+            copy="${copies[0]}"
+            copies=("${copies[@]:1}")
+            later=()
+            for other in "${copies[@]:1}"; do
+                later+=(-c "$other")
+            done
+            left=$((120 - SECONDS))
+            [ "$left" -gt 0 ] || refuse "the copies were not compared within 120 seconds"
+            timeout "$left" btrfs -q send --no-data -p "${copies[0]}" ${later[@]+"${later[@]}"} "$copy" \
+                | btrfs receive --dump \
+                | awk '$1 == "update_extent" { sub(/.* len=/, ""); s += $0 } END { printf "%.0f\n", s }'
+        done
         ;;
     card-speed)
         # One graphics card's speed (since 62): set writes one of CARD_LEVELS to CARD_LEVEL_FILE of the card at one

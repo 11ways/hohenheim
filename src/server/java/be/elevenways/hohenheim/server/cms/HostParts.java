@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.server.host.CardSpeed;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.CopiesRoom;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.protoblast.common.i18n.wording.ByteShare;
@@ -280,6 +281,8 @@ public final class HostParts {
                 return joined;
             };
             StorageAreas.readLines(keys, access).forEach((key, areas) -> lines.merge(key, areas, both));
+            // What copies from before releases hold on each of them, and until when (CopiesRoom).
+            CopiesRoom.serverLines(keys, access).forEach((key, copies) -> lines.merge(key, copies, both));
             IncusPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             // Each of its btrfs pools Hohenheim is counting again, none while every one counts (IncusRootDiskCount).
             IncusRootDiskCount.readLines(keys, access).forEach((key, counting) -> lines.merge(key, counting, both));

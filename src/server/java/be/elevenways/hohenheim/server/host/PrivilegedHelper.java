@@ -58,7 +58,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 89;
+    public static final int VERSION = 90;
 
     /** The helper version whose volume-files write takes the size, judging the room and the part's length first. */
     public static final int FILES_WRITE_SIZED = 65;
@@ -899,6 +899,13 @@ public final class PrivilegedHelper {
          * leaves that count not known.
          */
         VOLUME_COPY_USAGE("volume-copy-usage", 60, false, true),
+
+        /**
+         * {@code <copy> <copy>...}: copies of one app in the volume root's snapshot tree, oldest first, compared by
+         * {@code btrfs send --no-data}: a line of bytes per copy but the last, what it holds that no later one does
+         * (since 90). Asked only to measure such copies together, so an older helper leaves that not known.
+         */
+        VOLUME_COPIES_APART("volume-copies-apart", 90, false, true),
 
         /**
          * {@code set <pci address> <vendor>:<device> <level>}: one graphics card's speed, one of CardSpeed.LEVELS

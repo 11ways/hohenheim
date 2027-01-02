@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -45,6 +46,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * THE volume mechanism of the instance tier: Hohenheim-owned host directories under
@@ -107,6 +109,7 @@ public final class InstanceVolumes {
 
         private final Row server;
         private final Map<String, VolumeOperations> made = new LinkedHashMap<>();
+        private @Nullable List<StorageAreas.Area> areas;
 
         AreaOperations(@NonNull Row server) {
             this.server = server;
@@ -128,14 +131,15 @@ public final class InstanceVolumes {
         /** @return the area a path lies on, the first area for a path under none */
         StorageAreas.@NonNull Area areaOf(@NonNull String path) {
             StorageAreas.Area best = null;
-            for (StorageAreas.Area area : StorageAreas.of(this.server)) {
+            this.areas = this.areas == null ? StorageAreas.of(this.server) : this.areas;
+            for (StorageAreas.Area area : this.areas) {
                 boolean under = path.startsWith(area.root() + "/");
                 if (under && (best == null || area.root().length() > best.root().length())) {
                     best = area;
                 }
             }
             if (best == null) {
-                for (StorageAreas.Area area : StorageAreas.of(this.server)) {
+                for (StorageAreas.Area area : this.areas) {
                     for (StorageAreas.Area drive : StorageAreas.drivesOf(this.server, area)) {
                         if (path.startsWith(drive.root() + "/")) {
                             return drive;
@@ -410,6 +414,18 @@ public final class InstanceVolumes {
     /** @return whether the owner keeps any declared folder: whether a backup or a snapshot holds one still */
     public static boolean keepsAny(int instanceId) {
         return !keptFor(instanceId).isEmpty();
+    }
+
+    /** @return which of these owners keep a declared folder a copy holds ({@link #keptFor}), in one read */
+    static @NonNull Set<Integer> keepingAny(@NonNull Collection<Integer> owners) {
+        Set<Integer> keeping = new HashSet<>();
+        for (Row volume : owners.isEmpty() ? List.<Row>of() : Models.get(InstanceVolumeModel.class).find()
+                .where(InstanceVolumeModel.INSTANCE_ID.in(List.copyOf(owners))).all()) {
+            if (heldByCopies(volume)) {
+                keeping.add(volume.get(InstanceVolumeModel.INSTANCE_ID));
+            }
+        }
+        return keeping;
     }
 
     /** @return the names of the owner's declared folders that are not kept, name-ordered */
@@ -1442,6 +1458,26 @@ public final class InstanceVolumes {
             Blast.log("VOLUMES: could not count copy", copyPath, "on", serverName, "-", unread.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Measures copies of one folder on one area together ({@link VolumeOperations#copiesApart}).
+     *
+     * @param copyPaths the copies, oldest first, two at least
+     * @return the bytes each but the last holds that no later one does, null where its kind or its server cannot say
+     */
+    static @Nullable List<Long> copiesApart(@NonNull String serverName, @NonNull List<String> copyPaths) {
+        try {
+            return new AreaOperations(requireHost(serverName)).ofPath(copyPaths.getFirst()).copiesApart(copyPaths);
+        } catch (RuntimeException unread) {
+            Blast.log("VOLUMES: could not compare copies", copyPaths, "on", serverName, "-", unread.getMessage());
+            return null;
+        }
+    }
+
+    /** @return the storage area of that server a copy lies on, by its path; the server's areas are read once */
+    static @NonNull Function<String, StorageAreas.Area> areasOfCopies(@NonNull Row server) {
+        return new AreaOperations(server)::areaOf;
     }
 
     /**

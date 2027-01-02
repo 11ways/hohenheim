@@ -154,8 +154,8 @@ public class InstanceSnapshotModel extends Model {
 
     /**
      * Whether Hohenheim made this snapshot itself, of the app's kept folders, just before a release (or a roll back)
-     * changed the app: kept for {@code ReleaseCopies.KEPT_FOR} at most and while among the app's
-     * {@code ReleaseCopies.KEPT_NEWEST} newest, then deleted; never counted by the count retention of the operator's
+     * changed the app: kept for {@code ReleaseCopies.keptFor} at most and while among the app's
+     * {@code ReleaseCopies.keptNewest} newest, then deleted; never counted by the count retention of the operator's
      * own snapshots.
      *
      * AIDEV-NOTE: this column is what lets a sweep delete a copy from a RECORD. A copy found on a server without a row
@@ -218,7 +218,7 @@ public class InstanceSnapshotModel extends Model {
         return builder.defaultValue(Status.FAILED.key).label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("status")).build();
     }
 
-    /** A snapshot's change is filed on its instance. */
+    /** A snapshot's change is filed on its instance; what the daily count writes onto a release's copy is no change. */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .filedOn(InstanceModel.class, row -> row.get(INSTANCE_ID)));
+        .except(VOLUMES, TOTAL_BYTES).filedOn(InstanceModel.class, row -> row.get(INSTANCE_ID)));
 }

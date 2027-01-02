@@ -354,6 +354,9 @@ final class InstanceActions {
             .disabledWhen((row, access) -> OwnedInstances.placementReasonOf(row, false, access))
             .confirmation(ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("rollback"),
                 HohenheimMicrocopy.INSTANCE.of("rollback_confirm"), ActionStyle.DESTRUCTIVE))
+            .dynamicConfirmation(row -> ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE.of("rollback"),
+                InstanceDeploymentsPage.withData(HohenheimMicrocopy.INSTANCE.of("rollback_confirm"),
+                    row instanceof HeldRow ? null : row.get(InstanceModel.ID)), ActionStyle.DESTRUCTIVE))
             .build();
     }
 

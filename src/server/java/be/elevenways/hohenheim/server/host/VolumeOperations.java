@@ -157,6 +157,23 @@ public interface VolumeOperations {
     }
 
     /**
+     * Measures copies of one folder together: what each holds that none of the later ones does, so what the first of
+     * them hold together is the sum of theirs, which {@link #copyRoom} cannot say of bytes two of them share.
+     *
+     * AIDEV-NOTE: read only and without reading a file: btrfs compares the trees of two copies, skipping what they
+     * share, and names the parts of files that differ (since {@link PrivilegedHelper.Verb#VOLUME_COPIES_APART};
+     * measured 2027-01-02 on Daystrom: 33000 parts in a third of a second). Bytes of files, so an area that compresses
+     * holds them in less. A volume that took files over without a second copy of them (a split's) may still share
+     * them: no such volume is among what is compared, so the caller leaves those copies out.
+     *
+     * @param copyPaths the copies, oldest first, two at least
+     * @return the bytes of each but the last, in their order; null where this kind or its server cannot say
+     */
+    default @Nullable List<Long> copiesApart(@NonNull List<String> copyPaths) {
+        return null;
+    }
+
+    /**
      * Makes the volume again as one of its {@link #snapshot}s holds it: a writable copy of the snapshot where the volume
      * stood, whatever the volume held gone. The snapshot stays; the caller applies the volume's quota again.
      *
