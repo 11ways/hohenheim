@@ -125,7 +125,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("90 004cad515605dfc9344ae2079cc3145537542faded2cd9706f2f771efcf5f8f9");
+            .isEqualTo("91 d7194e65768e94a02e0517e4f560b0759e75442ab401623cf26173aec142cb4b");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -660,7 +660,10 @@ class PrivilegedHelperDriftTest {
             .contains("                    fan_peak\n                    echo 'spoken'\n")
             .as("step 33: emptied by each set, after its word")
             .contains("Hohenheim's word could not be kept; the fans turn at full within $FAN_WORD_SECONDS seconds\"\n"
-                + "                    rm -f -- \"$FAN_PEAK\"\n");
+                + "                    rm -f -- \"$FAN_PEAK\"\n")
+            .as("step 33: (91, 2027-01-02) a device that sleeps is asked that alone and never read, every 30 seconds")
+            .contains("! device_asleep \"${input%/*}/device\" \\\n                    && read -r value < \"$input\"")
+            .contains("    read -r status 2>/dev/null < \"$1/power/runtime_status\" || true\n");
 
         // 34. (R1, 2026-12-16) Helper 55: volume-repair's preview-close and repair-close take others' write away from
         //     a file or folder in the same chmod that gives the group its rights, after its group is set, so no member

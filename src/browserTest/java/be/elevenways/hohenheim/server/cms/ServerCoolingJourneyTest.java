@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ServerCooling;
+import be.elevenways.hohenheim.server.host.ThermalSources;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
@@ -51,8 +52,8 @@ import static be.elevenways.hohenheim.server.cms.CoolingWorld.server;
  * read as found, its fans given to the drives through server_set, set by the rule through the privileged helper's
  * fan-control arm, a fan that stands still, a helper that refuses, the fans given back, a helper too old to drive them,
  * Lambik, whose fans run themselves, and Gobelijn's two graphics cards: the RX 6700 XT over its limit for one sample,
- * then near it for minutes (the evidence of 2026-12-17 10:01 to 10:04), and the processor's own graphics, which
- * states no limit.
+ * then near it for minutes (the evidence of 2026-12-17 10:01 to 10:04), then asleep, and the processor's own graphics,
+ * which states no limit.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -349,6 +350,38 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 16: cooled").isEmpty();
             assertThat(HostAlerts.of(server(gobelijn)).judged("drive_heat")).as("step 16: latch left")
                 .isEqualTo("clear");
+
+            // 17. Near its limit for minutes once more, then it falls asleep: nothing of it is read, so its row has no
+            //     degrees and not the last it read; it makes no heat, so the warning is over and the fans follow argon
+            //     again. The other card keeps its own name while this one sleeps.
+            minutes.junction = 108;
+            minutes.read(gobelijn, 24, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
+            minutes.read(gobelijn, 25, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 17: warned of").hasSize(1);
+            helper.take();
+            minutes.rxAsleep = true;
+            minutes.read(gobelijn, 26, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            assertThat(helper.take()).as("step 17: THE ASSERTION, no fan follows a card that sleeps")
+                .containsExactly("set nct6799 5:153 7:153");
+            assertThat(List.of(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn).size(),
+                    HostAlerts.of(server(gobelijn)).judged("drive_heat")))
+                .as("step 17: THE ASSERTION, the warning is over").containsExactly(0, "clear");
+            ServerCooling.Cooling sleeps = ServerCooling.of(server(gobelijn));
+            assertThat(sleeps.temperatures().stream().filter(temperature -> temperature.thing()
+                == ThermalSources.GRAPHICS).map(temperature -> say(temperature.name()) + " " + temperature.celsius()
+                + " " + temperature.asleep()).toList()).as("step 17: THE ASSERTION, no number stored for it")
+                .containsExactly(CoolingWorld.RX_6700_XT + " null true", "Processor graphics 56 false");
+            assertThat(read(gobelijn, operator)).as("step 17: the read says it")
+                .contains(CoolingWorld.RX_6700_XT + " asleep").contains("follow argon now")
+                .doesNotContain(CoolingWorld.RX_6700_XT + " 108");
+
+            // 18. It wakes hot: full at once, and judged anew, by two minutes of its own and none from before it slept.
+            minutes.rxAsleep = false;
+            minutes.read(gobelijn, 27, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
+            assertThat(helper.take()).as("step 18: full, awake").containsExactly("set nct6799 5:255 7:255");
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 18: one minute is no warning").isEmpty();
+            minutes.read(gobelijn, 28, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 18: two are").hasSize(1);
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();

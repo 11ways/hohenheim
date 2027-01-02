@@ -521,6 +521,11 @@ public final class HostDevices {
     /**
      * @return the shell read of what the daemon's resources do not say; every file it reads is world-readable (the
      *         aside list and the kernel setting are written 0644 by the helper), so no helper arm reads for it
+     *
+     * AIDEV-NOTE: lspci reads a device's own registers, for which the kernel powers on one that lies in D3cold, as a
+     * graphics card that sleeps may (HostReadings.ASLEEP). Where a device does, each is asked by itself and that one
+     * not at all: its name is what udev found in the same id database at the server's start. Ids and class are the
+     * kernel's own memory.
      */
     static @NonNull String script() {
         return "echo '" + MARK + "apart'; ls /sys/kernel/iommu_groups 2>/dev/null | wc -l; "
@@ -540,7 +545,13 @@ public final class HostDevices {
             + "echo '" + MARK + "aside'; cat " + PrivilegedHelper.DEVICES_ASIDE_FILE + " 2>/dev/null; "
             + "echo '" + MARK + "start'; grep -o '" + PrivilegedHelper.DEVICES_START_PARAMETER + "' "
             + PrivilegedHelper.DEVICES_START_FILE + " 2>/dev/null | head -n 1; "
-            + "echo '" + MARK + "names'; lspci -D -mm 2>/dev/null; "
+            + "echo '" + MARK + "names'; " + HostReadings.ASLEEP
+            + "cold() { asleep \"$1\" && case \"$(cat \"$1/power_state\" 2>/dev/null)\" in D3cold|'') ;; *) return 1 "
+            + ";; esac; }; c=; for d in /sys/bus/pci/devices/*; do cold \"$d\" && c=1; done; "
+            + "if [ -z \"$c\" ]; then lspci -D -mm 2>/dev/null; else for d in /sys/bus/pci/devices/*; do "
+            + "if cold \"$d\"; then udevadm info -q property -p \"$d\" 2>/dev/null | sed -n "
+            + "\"s/^ID_MODEL_FROM_DATABASE=\\(.*\\)/${d##*/} \\\"\\\" \\\"\\\" \\\"\\1\\\"/p\"; "
+            + "else lspci -D -mm -s \"${d##*/}\" 2>/dev/null; fi; done; fi; "
             + "echo '" + MARK + "nodes'; for f in /dev/dri/* " + KFD + "; do [ -c \"$f\" ] || continue; "
             + "echo \"$f $(stat -c '%g %G' \"$f\" 2>/dev/null)\"; done; "
             + "echo '" + MARK + "end'";

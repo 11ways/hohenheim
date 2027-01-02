@@ -76,6 +76,10 @@ import java.util.function.Function;
  * under its limit, so a card is close to its limit only where it stayed there across a minute, never by one sample.
  * The row's degrees are the reading now.
  *
+ * AIDEV-NOTE: a card that sleeps is not woken to be read (HostReadings): its row says so, with no degrees and never the
+ * last it read. It makes no heat, so no fan follows it and a warning of its heat is over, as with a drive asleep; only
+ * an input that is there and not read is a temperature not known.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -249,25 +253,37 @@ public final class ServerCooling {
      *
      * @param device the device it is one of, null for a thing that is no device ({@link ThermalSources.Thing#device})
      * @param held   for a device, the farther under its limit of this minute's reading and the one before, null
+     * @param celsius its degrees, null for a device that sleeps ({@link #asleep}): nothing of it was read
      *               where it states no limit or the minute before was not read
      * @param inputs for a device, each input of its sensors in the order read; empty for any other thing
      */
-    public record ThingHeat(ThermalSources.@NonNull Thing thing, @Nullable String device, int celsius,
+    public record ThingHeat(ThermalSources.@NonNull Thing thing, @Nullable String device, @Nullable Integer celsius,
                             @Nullable Integer limit, @Nullable Followed held, @NonNull List<Input> inputs) {
 
         public ThingHeat {
             inputs = List.copyOf(inputs);
         }
 
+        /** A device that sleeps. */
+        static @NonNull ThingHeat sleeping(ThermalSources.@NonNull Thing thing, @Nullable String device) {
+            return new ThingHeat(thing, device, null, null, null, List.of());
+        }
+
+        /** @return whether it is a device that sleeps, which is never woken to be read */
+        public boolean asleep() {
+            return this.celsius == null;
+        }
+
         /** @return whether it is close to its limit: a device by its held figure, any other by its reading */
         public boolean near() {
             return this.thing.device() ? this.held != null && ServerCooling.near(this.held.celsius(),
-                this.held.limit()) : ServerCooling.near(this.celsius, this.limit);
+                this.held.limit()) : this.celsius != null && ServerCooling.near(this.celsius, this.limit);
         }
 
-        /** @return its reading against its limit, null where it states none */
+        /** @return its reading against its limit, null where it states none or sleeps */
         @Nullable Followed followed() {
-            return this.limit == null ? null : new Followed(this.device, this.celsius, this.limit);
+            return this.limit == null || this.celsius == null ? null
+                : new Followed(this.device, this.celsius, this.limit);
         }
 
         /**
@@ -481,10 +497,27 @@ public final class ServerCooling {
         return chips.size() == 1 && !twice ? chips.iterator().next() : null;
     }
 
-    /** @return each thing's reading closest to its own limit, one per device of a device; in the things' order */
+    /**
+     * @return each thing's reading closest to its own limit, one per device of a device, a device that sleeps without
+     *         one; in the things' order
+     */
     static @NonNull List<ThingHeat> thingsOf(HostReadings.@NonNull Reading reading) {
-        return thingsOf(reading.sensors());
+        List<ThingHeat> things = new ArrayList<>(thingsOf(reading.sensors()));
+        for (HostReadings.Asleep chip : reading.asleep()) {
+            ThermalSources.Thing thing = ThermalSources.deviceOf(chip.chip());
+            if (thing != null && things.stream().noneMatch(read -> read.thing() == thing
+                    && Objects.equals(read.device(), chip.device()))) {
+                things.add(ThingHeat.sleeping(thing, chip.device()));
+            }
+        }
+        things.sort(LISTED);
+        return things;
     }
+
+    /** The order temperatures are listed in: the things', then their devices'. */
+    private static final Comparator<ThingHeat> LISTED = Comparator
+        .comparingInt((ThingHeat heat) -> heat.thing().order())
+        .thenComparing(ThingHeat::device, Comparator.nullsFirst(Comparator.naturalOrder()));
 
     /**
      * @return each thing's reading among {@code sensors} closest to its own limit ({@link ThingHeat#closerThan}); one
@@ -513,8 +546,7 @@ public final class ServerCooling {
         return closest.entrySet().stream().map(each -> new ThingHeat(each.getValue().thing(),
                 each.getValue().device(), each.getValue().celsius(), each.getValue().limit(), null,
                 inputs.getOrDefault(each.getKey(), List.of())))
-            .sorted(Comparator.comparingInt((ThingHeat heat) -> heat.thing().order())
-            .thenComparing(ThingHeat::device, Comparator.nullsFirst(Comparator.naturalOrder()))).toList();
+            .sorted(LISTED).toList();
     }
 
     /**
@@ -714,8 +746,9 @@ public final class ServerCooling {
             for (Object entry : list) {
                 ThermalSources.Thing thing = entry instanceof Map<?, ?> one ? ThermalSources.thing(one.get("thing"))
                     : null;
-                if (thing != null && whole(((Map<?, ?>) entry).get("celsius")) != null) {
-                    Map<?, ?> one = (Map<?, ?>) entry;
+                Map<?, ?> one = thing == null ? Map.of() : (Map<?, ?>) entry;
+                boolean asleep = Boolean.TRUE.equals(one.get("asleep"));
+                if (thing != null && (asleep || whole(one.get("celsius")) != null)) {
                     String device = one.get("device") instanceof String named ? named : null;
                     Followed held = one.get("held") instanceof Map<?, ?> kept && whole(kept.get("celsius")) != null
                         && whole(kept.get("limit")) != null ? new Followed(device,
@@ -730,7 +763,7 @@ public final class ServerCooling {
                             }
                         }
                     }
-                    things.add(new ThingHeat(thing, device, Objects.requireNonNull(whole(one.get("celsius"))),
+                    things.add(new ThingHeat(thing, device, asleep ? null : whole(one.get("celsius")),
                         whole(one.get("limit")), held, inputs));
                 }
             }
@@ -783,6 +816,7 @@ public final class ServerCooling {
             Map<String, Object> one = new LinkedHashMap<>();
             one.put("thing", thing.thing().token());
             one.put("celsius", thing.celsius());
+            one.put("asleep", thing.asleep());
             one.put("limit", thing.limit());
             one.put("device", thing.device());
             one.put("held", thing.held() == null ? null
@@ -818,7 +852,8 @@ public final class ServerCooling {
      *
      * @param thing   the thing it is the temperature of, null for a drive
      * @param drive   the drive's identity (its serial), null for a thing
-     * @param celsius its degrees; for a drive out of use the last it read, null where none was kept
+     * @param celsius its degrees; for a drive out of use the last it read, null where none was kept; null for a card
+     *                that sleeps
      * @param near    whether it is within {@link DriveTemperature#NEAR} of its limit or over it, a device by its held
      *                figure ({@link ThingHeat#near}): the only row marked; never a drive out of use
      * @param out     the drive out of use it is the last reading of, null for a reading of now
@@ -827,6 +862,11 @@ public final class ServerCooling {
     public record Temperature(@NonNull Microcopy name, ThermalSources.@Nullable Thing thing,
                               @Nullable String drive, @Nullable Integer celsius, @Nullable Integer limit,
                               boolean near, @Nullable OutOfUse out, @Nullable ThingHeat heat) {
+
+        /** @return whether it is a card that sleeps, which is never woken to be read */
+        public boolean asleep() {
+            return this.heat != null && this.heat.asleep();
+        }
     }
 
     /**
@@ -1188,6 +1228,11 @@ public final class ServerCooling {
             }
             List<Microcopy> heat = new ArrayList<>();
             for (Temperature temperature : cooling.temperatures()) {
+                if (temperature.asleep()) {
+                    heat.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("cooling_read_heat_asleep")
+                        .withArg("name", temperature.name()));
+                    continue;
+                }
                 if (temperature.out() != null || temperature.celsius() == null) {
                     continue;
                 }

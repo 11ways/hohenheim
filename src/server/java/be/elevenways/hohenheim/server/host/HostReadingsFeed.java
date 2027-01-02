@@ -11,8 +11,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 
 /**
- * A server's own kernel as a live feed while its page is open: the minute sweep's reading (HostReadings) taken every
- * {@link #INTERVAL}, as the stats hub takes an app's.
+ * A server's own kernel as a live feed while its page is open: what the minute sweep's reading (HostReadings) says of
+ * its processor, memory and network, taken every {@link #INTERVAL}, as the stats hub takes an app's.
  *
  * AIDEV-NOTE: a reading's processor is the whole machine's ticks (busy against every tick of every core), its memory in
  * use is what the sweep keeps as used (the ZFS cache counted as cache) of all of it, and its bytes are the real cards'
@@ -60,7 +60,7 @@ public final class HostReadingsFeed implements StatsFeed {
             }
             this.nextAt = Now.millis() + INTERVAL.toMillis();
         }
-        HostReadings.Reading reading = HostReadings.read(this.server, this.shell);
+        HostReadings.Reading reading = HostReadings.readLive(this.server, this.shell);
         if (reading == null) {
             throw new MissedReading("Server " + this.server.get(HostModel.ID) + " did not answer its reading");
         }

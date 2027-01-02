@@ -138,7 +138,8 @@ final class CoolingParts {
                     outLine(temperature).asString(conduit), true, false, null, null, null));
                 continue;
             }
-            String now = temperature.celsius() == null ? "" : words("cooling_degrees")
+            String now = temperature.asleep() ? words("cooling_asleep").asString(conduit)
+                : temperature.celsius() == null ? "" : words("cooling_degrees")
                 .withArg("celsius", temperature.celsius()).asString(conduit);
             String mark = temperature.near() ? words("cooling_near").asString(conduit) : null;
             if (temperature.thing() == ThermalSources.PROCESSOR && boost.offered()) {
@@ -194,8 +195,14 @@ final class CoolingParts {
             gone == null ? null : gone.asString(conduit));
     }
 
-    /** @return a card's inputs, each against its own limit where it states one, in the order read */
+    /**
+     * @return a card's inputs, each against its own limit where it states one, in the order read; why there are none
+     *         for one that sleeps
+     */
     private static @NonNull Microcopy readings(ServerCooling.@NonNull ThingHeat heat) {
+        if (heat.asleep()) {
+            return words("cooling_asleep_why");
+        }
         List<Microcopy> said = new ArrayList<>();
         for (ServerCooling.Input input : heat.inputs()) {
             if (!said.isEmpty()) {

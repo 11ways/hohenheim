@@ -144,6 +144,16 @@ public final class ThermalSources {
         return null;
     }
 
+    /** @return the device a hwmon chip is a sensor of, by its name alone: one that sleeps says no more; or null */
+    static @Nullable Thing deviceOf(@NonNull String chip) {
+        for (Source source : SOURCES) {
+            if (source.driver().equals(chip) && source.thing().device()) {
+                return source.thing();
+            }
+        }
+        return null;
+    }
+
     /** @return the fan chip of that driver, null for one Hohenheim does not drive */
     public static @Nullable FanChip fanChip(@Nullable String driver) {
         for (FanChip chip : FAN_CHIPS) {

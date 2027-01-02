@@ -735,10 +735,18 @@ public final class UsageTrouble {
         }
         if (cardsRead) {
             for (ServerCooling.ThingHeat thing : cooling.things()) {
-                if (!thing.thing().device() || thing.limit() == null) {
+                if (!thing.thing().device()) {
                     continue;
                 }
                 String name = Objects.requireNonNullElse(thing.device(), thing.thing().token());
+                if (thing.asleep()) {
+                    // It makes no heat: what was said of it is over, and nothing of it is judged until it wakes.
+                    said.remove(heatKey(thing.thing().token(), name));
+                    continue;
+                }
+                if (thing.limit() == null) {
+                    continue;
+                }
                 ServerCooling.Followed held = thing.held();
                 judgeHeat(hot, thing.thing().token(), name, held == null ? null
                     : new DriveTemperature(held.celsius(), held.limit(), true, false),

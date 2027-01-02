@@ -13,8 +13,11 @@
         display: block;
 
         .hh-fan-choice {
-            inline-size: 470px;
-            max-inline-size: 100%;
+            /* As wide as the cell up to its measure, and no part of the table's own width: a folded row still counts
+               toward the columns, so what it holds would keep a list that fits from being drawn as a table. */
+            inline-size: 100%;
+            max-inline-size: 470px;
+            contain: inline-size;
             white-space: normal;
             display: flex;
             flex-direction: column;

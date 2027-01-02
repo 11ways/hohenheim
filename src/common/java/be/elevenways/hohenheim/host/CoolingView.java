@@ -30,7 +30,8 @@ public record CoolingView(String summary, List<Heat> temperatures, boolean driva
     /**
      * One row of the temperatures.
      *
-     * @param now    its degrees, empty on the group row and on a drive out of use
+     * @param now    its degrees, or that it sleeps for a graphics card; empty on the group row and on a drive out of
+     *               use
      * @param limit  its own limit, empty where it states none
      * @param mark   "Close to its limit" on a row within 5 degrees of it, null on a quiet one
      * @param group  whether it is the row heading the drives

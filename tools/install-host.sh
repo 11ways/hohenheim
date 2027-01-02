@@ -2393,7 +2393,7 @@ BACKUPS_FOLDER=.hohenheim-backups
 PLACES_FOLDER=.hohenheim-places
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=90
+HELPER_VERSION=91
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3270,7 +3270,8 @@ FAN_UNIT=hohenheim-fans
 FAN_MODULES=/etc/modules-load.d/hohenheim-fans.conf
 # The highest each temperature input of the machine read since Hohenheim last set its fans, one "<input>
 # <millidegrees>" line each (ServerCooling.PEAK_FILE, which the minute's reading reads): the guard reads them every
-# FAN_PEAK_SECONDS while Hohenheim speaks, so a processor that swings in seconds is followed at its peak.
+# FAN_PEAK_SECONDS while Hohenheim speaks, so a processor that swings in seconds is followed at its peak. Never one of a
+# device that sleeps (since 91): reading it wakes a graphics card, which the guard did every 30 seconds.
 FAN_PEAK=/run/hohenheim-fans.peak
 FAN_PEAK_READS=10
 FAN_PEAK_SECONDS=2
@@ -3375,6 +3376,13 @@ fan_units() {
         || refuse "the timer that keeps the fans safe did not start; nothing was set"
 }
 
+# Whether the device whose folder is $1 says it sleeps, which wakes nothing (HostReadings.ASLEEP).
+device_asleep() {
+    local status=""
+    read -r status 2>/dev/null < "$1/power/runtime_status" || true
+    [[ "$status" == suspend* ]]
+}
+
 # Reads every temperature input of the machine FAN_PEAK_READS times, FAN_PEAK_SECONDS apart, keeping in FAN_PEAK the
 # highest each read since set emptied it; under the fans' lock, so a set never loses its emptying to a read in flight.
 fan_peak() {
@@ -3398,7 +3406,8 @@ fan_peak() {
         set +f
         for input in "$FAN_HWMON"/hwmon*/temp*_input; do
             value=""
-            if [ -e "$input" ] && read -r value < "$input" 2>/dev/null && [[ "$value" =~ ^-?[0-9]+$ ]]; then
+            if [ -e "$input" ] && ! device_asleep "${input%/*}/device" \
+                    && read -r value < "$input" 2>/dev/null && [[ "$value" =~ ^-?[0-9]+$ ]]; then
                 if [ -z "${peak[$input]-}" ] || [ "$value" -gt "${peak[$input]}" ]; then
                     peak["$input"]="$value"
                 fi

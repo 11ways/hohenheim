@@ -30,11 +30,14 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The machines of a server's temperatures and fans (board FO187): Gobelijn's own hwmon tree (FACTS-gobelijn-hwmon,
@@ -184,6 +187,9 @@ final class CoolingWorld {
         /** The RX 6700 XT's junction each minute, in degrees; its edge reads 45 of 110 and its memory 42 of 105. */
         volatile int junction = 52;
 
+        /** Whether the RX 6700 XT sleeps: its chip is said asleep and none of its inputs read. */
+        volatile boolean rxAsleep;
+
         Minutes(Instant base) {
             this.base = base;
         }
@@ -198,8 +204,9 @@ final class CoolingWorld {
          * seen the processor at {@code peak} since the fans were last set; null for no guard reading.
          */
         void read(int serverId, int k, int processor, Integer peak, String fans) {
-            this.settle(serverId, k, GOBELIJN_SENSORS + "amdgpu 45000 - 110000 0000:03:00.0 edge\namdgpu "
-                + this.junction * 1000 + " - 110000 0000:03:00.0 junction\namdgpu 42000 - 105000 0000:03:00.0 mem\n"
+            this.settle(serverId, k, GOBELIJN_SENSORS + (this.rxAsleep ? "amdgpu asleep - - 0000:03:00.0 -\n"
+                : "amdgpu 45000 - 110000 0000:03:00.0 edge\namdgpu " + this.junction * 1000
+                + " - 110000 0000:03:00.0 junction\namdgpu 42000 - 105000 0000:03:00.0 mem\n")
                 + "k10temp " + processor * 1000 + " - - 0000:00:18.3 Tccd1\n"
                 + (peak == null ? "" : "@@hh temp_peak\nk10temp " + peak * 1000 + " - - 0000:00:18.3 Tccd1\n")
                 + "@@hh fan\namdgpu 1 0 83 2\nnct6799 1 0 185 5\nnct6799 3 0 0 5\nnct6799 4 0 255 0\n" + fans
@@ -231,12 +238,17 @@ final class CoolingWorld {
      * Gobelijn's privileged helper as its arms answer: each fan-control call kept as its arguments, each other call
      * as its verb and arguments; the processor-boost arm sets and prints its global boost file, the card-speed arm
      * sets and prints the level of the card of that address and ids, the drive-stop arm answers {@link #stop} for each
-     * drive, and the boost files, the cards' levels and its devices read as they stand; a refusal when one is set.
+     * drive, and the boost files, the cards' levels and its devices read as they stand; a refusal when one is set. What
+     * a minute asks of any other arm (the sign-ins over SSH) is no part of the cooling: answered and not kept.
      */
     static final class Helper implements HostShell {
 
         private static final Pattern CALL = Pattern.compile(Pattern.quote(PrivilegedHelper.PATH)
             + "' ([a-z]+(?:-[a-z]+)+)((?: '[^']*')*)");
+
+        private static final Set<String> COOLING = Stream.of(PrivilegedHelper.Verb.FAN_CONTROL,
+            PrivilegedHelper.Verb.PROCESSOR_BOOST, PrivilegedHelper.Verb.CARD_SPEED, PrivilegedHelper.Verb.DRIVE_STOP)
+            .map(PrivilegedHelper.Verb::token).collect(Collectors.toUnmodifiableSet());
 
         final List<String> calls = new CopyOnWriteArrayList<>();
         volatile String refusal;
@@ -252,11 +264,15 @@ final class CoolingWorld {
             "0000:03:00.0", new String[] {"1002:73df", "amdgpu", CardSpeed.AUTO},
             "0000:12:00.0", new String[] {"1002:164e", "amdgpu", CardSpeed.AUTO}));
 
+        /** The addresses of the cards that sleep: the level of each is said asleep. */
+        final Set<String> sleeping = ConcurrentHashMap.newKeySet();
+
         /** @return the minute's card part: one line a card, in the order of their addresses */
         String cardLines() {
             StringBuilder said = new StringBuilder("@@hh card_speed\n");
-            new TreeMap<>(this.levels).forEach((address, card) -> said.append(address).append(' ')
-                .append(String.join(" ", card)).append('\n'));
+            new TreeMap<>(this.levels).forEach((address, card) -> said.append(address).append(' ').append(card[0])
+                .append(' ').append(card[1]).append(' ').append(this.sleeping.contains(address) ? "asleep" : card[2])
+                .append('\n'));
             return said.toString();
         }
 
@@ -284,6 +300,9 @@ final class CoolingWorld {
             }
             String verb = call.group(1);
             String args = call.group(2).replace("'", "").trim();
+            if (!COOLING.contains(verb)) {
+                return new Result(0, "");
+            }
             this.calls.add(verb.equals(PrivilegedHelper.Verb.FAN_CONTROL.token()) ? args : verb + " " + args);
             if (this.refusal != null) {
                 return new Result(77, "hohenheim-helper: refused: " + this.refusal);

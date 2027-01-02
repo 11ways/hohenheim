@@ -802,12 +802,16 @@
 
     // A server's temperatures and fans (FO187 screen 1): the temperatures and the fans as two lists side by side, the
     // temperatures a little wider to hold the chevron beside Close to its limit, each with the lines under it a step
-    // apart.
+    // apart. On a narrow screen the fans come under the temperatures.
     .hh-cooling-lists {
         display: grid;
         grid-template-columns: minmax(0, 1.23fr) minmax(0, 1fr);
         gap: var(--pl-space-xl);
         align-items: start;
+
+        @media (max-width: 60rem) {
+            grid-template-columns: minmax(0, 1fr);
+        }
 
         > .hh-cooling-list {
             display: flex;

@@ -39,6 +39,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -57,10 +58,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * switched each way from its row and its line standing while Hohenheim holds it; argon taken out of use through its
  * dialog, receding with its line in the drives and the temperatures, found spinning, put back; the RX 6700 XT near its
  * limit for minutes, warned of and followed by the fans, then kept at its lowest speed from its row, which says its
- * three inputs against their limits, and given back; a drive of a pool refused in words; a reader who does not
- * manage the server given the lines and no control; and Lambik, whose fans run themselves and whose processor offers no
- * boost. Each screen is kept under build/cooling/ to set beside the board's render, screens 3, 6, 7 and 8 and the
- * card's in the light and the dark scheme.
+ * three inputs against their limits, given back, and asleep in both languages, wide and on a phone; a drive of a pool
+ * refused in words; a reader who does not manage the server given the lines and no control; and Lambik, whose fans run
+ * themselves and whose processor offers no boost. Each screen is kept under build/cooling/ to set beside the board's
+ * render, screens 3, 6, 7 and 8 and the card's in the light and the dark scheme.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -519,6 +520,49 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
             waitForHydration();
             assertThat(page.locator(RX + " [data-hh-heat-line]").isVisible()).as("step 16d: no line stands")
                 .isFalse();
+
+            // 16e. The RX 6700 XT falls asleep: its row says so and no degrees; opened, why it is not asked, and its
+            //      speed's choice still offered. In both languages, wide and on a phone, nothing past the page.
+            minutes.rxAsleep = true;
+            helper.sleeping.add("0000:03:00.0");
+            minutes.read(gobelijn, 11, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            for (String language : List.of("en", "nl")) {
+                boolean dutch = "nl".equals(language);
+                page.setExtraHTTPHeaders(Map.of("Accept-Language", language));
+                for (int width : List.of(1440, 390)) {
+                    page.setViewportSize(width, 900);
+                    String shot = "9-card-asleep-" + language + "-" + width;
+                    navigateToApp(gobelijnPage + "?heat=graphics&card=0000:03:00.0");
+                    waitForHydration();
+                    assertThat(rowsOf(TEMPERATURES)).as("step 16e: THE ASSERTION, asleep and no number: " + shot)
+                        .contains(CoolingWorld.RX_6700_XT + (dutch ? " | Slaapt" : " | Asleep"));
+                    assertThat(List.of(text(RX + " [data-hh-heat-line]"), text(RX + " [data-hh-heat-readings]")))
+                        .as("step 16e: " + shot).containsExactly(dutch
+                            ? "Hij slaapt, dus zijn snelheid wordt niet gevraagd."
+                            : "It sleeps, so its speed is not asked.",
+                            dutch ? "De kaart slaapt: er wordt niet gevraagd hoe warm hij is, want vragen maakt hem"
+                                + " wakker. Hij geeft geen warmte, dus geen ventilator volgt hem."
+                            : "The card sleeps: it is not asked how hot it is, as asking would wake it. It makes no"
+                                + " heat, so no fan follows it.");
+                    assertThat((Integer) page.evaluate("document.documentElement.scrollWidth")).as("step 16e: " + shot)
+                        .isLessThanOrEqualTo(width);
+                    // Each list inside its own column; on a phone the fans under the temperatures, both as cards.
+                    page.waitForFunction("""
+                        phone => [...document.querySelectorAll('.hh-cooling-list pl-table')].every(table =>
+                            table.getBoundingClientRect().right <= table.parentElement.getBoundingClientRect().right + 1
+                            && (!phone || table.hasAttribute('data-pl-fit-stack')))""", width == 390);
+                    assertThat(page.evaluate("""
+                        (() => {
+                            const [heat, fans] = [...document.querySelectorAll('.hh-cooling-list')]
+                                .map(list => list.getBoundingClientRect());
+                            return fans.left >= heat.right ? 'beside' : fans.top >= heat.bottom ? 'under' : 'over';
+                        })()""")).as("step 16e: where the fans stand: " + shot)
+                        .isEqualTo(width == 390 ? "under" : "beside");
+                    shot(shot, page.locator(PART));
+                }
+            }
+            page.setExtraHTTPHeaders(Map.of());
+            page.setViewportSize(1440, 900);
             minutes.cards = null;
 
             // 17. Screen 5 and 6: Lambik runs its fans itself and its processor offers no boost: its temperatures

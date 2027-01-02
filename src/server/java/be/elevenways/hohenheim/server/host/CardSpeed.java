@@ -44,6 +44,9 @@ import java.util.regex.Pattern;
  * not be given back: a switch to keep it at its lowest is refused in words, and a hold waits while it says that.
  * Gobelijn's RX 6700 XT at low (2026-12-17): 500 MHz, at most 43 W, its junction at 61 under work that took it to 115.
  *
+ * AIDEV-NOTE: a card that sleeps is neither asked its level nor set, as either wakes it (HostReadings): what is held
+ * of it stands, its level is not known, and a choice made meanwhile is set at the first minute that finds it awake.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -123,9 +126,11 @@ public final class CardSpeed {
      * @param address its PCI address
      * @param ids     its {@code <vendor>:<device>}
      * @param driver  its driver now, null for none
-     * @param level   its level as its file says it, null where it said none
+     * @param level   its level as its file says it, null where it said none or sleeps
+     * @param asleep  whether it sleeps now, so that its level was not asked
      */
-    public record Card(@NonNull String address, @NonNull String ids, @Nullable String driver, @Nullable String level) {
+    public record Card(@NonNull String address, @NonNull String ids, @Nullable String driver, @Nullable String level,
+                       boolean asleep) {
 
         /** @return what names it across boots: its address and its ids together */
         public @NonNull String identity() {
@@ -185,12 +190,15 @@ public final class CardSpeed {
 
     /**
      * The part of the minute's script that reads every card whose driver takes a performance level, no root needed:
-     * one {@code <address> <vendor>:<device> <driver> <level>} line each, {@code -} for what it did not say.
+     * one {@code <address> <vendor>:<device> <driver> <level>} line each, {@code -} for what it did not say and
+     * {@link HostReadings#SLEEPS} for the level of a card that sleeps, whose file is not opened.
      */
-    public static final String READ = "echo '" + HostReadings.MARK + PART + "'; for f in " + PCI + "/*/" + LEVEL_FILE
+    public static final String READ = HostReadings.ASLEEP + "echo '" + HostReadings.MARK + PART + "'; for f in " + PCI
+        + "/*/" + LEVEL_FILE
         + "; do [ -e \"$f\" ] || continue; d=${f%/*}; v=$(cat \"$d/vendor\" 2>/dev/null || echo -); "
         + "p=$(cat \"$d/device\" 2>/dev/null || echo -); r=$(readlink \"$d/driver\" 2>/dev/null || echo -); "
-        + "echo \"${d##*/} ${v#0x}:${p#0x} ${r##*/} $(cat \"$f\" 2>/dev/null || echo -)\"; done; ";
+        + "echo \"${d##*/} ${v#0x}:${p#0x} ${r##*/} $(if asleep \"$d\"; then echo " + HostReadings.SLEEPS
+        + "; else cat \"$f\" 2>/dev/null || echo -; fi)\"; done; ";
 
     private CardSpeed() {
     }
@@ -203,8 +211,9 @@ public final class CardSpeed {
             if (fields.length != 4 || !ADDRESS.matcher(fields[0]).matches() || !IDS.matcher(fields[1]).matches()) {
                 continue;
             }
+            boolean asleep = HostReadings.SLEEPS.equals(fields[3]);
             cards.add(new Card(fields[0], fields[1], "-".equals(fields[2]) ? null : fields[2],
-                "-".equals(fields[3]) ? null : fields[3]));
+                asleep || "-".equals(fields[3]) ? null : fields[3], asleep));
         }
         return cards;
     }
@@ -265,9 +274,10 @@ public final class CardSpeed {
             found.add(card.identity());
             Chosen choice = chosen.get(card.identity());
             State was = before == null ? null : before.get(card.identity());
-            HeldSetting.Held held = HeldSetting.settled(writer(server, card), card.offered(), card.level(),
-                choice == null ? null : choice.choice().holds(), LEVELS::contains, was == null ? null : was.held(),
-                at, false, "the speed of the card at " + card.address());
+            HeldSetting.Held held = card.asleep() ? was == null ? NOTHING_HELD : was.held().unasked()
+                : HeldSetting.settled(writer(server, card), card.offered(), card.level(),
+                    choice == null ? null : choice.choice().holds(), LEVELS::contains, was == null ? null : was.held(),
+                    at, false, "the speed of the card at " + card.address());
             after.put(card.identity(), toMap(new State(card, held, at, null)));
         }
         if (before != null) {
@@ -283,6 +293,9 @@ public final class CardSpeed {
         }
         HostPreflight.recordKeyed(server, Map.of(KEY, after), at);
     }
+
+    /** What is held of a card that sleeps and was never read awake. */
+    private static final HeldSetting.Held NOTHING_HELD = new HeldSetting.Held(null, null, null, 0, null, null, false);
 
     /** @return how a card's speed is set: through the helper's card-speed arm, its answer the level read back */
     private static HeldSetting.@NonNull Writer writer(@NonNull Row server, @NonNull Card card) {
@@ -384,8 +397,9 @@ public final class CardSpeed {
 
     /**
      * Stores the choice of the card at the address with who made it, acts on the card in the call (a hold or a give
-     * back written through the helper, its answer the read-back; what it says read afresh where nothing is taken yet,
-     * which a first hold takes it at), saves; a card gone given back is forgotten, as nothing of it can be written.
+     * back written through the helper, its answer the read-back; what it says read afresh, which a first hold takes it
+     * at), saves; a card that sleeps or did not answer is left alone, its choice set at the first minute that finds it
+     * awake; a card gone given back is forgotten, as nothing of it can be written.
      */
     private static void apply(@NonNull Row server, @NonNull String address, @NonNull Choice asked) {
         Row known = ServerMachines.shellRecord(ServerMachines.recordsOf(server));
@@ -409,14 +423,14 @@ public final class CardSpeed {
             if (!Objects.equals(before == null ? null : before.choice().holds(), asked.holds())) {
                 held = held.anew();
             }
-            Card card = state.card();
-            if (held.taken() == null) {
-                HostShell.Result read = HostShell.forHost(through).run(READ, 30);
-                List<Card> afresh = read.ok() ? found(read.text().lines().toList()) : List.of();
-                card = afresh.stream().filter(one -> one.identity().equals(identity)).findFirst().orElse(card);
-            }
-            held = HeldSetting.settled(writer(through, card), card.offered(), card.level(), asked.holds(),
-                LEVELS::contains, held, at, true, "the speed of the card at " + card.address());
+            HostShell.Result read = HostShell.forHost(through).run(READ, 30);
+            List<Card> afresh = read.ok() ? found(read.text().lines().toList()) : List.of();
+            Card now = afresh.stream().filter(one -> one.identity().equals(identity)).findFirst().orElse(null);
+            Card card = now == null ? state.card() : now;
+            // Written only to a card just found awake: one that did not answer may sleep, and the minute sets it.
+            held = now == null || now.asleep() ? held.unasked() : HeldSetting.settled(writer(through, card),
+                card.offered(), card.level(), asked.holds(), LEVELS::contains, held, at, true,
+                "the speed of the card at " + card.address());
             settled = new State(card, held, at, null);
         }
         // The card was asked meanwhile: its own two entries alone go on the record as it stands now.
@@ -455,7 +469,8 @@ public final class CardSpeed {
                 return;
             }
             String level = one.get("level") instanceof String said ? said : null;
-            Card card = new Card(address, ids, one.get("driver") instanceof String driver ? driver : null, level);
+            Card card = new Card(address, ids, one.get("driver") instanceof String driver ? driver : null, level,
+                Boolean.TRUE.equals(one.get("asleep")));
             states.put(card.identity(), new State(card, HeldSetting.held(one, level, LEVELS::contains), at,
                 HeldSetting.instant(one.get("gone"))));
         });
@@ -468,6 +483,7 @@ public final class CardSpeed {
         map.put("ids", state.card().ids());
         map.put("driver", state.card().driver());
         map.put("level", state.held().said());
+        map.put("asleep", state.card().asleep());
         HeldSetting.put(map, state.held());
         map.put("at", state.at().toString());
         map.put("gone", state.gone() == null ? null : state.gone().toString());
@@ -519,7 +535,14 @@ public final class CardSpeed {
         return null;
     }
 
-    /** @return a card's level in words: chosen by its driver, at its lowest, another set outside Hohenheim, not known */
+    /**
+     * @return a card's level in words: not asked while it sleeps, chosen by its driver, at its lowest, another set
+     *         outside Hohenheim, not known
+     */
+    private static @NonNull Microcopy levelWords(@NonNull Card card, @Nullable String level) {
+        return card.asleep() ? HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_level_asleep") : levelWords(level);
+    }
+
     private static @NonNull Microcopy levelWords(@Nullable String level) {
         if (level == null) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_level_not_known");
@@ -542,7 +565,7 @@ public final class CardSpeed {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_read_not_offered").withArg("card", speed.name())
                 .withArg("driver", Objects.toString(card.driver(), "-"));
         }
-        Microcopy now = levelWords(held.said());
+        Microcopy now = levelWords(card, held.said());
         String holds = chosen.choice().holds();
         Microcopy line;
         if (holds != null && held.since() != null) {
@@ -552,11 +575,12 @@ public final class CardSpeed {
                 .withArg("card", speed.name()).withArg("state", now).withArg("since", since)
                 .withArg("by", Objects.toString(chosen.by(), "")).withArg("token", token);
         } else if (holds != null) {
-            line = HohenheimMicrocopy.SERVER_OVERVIEW.of(waits(held) ? "card_speed_read_waits"
-                    : "card_speed_read_held_next")
+            line = HohenheimMicrocopy.SERVER_OVERVIEW.of(card.asleep() ? "card_speed_read_held_wakes"
+                    : waits(held) ? "card_speed_read_waits" : "card_speed_read_held_next")
                 .withArg("card", speed.name()).withArg("state", now).withArg("token", token);
         } else if (held.taken() != null) {
-            line = HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_read_giving_back").withArg("card", speed.name())
+            line = HohenheimMicrocopy.SERVER_OVERVIEW.of(card.asleep() ? "card_speed_read_giving_back_wakes"
+                    : "card_speed_read_giving_back").withArg("card", speed.name())
                 .withArg("state", now).withArg("found", levelWords(held.taken())).withArg("token", token);
         } else {
             line = HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_read_card").withArg("card", speed.name())
@@ -583,10 +607,12 @@ public final class CardSpeed {
 
     private static @NonNull Microcopy pageWords(@NonNull Speed speed) {
         Chosen chosen = speed.chosen();
+        boolean asleep = speed.state().card().asleep();
         HeldSetting.Words words = new HeldSetting.Words() {
             @Override
             public @NonNull Microcopy now(@Nullable String said) {
-                return said == null ? HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_page_not_known")
+                return asleep ? HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_page_asleep")
+                    : said == null ? HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_page_not_known")
                     : LEVELS.contains(said) ? HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_page_" + said)
                     : HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_page_other").withArg("level", said);
             }
@@ -599,15 +625,16 @@ public final class CardSpeed {
 
             @Override
             public @NonNull Microcopy heldNext(HeldSetting.@NonNull Held held) {
-                return waits(held) ? HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_page_waits")
+                return asleep ? HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_page_held_wakes")
+                    : waits(held) ? HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_page_waits")
                     .withArg("level", Objects.requireNonNull(held.said()))
                     : HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_page_held_next");
             }
 
             @Override
             public @NonNull Microcopy givingBack(@NonNull String taken) {
-                return HohenheimMicrocopy.SERVER_OVERVIEW.of("card_speed_page_giving_back")
-                    .withArg("found", levelWords(taken));
+                return HohenheimMicrocopy.SERVER_OVERVIEW.of(asleep ? "card_speed_page_giving_back_wakes"
+                    : "card_speed_page_giving_back").withArg("found", levelWords(taken));
             }
 
             @Override

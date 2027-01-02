@@ -47,8 +47,8 @@ public final class HeldSetting {
      *                    each time set again
      * @param againAt     the last time it did
      * @param refusal     why it was not set as chosen at the last try, null where it was
-     * @param established whether the helper's own read-back last established what is held, and no reading since said
-     *                    otherwise: only then is a reading that differs a change back
+     * @param established whether the helper's own read-back last established what is held, and every reading since was
+     *                    asked and said the same: only then is a reading that differs a change back
      */
     public record Held(@Nullable String said, @Nullable String taken, @Nullable Instant since, int again,
                        @Nullable Instant againAt, @Nullable Refusal refusal, boolean established) {
@@ -56,6 +56,14 @@ public final class HeldSetting {
         /** @return the same with its count of changes back started again: a new hold counts its own */
         public @NonNull Held anew() {
             return new Held(this.said, this.taken, this.since, 0, null, this.refusal, this.established);
+        }
+
+        /**
+         * @return the same of a thing that was not asked: what it says now is not known, what is held of it stands. What
+         *         it says next may be its own start after a sleep, so a difference then is set again uncounted.
+         */
+        public @NonNull Held unasked() {
+            return new Held(null, this.taken, this.since, this.again, this.againAt, this.refusal, false);
         }
     }
 

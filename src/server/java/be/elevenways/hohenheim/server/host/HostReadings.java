@@ -41,6 +41,13 @@ import java.util.regex.Pattern;
  * without sensors or a df that timed out leaves its part empty and the rest stands. The filesystems are read through
  * {@code timeout}, so a hung network mount costs the read its bound and nothing more.
  *
+ * AIDEV-NOTE: a device that sleeps is never asked ({@link #ASLEEP}). A graphics card whose power its driver manages
+ * falls asleep seconds after its last work, and the kernel wakes it for nearly every file of it somebody reads: its
+ * temperatures, its fan, its speed. Its chip is then said asleep ({@link Asleep}) and nothing of it is read; what may
+ * be read of it is its name, its device and its ids, which the kernel remembers. A reading also puts its next sleep
+ * off, so what is read every few seconds (the guard of fan-control, {@link #readLive}) leaves it a pause or leaves it
+ * out.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -57,6 +64,17 @@ public final class HostReadings {
 
     /** What starts each part of the read's output, followed by its name. */
     public static final String MARK = "@@hh ";
+
+    /** What the script says in the place of a figure of a device that sleeps. */
+    static final String SLEEPS = "asleep";
+
+    /**
+     * The shell function {@code asleep <folder of a device>}: whether its runtime power management says it is suspended
+     * or about to be, which the kernel answers from memory and wakes nothing for. A device without any says
+     * {@code unsupported}.
+     */
+    static final String ASLEEP = SLEEPS + "() { case \"$(cat \"$1/power/runtime_status\" 2>/dev/null)\" in "
+        + "suspend*) ;; *) return 1 ;; esac; }; ";
 
     /** The seconds df may take before the filesystems part is left empty. */
     static final int DISK_SECONDS = 5;
@@ -110,6 +128,14 @@ public final class HostReadings {
      */
     public record Sensor(@NonNull String chip, double celsius, @Nullable Double highest, @Nullable Double critical,
                          @Nullable String label, @Nullable String device) {
+    }
+
+    /**
+     * A hwmon chip whose device sleeps: nothing of it was read.
+     *
+     * @param device the device as the kernel names it, null for none
+     */
+    public record Asleep(@NonNull String chip, @Nullable String device) {
     }
 
     /**
@@ -178,6 +204,7 @@ public final class HostReadings {
      *                       null where they were not read
      * @param boot           the id of the machine's present start (SystemStarts), null when not read
      * @param helper         the version its privileged helper's file declares, null for none or one not read
+     * @param asleep         each hwmon chip whose device sleeps, none of whose sensors is in {@code sensors}
      */
     public record Reading(@NonNull Memory memory, long freeBytes, long zfsCacheBytes, @Nullable Counters processor,
                           int cores, @Nullable Double load, @Nullable Double waitingDisk,
@@ -187,7 +214,8 @@ public final class HostReadings {
                           ProcessorBoost.@Nullable Found boost, @NonNull List<Sensor> peaks,
                           @Nullable List<CardSpeed.Card> graphics, @Nullable List<LoopDirectIo.Mounted> loops,
                           @Nullable String boot,
-                          MachineServices.@Nullable Found services, @Nullable Integer helper) {
+                          MachineServices.@Nullable Found services, @Nullable Integer helper,
+                          @NonNull List<Asleep> asleep) {
 
         public Reading {
             cards = List.copyOf(cards);
@@ -198,6 +226,7 @@ public final class HostReadings {
             peaks = List.copyOf(peaks);
             graphics = graphics == null ? null : List.copyOf(graphics);
             loops = loops == null ? null : List.copyOf(loops);
+            asleep = List.copyOf(asleep);
         }
 
         /** @return memory in use: the total less what is available, the ZFS cache counted as cache, never below 0 */
@@ -383,28 +412,22 @@ public final class HostReadings {
      */
     public static @NonNull String script(@NonNull List<String> paths) {
         String quoted = HostShell.quoteEach(paths);
-        return "echo '" + MARK + "stat'; grep -E '^cpu' /proc/stat; "
-            + "echo '" + MARK + "loadavg'; cat /proc/loadavg; "
-            + "echo '" + MARK + "pressure_io'; cat /proc/pressure/io 2>/dev/null; "
-            + "echo '" + MARK + "pressure_memory'; cat /proc/pressure/memory 2>/dev/null; "
-            + "echo '" + MARK + "meminfo'; grep -E '^(MemTotal|MemAvailable|MemFree|SwapTotal|SwapFree):' /proc/meminfo; "
-            + "echo '" + MARK + "arc'; grep -E '^(size|c_min) ' /proc/spl/kstat/zfs/arcstats 2>/dev/null; "
-            + "echo '" + MARK + "net'; card() { echo \"${1##*/} $(cat \"$1/statistics/rx_bytes\" 2>/dev/null) "
-            + "$(cat \"$1/statistics/tx_bytes\" 2>/dev/null)\"; }; real=; for d in /sys/class/net/*; do "
-            + "[ -e \"$d/device\" ] && real=1 && card \"$d\"; done; [ -n \"$real\" ] || for i in $(awk "
-            + "'$2 == \"00000000\" { print $1 }' /proc/net/route 2>/dev/null | sort -u); do "
-            + "[ -d \"/sys/class/net/$i\" ] && card \"/sys/class/net/$i\"; done; "
+        return KERNEL
             + "echo '" + MARK + "uptime'; cat /proc/uptime; "
             + "echo '" + MARK + "boot'; " + SystemStarts.ASK + "; "
             + "echo '" + MARK + "helper'; " + PrivilegedHelper.DECLARED_VERSION + " 2>/dev/null; "
-            + "echo '" + MARK + "temp'; t() { b=${1%_input}; d=$(readlink -f \"${1%/*}/device\" 2>/dev/null); "
+            + ASLEEP + "echo '" + MARK + "temp'; t() { b=${1%_input}; d=$(readlink -f \"${1%/*}/device\" 2>/dev/null); "
             + "d=${d##*/}; echo \"$(cat \"${1%/*}/name\" 2>/dev/null || echo -) $2 "
             + "$(cat \"${b}_max\" 2>/dev/null || echo -) $(cat \"${b}_crit\" 2>/dev/null || echo -) ${d:--} "
-            + "$(cat \"${b}_label\" 2>/dev/null || echo -)\"; }; for f in /sys/class/hwmon/hwmon*/temp*_input; do "
-            + "[ -e \"$f\" ] || continue; t \"$f\" \"$(cat \"$f\")\"; done; "
+            + "$(cat \"${b}_label\" 2>/dev/null || echo -)\"; }; for h in /sys/class/hwmon/hwmon*; do "
+            + "if asleep \"$h/device\"; then d=$(readlink -f \"$h/device\" 2>/dev/null); "
+            + "echo \"$(cat \"$h/name\" 2>/dev/null || echo -) " + SLEEPS + " - - ${d##*/} -\"; continue; fi; "
+            + "for f in \"$h\"/temp*_input; do [ -e \"$f\" ] || continue; t \"$f\" \"$(cat \"$f\")\"; done; done; "
             + "echo '" + MARK + "temp_peak'; [ -r " + ServerCooling.PEAK_FILE + " ] && while read -r f v; do "
-            + "[ -e \"$f\" ] && t \"$f\" \"$v\"; done < " + ServerCooling.PEAK_FILE + "; "
+            + "[ -e \"$f\" ] && ! asleep \"${f%/*}/device\" && t \"$f\" \"$v\"; done < " + ServerCooling.PEAK_FILE
+            + "; "
             + "echo '" + MARK + "fan'; for d in /sys/class/hwmon/hwmon*; do [ -e \"$d/name\" ] || continue; "
+            + "asleep \"$d/device\" && continue; "
             + "n=$(cat \"$d/name\"); i=1; while [ $i -le " + MOST_CONNECTORS + " ]; do "
             + "if [ -e \"$d/fan${i}_input\" ] || [ -e \"$d/pwm$i\" ]; then echo \"$n $i "
             + "$(cat \"$d/fan${i}_input\" 2>/dev/null || echo -) $(cat \"$d/pwm$i\" 2>/dev/null || echo -) "
@@ -415,9 +438,35 @@ public final class HostReadings {
             + " 2>/dev/null; echo '" + MARK + "end'";
     }
 
+    /** The part of the script that asks the kernel alone and no device: processor, load, pressure, memory, network. */
+    private static final String KERNEL = "echo '" + MARK + "stat'; grep -E '^cpu' /proc/stat; "
+        + "echo '" + MARK + "loadavg'; cat /proc/loadavg; "
+        + "echo '" + MARK + "pressure_io'; cat /proc/pressure/io 2>/dev/null; "
+        + "echo '" + MARK + "pressure_memory'; cat /proc/pressure/memory 2>/dev/null; "
+        + "echo '" + MARK + "meminfo'; grep -E '^(MemTotal|MemAvailable|MemFree|SwapTotal|SwapFree):' /proc/meminfo; "
+        + "echo '" + MARK + "arc'; grep -E '^(size|c_min) ' /proc/spl/kstat/zfs/arcstats 2>/dev/null; "
+        + "echo '" + MARK + "net'; card() { echo \"${1##*/} $(cat \"$1/statistics/rx_bytes\" 2>/dev/null) "
+        + "$(cat \"$1/statistics/tx_bytes\" 2>/dev/null)\"; }; real=; for d in /sys/class/net/*; do "
+        + "[ -e \"$d/device\" ] && real=1 && card \"$d\"; done; [ -n \"$real\" ] || for i in $(awk "
+        + "'$2 == \"00000000\" { print $1 }' /proc/net/route 2>/dev/null | sort -u); do "
+        + "[ -d \"/sys/class/net/$i\" ] && card \"/sys/class/net/$i\"; done; ";
+
     /** @return the server's reading now over {@code shell}, null when it would not answer or its memory is missing */
     public static @Nullable Reading read(@NonNull Row server, @NonNull HostShell shell) {
-        HostShell.Result result = shell.run(script(pathsThatMatter(server)));
+        return read(server, shell, script(pathsThatMatter(server)));
+    }
+
+    /**
+     * @return what the server's processor, memory and network do now and nothing else of it, as a page that is open
+     *         reads it every two seconds: a graphics card asked that often would never fall asleep; null as
+     *         {@link #read}
+     */
+    static @Nullable Reading readLive(@NonNull Row server, @NonNull HostShell shell) {
+        return read(server, shell, KERNEL + "echo '" + MARK + "end'");
+    }
+
+    private static @Nullable Reading read(@NonNull Row server, @NonNull HostShell shell, @NonNull String script) {
+        HostShell.Result result = shell.run(script);
         Reading reading = result.ok() || result.text().contains(MARK + "end") ? parse(result.text()) : null;
         if (reading == null) {
             Blast.log("HOST READINGS: could not read", server.get(HostModel.NAME), "-", result.text());
@@ -550,7 +599,8 @@ public final class HostReadings {
             parts.containsKey(LoopDirectIo.PART) ? LoopDirectIo.found(parts.get(LoopDirectIo.PART)) : null,
             SystemStarts.idOf(String.join("", parts.getOrDefault("boot", List.of()))),
             MachineServices.found(parts.get(MachineServices.PART)),
-            RawValues.parsedInt(String.join("", parts.getOrDefault("helper", List.of()))));
+            RawValues.parsedInt(String.join("", parts.getOrDefault("helper", List.of()))),
+            asleep(parts.getOrDefault("temp", List.of())));
     }
 
     /**
@@ -573,6 +623,18 @@ public final class HostReadings {
             }
         }
         return sensors;
+    }
+
+    /** @return the chips a temp part's lines say asleep */
+    private static @NonNull List<Asleep> asleep(@NonNull List<String> lines) {
+        List<Asleep> asleep = new ArrayList<>();
+        for (String line : lines) {
+            String[] fields = line.split("\\s+", 6);
+            if (fields.length >= 5 && SLEEPS.equals(fields[1])) {
+                asleep.add(new Asleep(fields[0], "-".equals(fields[4]) || fields[4].isEmpty() ? null : fields[4]));
+            }
+        }
+        return asleep;
     }
 
     /**

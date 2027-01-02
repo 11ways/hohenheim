@@ -3,11 +3,14 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.CardSpeed;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.host.HostReadingsFeed;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.LoopDirectIo;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
+import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
@@ -61,10 +64,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * What Hohenheim holds of a machine (HeldSetting) walked minute by minute, the processor's boost and a graphics card's
  * speed beside it: one row per way a kernel offers the boost and one for a processor that offers none; three cards, two
- * Hohenheim sets and one whose driver it does not, each named by its address and ids; and the helper's card-speed arm
- * refusing every other card, value and path; and the loop device under a storage root, kept on direct I/O. The
- * machine's files are a folder of the test mounted over the kernel's own place in a user namespace, read by the
- * minute's own script part and written by the privileged helper's own arm.
+ * Hohenheim sets and one whose driver it does not, each named by its address and ids, one of them asleep for a while;
+ * that no reading wakes a card that sleeps; the helper's card-speed arm refusing every other card, value and path; and
+ * the loop device under a storage root, kept on direct I/O. The machine's files are a folder of the test mounted over
+ * the kernel's own place in a user namespace, read by the minute's own script part and written by the privileged
+ * helper's own arm.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -489,6 +493,65 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             assertThat(box.take()).as("step 10: nothing after").isEmpty();
             assertThat(speedLine(id, operator)).as("step 10: the card's own again").singleElement().asString()
                 .startsWith("Graphics card at " + RX + ": speed chosen by its driver, left to the card");
+
+            // 11. The RX sleeps: opening its level file would wake it, so a pipe nobody writes to lies there, which a
+            //     read would wait on for ever. The minute says asleep and never the last level; a choice made now is
+            //     kept and written nowhere, until the first minute that finds it awake.
+            box.sleeps(RX, true);
+            box.pipe(RX + LEVEL);
+            minutes.readWith(id, 10, box.read());
+            assertThat(speedLine(id, operator)).as("step 11: THE ASSERTION, asleep and no level").singleElement()
+                .asString().startsWith("Graphics card at " + RX
+                    + ": speed not asked while it sleeps, left to the card");
+            McpHttpSession.Answer later = admin.call("server_set", Map.of("code", code, "graphics_speed",
+                RX + "=lowest"));
+            assertThat(later.error()).as("step 11: taken: " + later.text()).isFalse();
+            assertThat(later.text()).as("step 11: the answer says when")
+                .contains("speed not asked while it sleeps; Hohenheim keeps it at its lowest once it wakes");
+            minutes.readWith(id, 11, box.read());
+            assertThat(box.take()).as("step 11: THE ASSERTION, nothing written to a card that sleeps").isEmpty();
+            box.awake(RX, RX + LEVEL, CardSpeed.AUTO);
+            minutes.readWith(id, 12, box.read());
+            assertThat(List.of(box.take(), box.values(rx))).as("step 11: awake, held")
+                .containsExactly(List.of("set " + RX + " 1002:73df low"), List.of(CardSpeed.LOW));
+
+            // 12. Asleep again while held: what is held stands. Woken at its driver's own level it is held again, and
+            //     nobody is said to have changed it back. Given back while it sleeps, it gets its own speed back once it
+            //     wakes.
+            box.sleeps(RX, true);
+            box.pipe(RX + LEVEL);
+            minutes.readWith(id, 13, box.read());
+            assertThat(speedLine(id, operator)).as("step 12: held, not asked").singleElement().asString()
+                .startsWith("Graphics card at " + RX + ": speed not asked while it sleeps, kept at its lowest by"
+                    + " Hohenheim since");
+            box.awake(RX, RX + LEVEL, CardSpeed.AUTO);
+            minutes.readWith(id, 14, box.read());
+            assertThat(List.of(box.take(), box.values(rx))).as("step 12: woken anew, held again")
+                .containsExactly(List.of("set " + RX + " 1002:73df low"), List.of(CardSpeed.LOW));
+            assertThat(speedLine(id, operator)).as("step 12: THE ASSERTION, no change back counted").singleElement()
+                .asString().contains("kept at its lowest by Hohenheim since").doesNotContain("changed it back");
+            box.sleeps(RX, true);
+            box.pipe(RX + LEVEL);
+            minutes.readWith(id, 15, box.read());
+            assertThat(admin.call("server_set", Map.of("code", code, "graphics_speed", RX + "=card")).text())
+                .as("step 12: given back later").contains("Hohenheim gives it back to the card once it wakes, as it"
+                    + " found it, chosen by its driver");
+            assertThat(box.take()).as("step 12: THE ASSERTION, nothing written").isEmpty();
+            box.awake(RX, RX + LEVEL, CardSpeed.LOW);
+            minutes.readWith(id, 16, box.read());
+            assertThat(List.of(box.take(), box.values(rx))).as("step 12: given back as found")
+                .containsExactly(List.of("set " + RX + " 1002:73df auto"), List.of(CardSpeed.AUTO));
+
+            // 13. Powered off whole (D3cold), even its registers wake it: the heartbeat's list of the devices still
+            //     names it by its address and asks it nothing.
+            box.sleeps(RX, true);
+            box.write(List.of(RX + "/power_state"), "D3cold");
+            box.write(List.of(RX + "/class", RAPHAEL + "/class"), "0x030000");
+            box.pipe(RX + "/config");
+            HostDevices.observe(CoolingWorld.server(id), null);
+            assertThat(Objects.requireNonNull(HostDevices.storedOf(CoolingWorld.server(id))).devices().stream()
+                .map(HostDevices.Listed::identity).toList()).as("step 13: THE ASSERTION, listed and left asleep")
+                .contains("pci:" + RX, "pci:" + RAPHAEL);
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();
@@ -532,6 +595,77 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             assertThat(List.of(result.ok(), box.values(files))).as(row + ": refused, nothing written (" + result.text()
                 + ")").containsExactly(false, List.of(CardSpeed.AUTO, CardSpeed.AUTO, CardSpeed.AUTO));
             assertThat(result.text()).as(row + ": in words").contains(refusal);
+        }
+    }
+
+    /**
+     * A Radeon card under the kernel's hwmon list beside the fan chip: awake it is read by the minute and the guard of
+     * the fans; asleep neither opens a file of it, nor does a page that is open, awake or not.
+     */
+    @Test
+    void noReadingWakesACardThatSleeps() throws Exception {
+        String tag = McpCalls.letters();
+        Path dir = root.resolve("sleeper-" + tag);
+        Path run = Files.createDirectories(dir.resolve("run"));
+        String input = "hwmon3/temp1_input";
+        Map<String, String> files = new LinkedHashMap<>(Map.of("hwmon2/name", "nct6799", "hwmon2/temp1_input", "42000",
+            "hwmon2/temp1_label", "SYSTIN", "hwmon2/fan2_input", "994", "hwmon2/pwm2", "125", "hwmon2/pwm2_enable",
+            "1"));
+        files.putAll(Map.of("hwmon3/name", "amdgpu", input, "45000", "hwmon3/temp1_crit", "110000",
+            "hwmon3/temp1_label", "edge", "hwmon3/fan1_input", "0", "hwmon3/pwm1", "0"));
+        Machine box = new Machine(dir, "/sys/class/hwmon", "", PrivilegedHelper.Verb.FAN_CONTROL, files,
+            HostShell.SHELLS.require().of(null));
+        box.link("hwmon3/device", "../devices/" + RX);
+        box.sleeps("devices/" + RX, false);
+        // The guard speaks in a folder of the test and looks once; Hohenheim spoke just now.
+        Files.writeString(box.helper, Files.readString(box.helper).replace("/run/hohenheim-fans", run + "/fans")
+            .replace("\nFAN_STATE=/etc/hohenheim/fans\n", "\nFAN_STATE=" + run + "/taken\n")
+            .replace("\nFAN_PEAK_READS=10\n", "\nFAN_PEAK_READS=1\n"));
+        Files.writeString(run.resolve("taken"), "nct6799 2 5\n");
+        Files.writeString(run.resolve("fans.word"), "");
+        Path peaks = run.resolve("fans.peak");
+        String guard = PrivilegedHelper.throughHelper(box, PrivilegedHelper.Verb.FAN_CONTROL, "guard");
+        String minute = HostReadings.script(List.of("/")).replace(ServerCooling.PEAK_FILE, peaks.toString());
+
+        // 1. Awake: the guard keeps the highest of both, the minute reads both and the card's fan.
+        assertThat(box.run(guard, 30).text()).as("step 1: the guard").contains("spoken");
+        assertThat(Files.readAllLines(peaks)).as("step 1: both kept").containsExactlyInAnyOrder(
+            "/sys/class/hwmon/hwmon2/temp1_input 42000", "/sys/class/hwmon/" + input + " 45000");
+        HostReadings.Reading awake = Objects.requireNonNull(HostReadings.parse(box.run(minute, 30).text()));
+        HostReadings.Sensor card = new HostReadings.Sensor("amdgpu", 45.0, null, 110.0, "edge", RX);
+        assertThat(List.of(awake.sensors().contains(card), awake.peaks().contains(card), awake.asleep(),
+            awake.fans().stream().map(HostReadings.Fan::chip).toList())).as("step 1: read")
+            .containsExactly(true, true, List.of(), List.of("nct6799", "amdgpu"));
+
+        // 2. Asleep, each file that would wake it a pipe nobody writes to, which a read would wait on for ever: the
+        //    minute says it sleeps, its peak of before not among the peaks, and the guard keeps nothing of it.
+        box.sleeps("devices/" + RX, true);
+        for (String file : List.of(input, "hwmon3/fan1_input", "hwmon3/pwm1")) box.pipe(file);
+        HostReadings.Reading asleep = Objects.requireNonNull(HostReadings.parse(box.run(minute, 30).text()));
+        assertThat(List.of(asleep.sensors().stream().map(HostReadings.Sensor::chip).toList(),
+            asleep.peaks().stream().map(HostReadings.Sensor::chip).toList(), asleep.asleep(),
+            asleep.fans().stream().map(HostReadings.Fan::chip).toList())).as("step 2: THE ASSERTION, left asleep")
+            .containsExactly(List.of("nct6799"), List.of("nct6799"), List.of(new HostReadings.Asleep("amdgpu", RX)),
+                List.of("nct6799"));
+        Files.delete(peaks);
+        assertThat(box.run(guard, 30).text()).as("step 2: the guard ends").contains("spoken");
+        assertThat(Files.readAllLines(peaks)).as("step 2: THE ASSERTION, every 30 seconds it leaves it asleep")
+            .containsExactly("/sys/class/hwmon/hwmon2/temp1_input 42000");
+
+        // 3. An open page reads every two seconds, which would keep an idle card awake for as long as it is open: it
+        //    asks no card, not even one that is awake.
+        box.sleeps("devices/" + RX, false);
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        try {
+            int id = machine("sleeper-" + tag, cleanUp);
+            HostShell.SHELLS.install(server -> box);
+            HostReadingsFeed feed = new HostReadingsFeed(CoolingWorld.server(id));
+            assertThat(Objects.requireNonNull(feed.next()).memoryLimit()).as("step 3: read").isPositive();
+            feed.close();
+        } finally {
+            HostShell.SHELLS.restoreInstalled(shellsBefore);
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
     }
 
@@ -782,6 +916,26 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             for (String file : files) {
                 Files.writeString(this.folder.resolve(file), value + "\n");
             }
+        }
+
+        /** Writes what the device's runtime power management says: asleep or not. */
+        void sleeps(String device, boolean asleep) throws IOException {
+            Files.createDirectories(this.folder.resolve(device + "/power"));
+            this.write(List.of(device + "/power/runtime_status"), asleep ? "suspended" : "active");
+        }
+
+        /** Puts a pipe nobody writes to in the file's place: whoever opens it waits for ever. */
+        void pipe(String file) throws Exception {
+            Path path = this.folder.resolve(file);
+            Files.deleteIfExists(path);
+            assertThat(new ProcessBuilder("mkfifo", path.toString()).start().waitFor()).isZero();
+        }
+
+        /** The device wakes, its file holding {@code value} again. */
+        void awake(String device, String file, String value) throws IOException {
+            Files.deleteIfExists(this.folder.resolve(file));
+            this.write(List.of(file), value);
+            this.sleeps(device, false);
         }
 
         /** @return what each of the files holds now */
